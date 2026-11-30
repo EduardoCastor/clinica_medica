@@ -230,35 +230,91 @@ Deno.serve(async (req: Request) => {
   }
 
   // Para todas as demais operações administrativas, exigir perfil ativo vinculado
-  const { data: callerProfile, error: callerProfileErr } = await adminClient
+  // Suporta usuários vinculados a múltiplas organizações resolvendo via organizationId informado,
+  // user_active_organizations ou vínculo único ativo.
+  const requestedHeaderOrgId = payload.organizationId ? String(payload.organizationId).trim() : null;
+  const { data: callerProfiles, error: callerProfilesErr } = await adminClient
     .from('user_profiles')
     .select('*')
     .eq('user_id', callerAuthUser.id)
-    .maybeSingle();
+    .eq('is_active', true);
 
-  if (callerProfileErr || !callerProfile || !callerProfile.is_active) {
+  if (callerProfilesErr || !callerProfiles || callerProfiles.length === 0) {
     return jsonResponse({ error: 'Perfil do solicitante inativo ou não encontrado.' }, 403);
+  }
+
+  let callerProfile = requestedHeaderOrgId
+    ? callerProfiles.find((p) => String(p.organization_id || '') === requestedHeaderOrgId)
+    : undefined;
+
+  if (!callerProfile && requestedHeaderOrgId && (action === 'audit_super_admin_email' || action === 'update_super_admin_email')) {
+    callerProfile = callerProfiles.find((p) => p.role_code === 'super_admin');
+  }
+
+  if (!callerProfile && !requestedHeaderOrgId) {
+    const { data: activeSelection } = await adminClient
+      .from('user_active_organizations')
+      .select('organization_id')
+      .eq('user_id', callerAuthUser.id)
+      .maybeSingle();
+
+    if (activeSelection?.organization_id) {
+      callerProfile = callerProfiles.find(
+        (p) => String(p.organization_id || '') === String(activeSelection.organization_id)
+      );
+    }
+
+    if (!callerProfile) {
+      const clinicProfiles = callerProfiles.filter((p) => Boolean(p.organization_id));
+      if (clinicProfiles.length === 1) {
+        callerProfile = clinicProfiles[0];
+      } else if (clinicProfiles.length === 0) {
+        callerProfile = callerProfiles.find((p) => p.role_code === 'super_admin');
+      }
+    }
+  }
+
+  if (!callerProfile || !callerProfile.is_active) {
+    return jsonResponse(
+      { error: 'Perfil do solicitante inativo, ambíguo ou sem vínculo autorizado nesta clínica.' },
+      403
+    );
   }
 
   const callerRole = String(callerProfile.role_code);
   const callerOrgId = callerProfile.organization_id ? String(callerProfile.organization_id) : null;
 
-  // Verificar permissão para gerenciar equipe
+  // Verificar permissão para gerenciar equipe diretamente no perfil ativo na organização
   const canManageUsers = async (): Promise<boolean> => {
     if (callerRole === 'super_admin' || callerRole === 'clinic_admin') return true;
-    const { data: hasCreatePerm } = await userClient.rpc('medsync_has_menu_permission', {
-      p_menu_key: 'users',
-      p_action: 'create',
-    });
-    const { data: hasEditPerm } = await userClient.rpc('medsync_has_menu_permission', {
-      p_menu_key: 'users',
-      p_action: 'edit',
-    });
-    const { data: hasAdminPerm } = await userClient.rpc('medsync_has_menu_permission', {
-      p_menu_key: 'users',
-      p_action: 'admin',
-    });
-    return Boolean(hasCreatePerm || hasEditPerm || hasAdminPerm);
+    if (!callerOrgId) return false;
+    const { data: userPerm } = await adminClient
+      .from('user_menu_permissions')
+      .select('can_create, can_edit, can_admin, is_custom_override')
+      .eq('user_profile_id', callerProfile.id)
+      .eq('menu_key', 'users')
+      .maybeSingle();
+    if (userPerm && userPerm.is_custom_override !== false) {
+      return Boolean(userPerm.can_create || userPerm.can_edit || userPerm.can_admin);
+    }
+    const { data: rolePerm } = await adminClient
+      .from('role_permissions')
+      .select('can_create, can_edit, can_admin')
+      .eq('organization_id', callerOrgId)
+      .eq('role_code', callerRole)
+      .eq('menu_key', 'users')
+      .maybeSingle();
+    if (rolePerm) {
+      return Boolean(rolePerm.can_create || rolePerm.can_edit || rolePerm.can_admin);
+    }
+    const { data: globalPerm } = await adminClient
+      .from('role_permissions')
+      .select('can_create, can_edit, can_admin')
+      .is('organization_id', null)
+      .eq('role_code', callerRole)
+      .eq('menu_key', 'users')
+      .maybeSingle();
+    return Boolean(globalPerm?.can_create || globalPerm?.can_edit || globalPerm?.can_admin);
   };
 
   try {
@@ -422,47 +478,62 @@ Deno.serve(async (req: Request) => {
       let accountCreatedMode: 'invited' | 'created_with_password' | 'reused_existing_auth' = 'invited';
 
       if (existingAuthUser) {
-        // Verificar se essa conta já está vinculada a algum perfil
-        const { data: linkedProfile } = await adminClient
+        // Verifica se essa identidade já está vinculada na organização de destino
+        const { data: linkedInSameOrg } = await adminClient
           .from('user_profiles')
           .select('id, organization_id')
           .eq('user_id', existingAuthUser.id)
+          .eq('organization_id', requestedOrgId)
           .maybeSingle();
 
-        if (linkedProfile) {
+        if (linkedInSameOrg) {
           return jsonResponse(
             {
               error:
-                'Este e-mail já possui conta ativa vinculada a outro perfil no sistema.',
+                'Este e-mail já possui vínculo ativo nesta clínica.',
             },
             409
           );
         }
 
-        // Identidade órfã no Auth: reutiliza o UUID existente com segurança
+        const { data: otherOrgProfiles } = await adminClient
+          .from('user_profiles')
+          .select('id, organization_id')
+          .eq('user_id', existingAuthUser.id);
+
+        const hasExistingMemberships = Boolean(otherOrgProfiles && otherOrgProfiles.length > 0);
+
+        // Reutiliza a conta de autenticação existente para o novo vínculo nesta organização
         authUserId = existingAuthUser.id;
         accountCreatedMode = 'reused_existing_auth';
 
-        const updateAttrs: Record<string, unknown> = {
-          user_metadata: {
-            ...(existingAuthUser.user_metadata || {}),
-            full_name: fullName,
-            role_code: roleCode,
-            organization_id: requestedOrgId,
-          },
-          ban_duration: isActive ? 'none' : '876000h',
-        };
-        if (authMode === 'password' && !existingAuthUser.email_confirmed_at) {
-          updateAttrs.password = initialPassword;
-          updateAttrs.email_confirm = true;
-        }
+        if (!hasExistingMemberships) {
+          const updateAttrs: Record<string, unknown> = {
+            user_metadata: {
+              ...(existingAuthUser.user_metadata || {}),
+              full_name: fullName,
+              role_code: roleCode,
+              organization_id: requestedOrgId,
+            },
+            ban_duration: isActive ? 'none' : '876000h',
+          };
+          if (authMode === 'password' && !existingAuthUser.email_confirmed_at) {
+            updateAttrs.password = initialPassword;
+            updateAttrs.email_confirm = true;
+          }
 
-        const { error: reuseUpdateErr } = await adminClient.auth.admin.updateUserById(
-          authUserId,
-          updateAttrs
-        );
-        if (reuseUpdateErr) {
-          return jsonResponse({ error: reuseUpdateErr.message }, 400);
+          const { error: reuseUpdateErr } = await adminClient.auth.admin.updateUserById(
+            authUserId,
+            updateAttrs
+          );
+          if (reuseUpdateErr) {
+            return jsonResponse({ error: reuseUpdateErr.message }, 400);
+          }
+        } else if (!existingAuthUser.email_confirmed_at && authMode === 'password') {
+          await adminClient.auth.admin.updateUserById(authUserId, {
+            password: initialPassword,
+            email_confirm: true,
+          });
         }
 
         if (authMode === 'invite' && !existingAuthUser.email_confirmed_at) {

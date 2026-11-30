@@ -36,7 +36,7 @@ export const PrescriptionFormModal: React.FC<PrescriptionFormModalProps> = ({
     professionals.find((p) => p.userProfileId === currentUser.id) ||
     professionals.find((p) => p.fullName === currentUser.fullName) ||
     professionals[0];
-  const councilNumber = activeProf?.councilNumber || 'CRM/RJ 52-444985';
+  const councilNumber = activeProf?.councilNumber || '';
 
   useEffect(() => {
     if (isOpen) {
@@ -100,11 +100,12 @@ export const PrescriptionFormModal: React.FC<PrescriptionFormModalProps> = ({
     const resolvedBranchId =
       activeBranchId !== 'all'
         ? activeBranchId
-        : patient.originBranchId || branches[0]?.id || 'branch_cf_centro';
+        : patient.originBranchId || branches[0]?.id || '';
+    const resolvedBranch = branches.find((b) => b.id === resolvedBranchId) || branches[0];
 
     const prescription: Prescription = {
       id: prescriptionId,
-      organizationId: patient.organizationId || organization.id || 'org_mureb_01',
+      organizationId: patient.organizationId || organization.id || '',
       branchId: resolvedBranchId,
       patientId: patient.id,
       medicalRecordId,
@@ -123,8 +124,8 @@ export const PrescriptionFormModal: React.FC<PrescriptionFormModalProps> = ({
       isSigned: true,
       signatureHash: `sha256_rx_${Math.random().toString(36).substring(2, 12)}`,
       buyerIdentification: type === 'controle_especial' ? {
-        city: patient.city || 'Cabo Frio',
-        state: patient.state || 'RJ'
+        city: patient.city || resolvedBranch?.city || '',
+        state: patient.state || resolvedBranch?.state || ''
       } : undefined,
       createdAt: new Date().toISOString(),
     };

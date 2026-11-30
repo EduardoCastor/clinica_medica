@@ -13,7 +13,9 @@ import {
   Clock
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { ClinicBrandLogo, CLINIC_OFFICIAL_DATA } from './ClinicBrandLogo';
+import { useTenant } from '../contexts/TenantContext';
+import { StorageService } from '../services/storage';
+import { ClinicBrandLogo, CLINIC_OFFICIAL_DATA, isNewtonMurebTenant } from './ClinicBrandLogo';
 
 export type ClinicTab = 
   | 'dashboard'
@@ -34,6 +36,11 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onTabChange }) => {
   const { canViewMenu } = useAuth();
+  const { organization, clinic, branches } = useTenant();
+  const isMureb = isNewtonMurebTenant(organization, clinic);
+  const hqBranch = branches.find((b) => b.isHeadquarters) || branches[0];
+  const professionals = StorageService.getProfessionals().filter((p) => p.isActive);
+  const primaryProf = professionals[0];
 
   const navItems: Array<{
     id: ClinicTab;
@@ -147,23 +154,56 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onTabChange }) => {
           </nav>
         </div>
 
-        {/* Official Clinic Identity Card */}
-        <div
-          className="p-3.5 rounded-2xl border border-[#D4AF37]/35 text-xs space-y-2.5 shadow-sm"
-          style={{
-            backgroundImage:
-              'linear-gradient(145deg, #1E2024 0%, #2A2D32 55%, #17191C 100%)',
-          }}
-        >
-          <ClinicBrandLogo variant="dark" layout="horizontal" size="sm" />
-          <div className="pt-2 border-t border-[#D4AF37]/20 text-[10px] text-slate-300 space-y-0.5 leading-snug">
-            <p className="font-semibold text-[#E5C158]">{CLINIC_OFFICIAL_DATA.crm}</p>
-            <p className="truncate">{CLINIC_OFFICIAL_DATA.specialty}</p>
-            <p className="text-slate-400">
-              {CLINIC_OFFICIAL_DATA.city} - {CLINIC_OFFICIAL_DATA.state} · CEP {CLINIC_OFFICIAL_DATA.cep}
-            </p>
+        {/* Clinic Identity Card (strictly isolated per tenant) */}
+        {isMureb ? (
+          <div
+            className="p-3.5 rounded-2xl border border-[#D4AF37]/35 text-xs space-y-2.5 shadow-sm"
+            style={{
+              backgroundImage:
+                'linear-gradient(145deg, #1E2024 0%, #2A2D32 55%, #17191C 100%)',
+            }}
+          >
+            <ClinicBrandLogo variant="dark" layout="horizontal" size="sm" />
+            <div className="pt-2 border-t border-[#D4AF37]/20 text-[10px] text-slate-300 space-y-0.5 leading-snug">
+              <p className="font-semibold text-[#E5C158]">
+                {primaryProf?.councilNumber || CLINIC_OFFICIAL_DATA.crm}
+              </p>
+              <p className="truncate">
+                {clinic.institutionalBio || CLINIC_OFFICIAL_DATA.specialty}
+              </p>
+              <p className="text-slate-400">
+                {hqBranch?.city || CLINIC_OFFICIAL_DATA.city} -{' '}
+                {hqBranch?.state || CLINIC_OFFICIAL_DATA.state}
+                {hqBranch?.postalCode ? ` · CEP ${hqBranch.postalCode}` : ''}
+              </p>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="p-3.5 rounded-2xl border border-slate-800 bg-slate-900 text-xs space-y-2.5 shadow-sm">
+            <ClinicBrandLogo variant="dark" layout="horizontal" size="sm" />
+            <div className="pt-2 border-t border-slate-800 text-[10px] text-slate-300 space-y-0.5 leading-snug">
+              {clinic.documentNumber && (
+                <p className="font-semibold text-sky-300 font-mono">
+                  CNPJ {clinic.documentNumber}
+                </p>
+              )}
+              {primaryProf?.councilNumber && (
+                <p className="font-semibold text-slate-200 truncate">
+                  {primaryProf.fullName} · {primaryProf.councilNumber}
+                </p>
+              )}
+              {clinic.institutionalBio && (
+                <p className="truncate text-slate-400">{clinic.institutionalBio}</p>
+              )}
+              {(hqBranch?.city || hqBranch?.state) && (
+                <p className="text-slate-400">
+                  {[hqBranch.city, hqBranch.state].filter(Boolean).join(' - ')}
+                  {hqBranch.postalCode ? ` · CEP ${hqBranch.postalCode}` : ''}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Footer System Indicator */}

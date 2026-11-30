@@ -37,12 +37,14 @@ import { Patient } from './types';
 import { ShieldCheck, LogOut, Database, X, Lock, Loader2 } from 'lucide-react';
 
 const MainAppContent: React.FC = () => {
-  const { tenantContext, organization, activeBranchId, licenseState } = useTenant();
+  const { tenantContext, organization, clinic, activeBranchId, licenseState } = useTenant();
   const {
     isAuthenticated,
     isAuthLoading,
     isSuperAdmin,
     isPlatformSuperAdmin,
+    requiresOrganizationSelection,
+    noClinicLinked,
     logout,
     canViewMenu,
     canCreateInMenu,
@@ -240,7 +242,10 @@ const MainAppContent: React.FC = () => {
               <Loader2 className="w-5 h-5 animate-spin text-sky-600" />
               <span>Validando sessão e permissões de acesso...</span>
             </div>
-          ) : (!isAuthenticated || (currentRole === 'super_admin' && !currentUser.organizationId)) ? (
+          ) : (!isAuthenticated ||
+            requiresOrganizationSelection ||
+            noClinicLinked ||
+            (currentRole === 'super_admin' && !currentUser.organizationId)) ? (
             <ClinicLoginScreen />
           ) : (
             <div className="flex-1 flex flex-col">
@@ -355,7 +360,7 @@ const MainAppContent: React.FC = () => {
           <div className="w-full max-w-6xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-4 flex flex-col max-h-[92vh]">
             <div className="p-3 bg-slate-900 text-white flex items-center justify-between px-5">
               <span className="text-xs font-bold uppercase tracking-wider text-sky-400">
-                Visualização do Site Institucional da Clínica (Dr. Newton Mureb)
+                Visualização do Site Institucional ({clinic.tradeName || clinic.legalName || organization.name || 'Clínica'})
               </span>
               <button
                 onClick={() => setIsWebsitePreviewModalOpen(false)}

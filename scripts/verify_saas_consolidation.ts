@@ -26,6 +26,8 @@ import {
   verifyWebhookHmacSignature,
 } from '../supabase/functions/_shared/paymentWebhookSecurity';
 import { Organization, Plan } from '../src/types';
+import { isNewtonMurebTenant, NEWTON_MUREB_ORG_UUID } from '../src/components/ClinicBrandLogo';
+import { NEUTRAL_CLINIC, NEUTRAL_ORGANIZATION } from '../src/services/storage';
 
 function makeJwt(payload: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -928,6 +930,209 @@ async function runTests() {
         digestSql.includes('CREATE EXTENSION IF NOT EXISTS pgcrypto'),
       true,
       'Corrective migration 20261128020000 must use convert_to with UTF8 for digest and include extensions schema in search_path'
+    );
+  }
+
+  // 15. Multi-Tenant Central Login, Clinic Selection & Visual Identity Isolation (Scenarios A-H)
+  {
+    const multiTenantMigrationPath = path.join(
+      root,
+      'supabase/migrations/20261130000000_multi_tenant_central_login_and_identity_isolation.sql'
+    );
+    assert.equal(
+      fs.existsSync(multiTenantMigrationPath),
+      true,
+      'Migration 20261130000000_multi_tenant_central_login_and_identity_isolation.sql must exist'
+    );
+    const mtSql = fs.readFileSync(multiTenantMigrationPath, 'utf8');
+
+    const landingCode = fs.readFileSync(path.join(root, 'src/modules/landing/LandingPage.tsx'), 'utf8');
+    const clinicLoginCode = fs.readFileSync(path.join(root, 'src/modules/clinic/ClinicLoginScreen.tsx'), 'utf8');
+    const authContextCode = fs.readFileSync(path.join(root, 'src/contexts/AuthContext.tsx'), 'utf8');
+    const teamCloudCode = fs.readFileSync(path.join(root, 'src/services/teamCloudService.ts'), 'utf8');
+    const storageCode = fs.readFileSync(path.join(root, 'src/services/storage.ts'), 'utf8');
+    const domainResolverCode = fs.readFileSync(path.join(root, 'src/services/domainResolver.ts'), 'utf8');
+    const sidebarCode = fs.readFileSync(path.join(root, 'src/components/Sidebar.tsx'), 'utf8');
+    const navbarCode = fs.readFileSync(path.join(root, 'src/components/Navbar.tsx'), 'utf8');
+    const docPrintCode = fs.readFileSync(
+      path.join(root, 'src/components/medical-documents/DocumentPrintModal.tsx'),
+      'utf8'
+    );
+    const websitePreviewCode = fs.readFileSync(
+      path.join(root, 'src/modules/website-builder/ClinicWebsitePreview.tsx'),
+      'utf8'
+    );
+    const websiteEditorCode = fs.readFileSync(
+      path.join(root, 'src/modules/website-builder/WebsiteEditor.tsx'),
+      'utf8'
+    );
+    const patientPortalCode = fs.readFileSync(
+      path.join(root, 'src/modules/patient-portal/PatientPortal.tsx'),
+      'utf8'
+    );
+    const clinicSettingsCode = fs.readFileSync(
+      path.join(root, 'src/modules/clinic/ClinicSettings.tsx'),
+      'utf8'
+    );
+    const adminTeamEdgeCode = fs.readFileSync(
+      path.join(root, 'supabase/functions/admin-team-management/index.ts'),
+      'utf8'
+    );
+    const medSyncLogoPath = path.join(root, 'src/components/MedSyncBrandLogo.tsx');
+    assert.equal(fs.existsSync(medSyncLogoPath), true, 'MedSyncBrandLogo.tsx must exist');
+
+    // Cenário A: Página institucional MedSync 100% neutra
+    assert.equal(
+      landingCode.includes('MedSyncBrandLogo') &&
+        !landingCode.includes('ClinicBrandLogo') &&
+        !landingCode.includes('CLINIC_OFFICIAL_DATA') &&
+        !/Newton Mureb|Cabo Frio|55\.937\.470|444985|roseneco1@gmail\.com/i.test(landingCode),
+      true,
+      'Cenário A: LandingPage deve exibir exclusivamente identidade MedSync sem dados da Clínica Dr. Newton Mureb'
+    );
+
+    // Cenário B: Login central (/login) 100% MedSync
+    assert.equal(
+      clinicLoginCode.includes('MedSyncBrandLogo') &&
+        !clinicLoginCode.includes('ClinicBrandLogo') &&
+        !clinicLoginCode.includes('CLINIC_OFFICIAL_DATA') &&
+        !clinicLoginCode.includes('#D4AF37') &&
+        !/Newton Mureb|Cabo Frio|55\.937\.470|444985|roseneco1@gmail\.com|org_mureb_01/i.test(clinicLoginCode),
+      true,
+      'Cenário B: ClinicLoginScreen (/login) deve ser 100% MedSync neutro e sem tema dourado/marmorizado ou dados Mureb'
+    );
+
+    // Cenário C: Preservação integral da Clínica Dr. Newton Mureb e helper isNewtonMurebTenant
+    assert.equal(isNewtonMurebTenant(null, null), false, 'Null tenant must NOT resolve as Newton Mureb');
+    assert.equal(
+      isNewtonMurebTenant(
+        { id: NEWTON_MUREB_ORG_UUID, slug: 'dr-newton-mureb', name: 'Clínica Dr. Newton Mureb' },
+        null
+      ),
+      true,
+      'Newton Mureb org UUID/slug must resolve as isNewtonMurebTenant = true'
+    );
+    assert.equal(
+      isNewtonMurebTenant(
+        { id: '22222222-2222-2222-2222-222222222222', slug: 'clinica-alfa', name: 'Clínica Alfa' },
+        { organizationId: '22222222-2222-2222-2222-222222222222', tradeName: 'Clínica Alfa', legalName: 'Clínica Alfa Ltda' }
+      ),
+      false,
+      'Other clinics must resolve as isNewtonMurebTenant = false'
+    );
+    assert.equal(
+      fs.existsSync(path.join(root, 'supabase/migrations/20261124000000_rbac_teams_auth_permissions.sql')) &&
+        fs.existsSync(
+          path.join(root, 'supabase/migrations/20261124010000_first_access_bootstrap_and_rls_refinements.sql')
+        ),
+      true,
+      'Cenário C: Historical Newton Mureb migrations 20261124000000 and 20261124010000 must be preserved'
+    );
+
+    // Cenário D: Nova clínica em Trial nasce limpa e isolada
+    assert.equal(
+      NEUTRAL_ORGANIZATION.id === '' &&
+        !NEUTRAL_CLINIC.logoUrl &&
+        NEUTRAL_CLINIC.tradeName === '' &&
+        NEUTRAL_CLINIC.documentNumber === '',
+      true,
+      'Cenário D: NEUTRAL_ORGANIZATION e NEUTRAL_CLINIC devem nascer sem logotipo, CNPJ ou nome de outra clínica'
+    );
+    assert.equal(
+      storageCode.includes('clearAllTenantCaches') &&
+        !storageCode.includes('slug.eq.dr-newton-mureb') &&
+        storageCode.includes('NEUTRAL_CLINIC'),
+      true,
+      'Cenário D: storage.ts deve expor clearAllTenantCaches e NEUTRAL_CLINIC sem recorrer ao fallback dr-newton-mureb'
+    );
+    assert.equal(
+      hardeningSql.includes('INSERT INTO public.clinics') &&
+        !/Dr\.\s*Newton\s*Mureb/i.test(trialSignupEdgeCode),
+      true,
+      'Cenário D: Trial signup e provisionamento não devem injetar dados ou branding da Clínica Dr. Newton Mureb'
+    );
+
+    // Cenário E: Usuário vinculado a 2 ou mais clínicas + troca de clínica
+    assert.equal(
+      mtSql.includes('CREATE TABLE IF NOT EXISTS public.user_active_organizations') &&
+        mtSql.includes('uq_user_profiles_user_org') &&
+        mtSql.includes('medsync_list_my_organizations()') &&
+        mtSql.includes('medsync_set_active_organization(p_organization_id UUID)') &&
+        /medsync_get_my_session_context\(\s*p_organization_id\s+UUID\s+DEFAULT\s+NULL\s*\)/.test(mtSql),
+      true,
+      'Cenário E: SQL 20261130000000 deve suportar múltiplos vínculos por usuário e seleção/troca de clínica ativa'
+    );
+    assert.equal(
+      clinicLoginCode.includes('Selecione a clínica que deseja acessar') &&
+        navbarCode.includes('authorizedOrganizations.length > 1') &&
+        authContextCode.includes('selectOrganization') &&
+        authContextCode.includes('clearAllTenantCaches()'),
+      true,
+      'Cenário E: Login e Navbar devem exibir seletor de clínica autorizada e limpar caches ao trocar'
+    );
+
+    // Cenário F: Usuário autenticado com 0 vínculos
+    assert.equal(
+      authContextCode.includes('NO_CLINIC_LINKED_MESSAGE') &&
+        authContextCode.includes(
+          'Seu usuário ainda não está vinculado a uma clínica. Entre em contato com o administrador da sua organização.'
+        ) &&
+        authContextCode.includes('noClinicLinked'),
+      true,
+      'Cenário F: Usuário sem vínculo deve ser bloqueado com a mensagem PT-BR oficial e sem fallback'
+    );
+    assert.equal(
+      teamCloudCode.includes('noClinicLinked') &&
+        !teamCloudCode.includes("eq('slug', 'dr-newton-mureb')") &&
+        !domainResolverCode.includes("org_mureb_01"),
+      true,
+      'Cenário F: teamCloudService e domainResolver não devem nunca recorrer a org_mureb_01 ou primeira clínica aleatória'
+    );
+
+    // Cenário G: Proteção anti-spoofing, schema RBAC real e isolamento Super Admin
+    assert.equal(
+      mtSql.includes('ORG_ACCESS_DENIED') &&
+        mtSql.includes('medsync_can_access_org(target_org_id UUID)') &&
+        mtSql.includes('can_view') &&
+        mtSql.includes('can_create') &&
+        mtSql.includes('can_edit') &&
+        mtSql.includes('can_admin') &&
+        !mtSql.includes('access_level') &&
+        !mtSql.includes('all_branches_access'),
+      true,
+      'Cenário G: Migration 20261130000000 deve alinhar colunas booleanas reais do RBAC e validar medsync_can_access_org'
+    );
+    assert.equal(
+      adminTeamEdgeCode.includes('can_admin') &&
+        !adminTeamEdgeCode.includes('access_level') &&
+        billingEdgeCode.includes('user_active_organizations'),
+      true,
+      'Cenário G: Edge Functions admin-team-management e saas-billing devem validar permissões reais e vínculo multi-org'
+    );
+    assert.equal(
+      teamCloudCode.includes('ORG_ACCESS_DENIED') &&
+        authContextCode.includes('organizationAccessDenied') &&
+        authContextCode.includes('clearAllTenantCaches()'),
+      true,
+      'Cenário G: teamCloudService e AuthContext devem rejeitar organizationId adulterado e limpar caches locais'
+    );
+
+    // Cenário H: Regressão dos módulos internos e documentos sem vazamento Mureb
+    assert.equal(
+      sidebarCode.includes('isNewtonMurebTenant(organization, clinic)') &&
+        docPrintCode.includes('isNewtonMurebTenant(organization, clinic)') &&
+        websitePreviewCode.includes('isNewtonMurebTenant(organization, clinic)'),
+      true,
+      'Cenário H: Sidebar, DocumentPrintModal e ClinicWebsitePreview devem isolar branding Newton Mureb estritamente atrás de isNewtonMurebTenant'
+    );
+    assert.equal(
+      !websiteEditorCode.includes("'dr-newton-mureb'") &&
+        !patientPortalCode.includes("'org_mureb_01'") &&
+        !patientPortalCode.includes('CLINIC_OFFICIAL_DATA') &&
+        !clinicSettingsCode.includes("'org_mureb_01'") &&
+        !clinicSettingsCode.includes('55.937.470/0001-78'),
+      true,
+      'Cenário H: WebsiteEditor, PatientPortal e ClinicSettings não podem conter fallbacks fixos da Clínica Dr. Newton Mureb'
     );
   }
 

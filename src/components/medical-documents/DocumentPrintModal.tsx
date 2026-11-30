@@ -10,15 +10,18 @@ import {
   FinancialTransaction,
   Branch,
   Clinic,
+  Organization,
   Patient,
   PatientAnamnesisEntry,
   AnthropometricMeasurement,
 } from '../../types';
+import { StorageService } from '../../services/storage';
 import { useTenant } from '../../contexts/TenantContext';
 import {
   MedicalDocumentHeader,
   MedicalDocumentFooter,
   CLINIC_OFFICIAL_DATA,
+  isNewtonMurebTenant,
 } from '../ClinicBrandLogo';
 import {
   PAYMENT_METHOD_LABELS,
@@ -63,7 +66,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
   onClose,
   document,
 }) => {
-  const { clinic, branches, activeBranch } = useTenant();
+  const { organization, clinic, branches, activeBranch } = useTenant();
   const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -106,6 +109,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
       {document.type === 'prescription' && (
         <PrescriptionCanvas
           prescription={document.data}
+          organization={organization}
           clinic={clinic}
           branch={resolvedBranch}
         />
@@ -114,6 +118,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
       {document.type === 'certificate' && (
         <CertificateCanvas
           certificate={document.data}
+          organization={organization}
           clinic={clinic}
           branch={resolvedBranch}
         />
@@ -122,6 +127,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
       {document.type === 'lab_order' && (
         <LabOrderCanvas
           order={document.data}
+          organization={organization}
           clinic={clinic}
           branch={resolvedBranch}
         />
@@ -132,6 +138,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
           record={document.data}
           patientName={document.patientName}
           patientCpf={document.patientCpf}
+          organization={organization}
           clinic={clinic}
           branch={resolvedBranch}
         />
@@ -142,6 +149,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
           result={document.data}
           patientName={document.patientName}
           patientCpf={document.patientCpf}
+          organization={organization}
           clinic={clinic}
           branch={resolvedBranch}
         />
@@ -152,6 +160,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
           transaction={document.data}
           patientName={document.patientName}
           patientCpf={document.patientCpf}
+          organization={organization}
           clinic={clinic}
           branch={resolvedBranch}
         />
@@ -161,6 +170,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
         <AnamnesisCanvas
           entry={document.data}
           patient={document.patient}
+          organization={organization}
           clinic={clinic}
           branch={resolvedBranch}
         />
@@ -170,6 +180,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
         <AnthropometryHistoryCanvas
           patient={document.data.patient}
           measurements={document.data.measurements}
+          organization={organization}
           clinic={clinic}
           branch={resolvedBranch}
         />
@@ -179,6 +190,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
         <MedicalRecordsHistoryCanvas
           patient={document.data.patient}
           records={document.data.records}
+          organization={organization}
           clinic={clinic}
           branch={resolvedBranch}
         />
@@ -186,10 +198,13 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
     </>
   );
 
+  const isMureb = isNewtonMurebTenant(organization, clinic);
   const headerLegalName =
-    clinic?.legalName || clinic?.tradeName || CLINIC_OFFICIAL_DATA.legalName;
+    clinic?.legalName || clinic?.tradeName || (isMureb ? CLINIC_OFFICIAL_DATA.legalName : 'Clínica Médica');
   const headerCnpj =
-    resolvedBranch?.documentNumber || clinic?.documentNumber || CLINIC_OFFICIAL_DATA.cnpj;
+    resolvedBranch?.documentNumber ||
+    clinic?.documentNumber ||
+    (isMureb ? CLINIC_OFFICIAL_DATA.cnpj : 'Não informado');
 
   return (
     <>
@@ -258,6 +273,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
 };
 
 interface CanvasProps {
+  organization?: Organization;
   clinic?: Clinic;
   branch?: Branch;
 }
@@ -267,6 +283,7 @@ interface CanvasProps {
    ========================================================================= */
 const PrescriptionCanvas: React.FC<{ prescription: Prescription } & CanvasProps> = ({
   prescription,
+  organization,
   clinic,
   branch,
 }) => {
@@ -284,6 +301,7 @@ const PrescriptionCanvas: React.FC<{ prescription: Prescription } & CanvasProps>
         badgeTitle={isSpecialControl ? 'Controle Especial' : 'Receituário Médico'}
         badgeSubtitle={isSpecialControl ? viaLabel : 'Portaria ANVISA / CFM'}
         badgeTone="gold"
+        organization={organization}
         clinic={clinic}
         branch={branch}
       />
@@ -400,6 +418,8 @@ const PrescriptionCanvas: React.FC<{ prescription: Prescription } & CanvasProps>
         professionalCouncil={prescription.professionalCouncil}
         cityState={branch ? `${branch.city} - ${branch.state}` : undefined}
         clinicLegalName={clinic?.legalName || clinic?.tradeName}
+        organization={organization}
+        clinic={clinic}
       />
     </div>
   );
@@ -422,6 +442,7 @@ const PrescriptionCanvas: React.FC<{ prescription: Prescription } & CanvasProps>
    ========================================================================= */
 const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasProps> = ({
   certificate,
+  organization,
   clinic,
   branch,
 }) => {
@@ -446,6 +467,7 @@ const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasPr
         badgeTitle="Documento Médico Oficial"
         badgeSubtitle="Resoluções CFM nº 1.658/2002 e 1.819/2007"
         badgeTone="gold"
+        organization={organization}
         clinic={clinic}
         branch={branch}
       />
@@ -572,6 +594,8 @@ const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasPr
           professionalCouncil={certificate.professionalCouncil}
           cityState={branch ? `${branch.city} - ${branch.state}` : undefined}
           clinicLegalName={clinic?.legalName || clinic?.tradeName}
+          organization={organization}
+          clinic={clinic}
         />
       </div>
     </div>
@@ -583,6 +607,7 @@ const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasPr
    ========================================================================= */
 const LabOrderCanvas: React.FC<{ order: LabOrder } & CanvasProps> = ({
   order,
+  organization,
   clinic,
   branch,
 }) => {
@@ -592,6 +617,7 @@ const LabOrderCanvas: React.FC<{ order: LabOrder } & CanvasProps> = ({
         badgeTitle="Solicitação de Exames"
         badgeSubtitle="Laboratoriais & Diagnósticos por Imagem"
         badgeTone="gold"
+        organization={organization}
         clinic={clinic}
         branch={branch}
       />
@@ -670,6 +696,8 @@ const LabOrderCanvas: React.FC<{ order: LabOrder } & CanvasProps> = ({
         professionalCouncil={order.professionalCouncil}
         cityState={branch ? `${branch.city} - ${branch.state}` : undefined}
         clinicLegalName={clinic?.legalName || clinic?.tradeName}
+        organization={organization}
+        clinic={clinic}
       />
     </div>
   );
@@ -682,13 +710,14 @@ const MedicalRecordCanvas: React.FC<{
   record: MedicalRecordEntry;
   patientName?: string;
   patientCpf?: string;
-} & CanvasProps> = ({ record, patientName, patientCpf, clinic, branch }) => {
+} & CanvasProps> = ({ record, patientName, patientCpf, organization, clinic, branch }) => {
   return (
     <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-6">
       <MedicalDocumentHeader
         badgeTitle="Evolução Clínica (PEP)"
         badgeSubtitle="Resoluções CFM nº 1.638/2002 e 1.821/2007"
         badgeTone="gold"
+        organization={organization}
         clinic={clinic}
         branch={branch}
       />
@@ -821,8 +850,13 @@ const MedicalRecordCanvas: React.FC<{
             {record.addendums.map((ad) => (
               <div key={ad.id} className="text-[11px] text-slate-800 border-t border-amber-200 pt-1.5">
                 <p className="font-semibold">
-                  {ad.authorName} ({ad.authorCouncilNumber || CLINIC_OFFICIAL_DATA.crm}) ·{' '}
-                  {new Date(ad.createdAt).toLocaleString('pt-BR')}
+                  {ad.authorName}
+                  {ad.authorCouncilNumber
+                    ? ` (${ad.authorCouncilNumber})`
+                    : isNewtonMurebTenant(organization, clinic)
+                      ? ` (${CLINIC_OFFICIAL_DATA.crm})`
+                      : ''}{' '}
+                  · {new Date(ad.createdAt).toLocaleString('pt-BR')}
                 </p>
                 <p className="italic mt-0.5">{ad.note}</p>
               </div>
@@ -846,6 +880,8 @@ const MedicalRecordCanvas: React.FC<{
         professionalCouncil={record.professionalCouncilNumber}
         cityState={branch ? `${branch.city} - ${branch.state}` : undefined}
         clinicLegalName={clinic?.legalName || clinic?.tradeName}
+        organization={organization}
+        clinic={clinic}
       />
     </div>
   );
@@ -858,13 +894,14 @@ const ExamResultCanvas: React.FC<{
   result: ExamResult;
   patientName?: string;
   patientCpf?: string;
-} & CanvasProps> = ({ result, patientName, patientCpf, clinic, branch }) => {
+} & CanvasProps> = ({ result, patientName, patientCpf, organization, clinic, branch }) => {
   return (
     <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-6">
       <MedicalDocumentHeader
         badgeTitle="Laudo / Resultado de Exame"
         badgeSubtitle="Registro Integrado ao Prontuário (PEP)"
         badgeTone="gold"
+        organization={organization}
         clinic={clinic}
         branch={branch}
       />
@@ -955,9 +992,15 @@ const ExamResultCanvas: React.FC<{
             : 'Documento impresso a partir do Prontuário Eletrônico do Paciente'
         }
         roleSubtitle="Médico Responsável pela Análise"
-        professionalName={result.evaluatedByProfessionalName || CLINIC_OFFICIAL_DATA.physicianName}
+        professionalName={
+          result.evaluatedByProfessionalName ||
+          StorageService.getProfessionals()[0]?.fullName ||
+          (isNewtonMurebTenant(organization, clinic) ? CLINIC_OFFICIAL_DATA.physicianName : 'Profissional Responsável')
+        }
         cityState={branch ? `${branch.city} - ${branch.state}` : undefined}
         clinicLegalName={clinic?.legalName || clinic?.tradeName}
+        organization={organization}
+        clinic={clinic}
       />
     </div>
   );
@@ -970,12 +1013,20 @@ const FinancialReceiptCanvas: React.FC<{
   transaction: FinancialTransaction;
   patientName?: string;
   patientCpf?: string;
-} & CanvasProps> = ({ transaction, patientName, patientCpf, clinic, branch }) => {
+} & CanvasProps> = ({ transaction, patientName, patientCpf, organization, clinic, branch }) => {
+  const isMureb = isNewtonMurebTenant(organization, clinic);
+  const defaultProf = StorageService.getProfessionals()[0];
   const displayPatient = patientName || transaction.patientName || 'Cliente / Paciente';
-  const displayLegalName = clinic?.legalName || clinic?.tradeName || CLINIC_OFFICIAL_DATA.legalName;
-  const displayCnpj = branch?.documentNumber || clinic?.documentNumber || CLINIC_OFFICIAL_DATA.cnpj;
-  const displayPhone = branch?.phone || clinic?.phone || CLINIC_OFFICIAL_DATA.phone;
-  const displayPhysician = transaction.professionalName || CLINIC_OFFICIAL_DATA.physicianName;
+  const displayLegalName =
+    clinic?.legalName || clinic?.tradeName || (isMureb ? CLINIC_OFFICIAL_DATA.legalName : 'Clínica Médica');
+  const displayCnpj =
+    branch?.documentNumber || clinic?.documentNumber || (isMureb ? CLINIC_OFFICIAL_DATA.cnpj : 'Não informado');
+  const displayPhone =
+    branch?.phone || clinic?.phone || (isMureb ? CLINIC_OFFICIAL_DATA.phone : '');
+  const displayPhysician =
+    transaction.professionalName ||
+    defaultProf?.fullName ||
+    (isMureb ? CLINIC_OFFICIAL_DATA.physicianName : 'Profissional Responsável');
   const receiptDate = transaction.paymentDate || transaction.paidAt || transaction.issueDate || transaction.createdAt;
   const formattedReceiptDate = formatDatePtBr(receiptDate);
 
@@ -985,6 +1036,7 @@ const FinancialReceiptCanvas: React.FC<{
         badgeTitle="Recibo de Honorários Médicos"
         badgeSubtitle={`Nº ${transaction.receiptNumber || transaction.id.slice(0, 8).toUpperCase()}`}
         badgeTone="gold"
+        organization={organization}
         clinic={clinic}
         branch={branch}
       />
@@ -1061,11 +1113,13 @@ const FinancialReceiptCanvas: React.FC<{
       <MedicalDocumentFooter
         dateLabel="Emissão"
         dateValue={formattedReceiptDate}
-        extraLeftText={`CNPJ ${displayCnpj} · ${displayPhone}`}
+        extraLeftText={`CNPJ ${displayCnpj}${displayPhone ? ` · ${displayPhone}` : ''}`}
         roleSubtitle="Médico Responsável Técnico"
         professionalName={displayPhysician}
         cityState={branch ? `${branch.city} - ${branch.state}` : undefined}
         clinicLegalName={displayLegalName}
+        organization={organization}
+        clinic={clinic}
       />
     </div>
   );
@@ -1077,7 +1131,7 @@ const FinancialReceiptCanvas: React.FC<{
 const AnamnesisCanvas: React.FC<{
   entry: PatientAnamnesisEntry;
   patient: Patient;
-} & CanvasProps> = ({ entry, patient, clinic, branch }) => {
+} & CanvasProps> = ({ entry, patient, organization, clinic, branch }) => {
   const s = entry.structuredData || {};
   const age = calculateAge(patient.birthDate);
   const fullAddress = [
@@ -1101,6 +1155,7 @@ const AnamnesisCanvas: React.FC<{
         badgeTitle="Prontuário Médico · Anamnese"
         badgeSubtitle="Ficha Clínica Estruturada"
         badgeTone="gold"
+        organization={organization}
         clinic={clinic}
         branch={branch}
       />
@@ -1229,6 +1284,8 @@ const AnamnesisCanvas: React.FC<{
         professionalCouncil={entry.professionalCouncil}
         cityState={branch ? `${branch.city} - ${branch.state}` : undefined}
         clinicLegalName={clinic?.legalName || clinic?.tradeName}
+        organization={organization}
+        clinic={clinic}
       />
     </div>
   );
@@ -1240,13 +1297,16 @@ const AnamnesisCanvas: React.FC<{
 const AnthropometryHistoryCanvas: React.FC<{
   patient: Patient;
   measurements: AnthropometricMeasurement[];
-} & CanvasProps> = ({ patient, measurements, clinic, branch }) => {
+} & CanvasProps> = ({ patient, measurements, organization, clinic, branch }) => {
+  const isMureb = isNewtonMurebTenant(organization, clinic);
+  const defaultProf = StorageService.getProfessionals()[0];
   return (
     <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-5">
       <MedicalDocumentHeader
         badgeTitle="Antropometria & Bioimpedância"
         badgeSubtitle="Evolução Ponderal e Perimetria (PEP)"
         badgeTone="gold"
+        organization={organization}
         clinic={clinic}
         branch={branch}
       />
@@ -1330,10 +1390,18 @@ const AnthropometryHistoryCanvas: React.FC<{
         dateValue={new Date().toLocaleDateString('pt-BR')}
         extraLeftText="Relatório cronológico oficial de antropometria e perimetria (PEP)"
         roleSubtitle="Médico Responsável"
-        professionalName={CLINIC_OFFICIAL_DATA.physicianName}
-        professionalCouncil={CLINIC_OFFICIAL_DATA.crm}
+        professionalName={
+          defaultProf?.fullName ||
+          (isMureb ? CLINIC_OFFICIAL_DATA.physicianName : 'Profissional Responsável')
+        }
+        professionalCouncil={
+          defaultProf?.councilNumber ||
+          (isMureb ? CLINIC_OFFICIAL_DATA.crm : 'Registro profissional')
+        }
         cityState={branch ? `${branch.city} - ${branch.state}` : undefined}
         clinicLegalName={clinic?.legalName || clinic?.tradeName}
+        organization={organization}
+        clinic={clinic}
       />
     </div>
   );
@@ -1345,7 +1413,9 @@ const AnthropometryHistoryCanvas: React.FC<{
 const MedicalRecordsHistoryCanvas: React.FC<{
   patient: Patient;
   records: MedicalRecordEntry[];
-} & CanvasProps> = ({ patient, records, clinic, branch }) => {
+} & CanvasProps> = ({ patient, records, organization, clinic, branch }) => {
+  const isMureb = isNewtonMurebTenant(organization, clinic);
+  const defaultProf = StorageService.getProfessionals()[0];
   const chronological = [...records].sort(
     (a, b) => new Date(a.recordDate).getTime() - new Date(b.recordDate).getTime()
   );
@@ -1356,6 +1426,7 @@ const MedicalRecordsHistoryCanvas: React.FC<{
         badgeTitle="Prontuário Médico · Evoluções"
         badgeSubtitle="Histórico Cronológico Completo (CFM nº 1.821/2007)"
         badgeTone="gold"
+        organization={organization}
         clinic={clinic}
         branch={branch}
       />
@@ -1389,7 +1460,12 @@ const MedicalRecordsHistoryCanvas: React.FC<{
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-1.5">
                 <div className="font-bold text-slate-900">
                   #{idx + 1} · {new Date(rec.recordDate).toLocaleString('pt-BR')} ·{' '}
-                  {rec.professionalName} ({rec.professionalCouncilNumber || CLINIC_OFFICIAL_DATA.crm})
+                  {rec.professionalName}
+                  {rec.professionalCouncilNumber
+                    ? ` (${rec.professionalCouncilNumber})`
+                    : isMureb
+                      ? ` (${CLINIC_OFFICIAL_DATA.crm})`
+                      : ''}
                 </div>
                 <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700">
                   {rec.isSigned
@@ -1473,10 +1549,20 @@ const MedicalRecordsHistoryCanvas: React.FC<{
         dateValue={new Date().toLocaleDateString('pt-BR')}
         extraLeftText="Histórico integral de evoluções clínicas (Resolução CFM nº 1.821/2007)"
         roleSubtitle="Médico Responsável"
-        professionalName={CLINIC_OFFICIAL_DATA.physicianName}
-        professionalCouncil={CLINIC_OFFICIAL_DATA.crm}
+        professionalName={
+          chronological[chronological.length - 1]?.professionalName ||
+          defaultProf?.fullName ||
+          (isMureb ? CLINIC_OFFICIAL_DATA.physicianName : 'Profissional Responsável')
+        }
+        professionalCouncil={
+          chronological[chronological.length - 1]?.professionalCouncilNumber ||
+          defaultProf?.councilNumber ||
+          (isMureb ? CLINIC_OFFICIAL_DATA.crm : 'Registro profissional')
+        }
         cityState={branch ? `${branch.city} - ${branch.state}` : undefined}
         clinicLegalName={clinic?.legalName || clinic?.tradeName}
+        organization={organization}
+        clinic={clinic}
       />
     </div>
   );

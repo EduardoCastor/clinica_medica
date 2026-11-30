@@ -19,6 +19,7 @@ import {
 } from '../../contexts/AuthContext';
 import { DomainResolver, PRODUCTION_DOMAINS } from '../../services/domainResolver';
 import { getSupabaseConfigError } from '../../services/supabaseClient';
+import { MedSyncBrandLogo } from '../../components/MedSyncBrandLogo';
 
 interface SaasAdminLoginScreenProps {
   onSuccess?: () => void;
@@ -181,18 +182,18 @@ export const SaasAdminLoginScreen: React.FC<SaasAdminLoginScreenProps> = ({ onSu
       <div className="w-full max-w-md space-y-6">
         <div className="bg-slate-900 rounded-3xl border border-purple-500/30 shadow-2xl overflow-hidden backdrop-blur-md">
           <div className="p-8 pb-6 bg-gradient-to-b from-purple-900/40 to-transparent border-b border-slate-800 text-center space-y-3">
-            <div className="inline-flex p-3.5 bg-gradient-to-tr from-purple-600 to-indigo-600 text-white rounded-2xl shadow-lg ring-1 ring-purple-400/40">
-              <ShieldCheck className="w-8 h-8" />
+            <div className="flex justify-center">
+              <MedSyncBrandLogo
+                variant="dark"
+                size="md"
+                showSubtitle
+                subtitle="Administração Geral SaaS"
+              />
             </div>
 
-            <div>
-              <h1 className="text-xl font-black text-white tracking-tight">
-                MedSync <span className="text-purple-400 font-semibold">Administração Geral</span>
-              </h1>
-              <p className="text-xs text-slate-400 mt-1 font-mono">
-                painelclinica.beaverstraining.com.br
-              </p>
-            </div>
+            <p className="text-xs text-slate-400 font-mono">
+              painelclinica.beaverstraining.com.br
+            </p>
 
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/20 text-purple-300 text-[11px] font-semibold border border-purple-400/30">
               <Lock className="w-3.5 h-3.5 text-purple-400" />

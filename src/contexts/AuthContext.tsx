@@ -14,13 +14,20 @@ import {
   PermissionAction,
   resolveEffectivePermissions,
 } from '../services/rbacConfig';
-import { BootstrapStatus, TeamCloudService } from '../services/teamCloudService';
+import {
+  AuthorizedOrganizationSummary,
+  BootstrapStatus,
+  TeamCloudService,
+  isUuid,
+} from '../services/teamCloudService';
 import { ClinicBillingCloudService, SaasAdminCloudService } from '../services/saasCloudService';
 
 export type SimplePermAction = 'view' | 'consult' | 'create' | 'edit' | 'delete' | 'admin';
 
 export const AUTHORIZED_FIRST_ACCESS_EMAIL = 'admin@drnewtonmureb.com.br';
 export const AUTHORIZED_PLATFORM_SUPER_ADMIN_EMAIL = 'beaverstraining@gmail.com';
+export const NO_CLINIC_LINKED_MESSAGE =
+  'Seu usuário ainda não está vinculado a uma clínica. Entre em contato com o administrador da sua organização.';
 const PENDING_BOOTSTRAP_NAME_KEY = 'medsync_pending_bootstrap_name';
 
 interface SignInResult {
@@ -70,6 +77,11 @@ interface AuthContextType {
     redirectTo?: string
   ) => Promise<{ success: boolean; error?: string }>;
   refreshSessionProfile: () => Promise<void>;
+  authorizedOrganizations: AuthorizedOrganizationSummary[];
+  requiresOrganizationSelection: boolean;
+  noClinicLinked: boolean;
+  organizationAccessError: string | null;
+  selectOrganization: (organizationId: string) => Promise<{ success: boolean; error?: string }>;
   switchUser: (userId: string) => void;
   login: (userId: string) => void;
   logout: () => Promise<void>;
@@ -123,9 +135,20 @@ const INITIAL_BOOTSTRAP_STATUS: BootstrapStatus = {
   needsBootstrap: false,
   alreadyInitialized: false,
   organizationFound: false,
-  organizationName: 'Clínica Dr Newton Mureb',
+  organizationName: 'Clínica Principal',
   checkedFromCloud: false,
 };
+
+function readRequestedOrgIdFromUrl(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const candidate = params.get('org') || params.get('organizationId') || '';
+    return isUuid(candidate) ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const isSupabaseAuthMode = getSupabaseCredentials().isConfigured;
@@ -143,6 +166,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     MenuKey,
     UserMenuPermissionRecord
   > | null>(null);
+  const [authorizedOrganizations, setAuthorizedOrganizations] = useState<
+    AuthorizedOrganizationSummary[]
+  >([]);
+  const [requiresOrganizationSelection, setRequiresOrganizationSelection] = useState<boolean>(false);
+  const [noClinicLinked, setNoClinicLinked] = useState<boolean>(false);
+  const [organizationAccessError, setOrganizationAccessError] = useState<string | null>(null);
 
   const [activeUserId, setActiveUserId] = useState<string>(() => StorageService.getActiveUserId());
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(isSupabaseAuthMode);
@@ -166,7 +195,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         needsBootstrap: false,
         alreadyInitialized: true,
         organizationFound: true,
-        organizationName: 'Clínica Dr Newton Mureb',
+        organizationName: 'Clínica Principal',
         checkedFromCloud: false,
       };
       setBootstrapStatus(localStatus);
@@ -279,133 +308,232 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { claimed: true };
   }, [refreshBootstrapStatus]);
 
-  const applySessionContextToTenant = useCallback(async () => {
-    const supabase = getSupabase();
-    if (!supabase) {
-      setIsAuthLoading(false);
-      return;
-    }
-
-    try {
-      let ctx = await TeamCloudService.fetchCurrentUserSessionContext();
-      if (!ctx.authenticated) {
-        setCloudUser(null);
-        setCloudIsPlatformSuperAdmin(false);
-        setCloudEffectivePerms(null);
-        setIsAuthenticated(false);
+  const applySessionContextToTenant = useCallback(
+    async (explicitOrgId?: string) => {
+      const supabase = getSupabase();
+      if (!supabase) {
+        setIsAuthLoading(false);
         return;
       }
 
-      if (!ctx.profileFound || !ctx.profile) {
-        const claimAttempt = await attemptPlatformSuperAdminClaim();
-        if (claimAttempt.claimed) {
-          ctx = await TeamCloudService.fetchCurrentUserSessionContext();
-        } else if (claimAttempt.error) {
-          await supabase.auth.signOut();
+      try {
+        const targetOrgId = explicitOrgId || readRequestedOrgIdFromUrl();
+        let ctx = await TeamCloudService.fetchCurrentUserSessionContext(targetOrgId);
+        if (!ctx.authenticated) {
+          StorageService.clearAllTenantCaches();
           setCloudUser(null);
           setCloudIsPlatformSuperAdmin(false);
           setCloudEffectivePerms(null);
+          setAuthorizedOrganizations([]);
+          setRequiresOrganizationSelection(false);
+          setNoClinicLinked(false);
+          setOrganizationAccessError(null);
           setIsAuthenticated(false);
-          setAuthError(claimAttempt.error);
           return;
         }
-      }
 
-      if (!ctx.profileFound || !ctx.profile) {
-        const bootAttempt = await attemptAuthorizedFirstAccessBootstrap();
-        if (bootAttempt.bootstrapped) {
-          ctx = await TeamCloudService.fetchCurrentUserSessionContext();
-        } else if (bootAttempt.error) {
-          await supabase.auth.signOut();
-          setCloudUser(null);
-          setCloudIsPlatformSuperAdmin(false);
-          setCloudEffectivePerms(null);
-          setIsAuthenticated(false);
-          setAuthError(bootAttempt.error);
-          return;
-        }
-      }
-
-      if (!ctx.profileFound || !ctx.profile) {
-        await supabase.auth.signOut();
-        setCloudUser(null);
-        setCloudIsPlatformSuperAdmin(false);
-        setCloudEffectivePerms(null);
-        setIsAuthenticated(false);
-        setAuthError(
-          ctx.error ||
-            'Conta autenticada sem perfil ativo vinculado. Contate o administrador.'
-        );
-        return;
-      }
-
-      if (!ctx.profile.isActive) {
-        await supabase.auth.signOut();
-        setCloudUser(null);
-        setCloudEffectivePerms(null);
-        setIsAuthenticated(false);
-        setAuthError('Este usuário está desativado. Procure o administrador da clínica.');
-        return;
-      }
-
-      if (ctx.organization) {
-        StorageService.updateOrganizationCache(ctx.organization);
-        await StorageService.hydrateClinicCoreCatalogFromCloud(ctx.organization.id);
-        // Sincroniza status real de trial/licença e registra último acesso no servidor
-        ClinicBillingCloudService.getOrgBillingStatus(ctx.organization.id)
-          .then((billingRes) => {
-            if (billingRes.success && billingRes.organization) {
-              StorageService.updateOrganizationCache(billingRes.organization);
-            }
-          })
-          .catch(() => {
-            // Não bloqueia login caso a Edge Function de cobrança ainda não esteja publicada
-          });
-      }
-      if (ctx.branches && ctx.branches.length > 0) {
-        StorageService.replaceBranchesCache(ctx.branches);
         if (
-          ctx.profile.role !== 'super_admin' &&
-          ctx.profile.role !== 'clinic_admin' &&
-          ctx.profile.defaultBranchId
+          !ctx.profileFound &&
+          !ctx.requiresOrganizationSelection &&
+          !ctx.noClinicLinked &&
+          !ctx.organizationAccessDenied
         ) {
-          const currentBranch = StorageService.getActiveBranchId();
-          const allowed = ctx.profile.authorizedBranchIds || [];
-          if (currentBranch === 'all' || (allowed.length > 0 && !allowed.includes(currentBranch))) {
-            StorageService.setActiveBranchId(ctx.profile.defaultBranchId);
+          const claimAttempt = await attemptPlatformSuperAdminClaim();
+          if (claimAttempt.claimed) {
+            ctx = await TeamCloudService.fetchCurrentUserSessionContext(targetOrgId);
+          } else if (claimAttempt.error) {
+            StorageService.clearAllTenantCaches();
+            await supabase.auth.signOut();
+            setCloudUser(null);
+            setCloudIsPlatformSuperAdmin(false);
+            setCloudEffectivePerms(null);
+            setAuthorizedOrganizations([]);
+            setRequiresOrganizationSelection(false);
+            setNoClinicLinked(false);
+            setIsAuthenticated(false);
+            setAuthError(claimAttempt.error);
+            return;
           }
         }
-      }
-      if (ctx.roleTemplates) {
-        const mergedTemplates: Record<UserRole, RolePermissionTemplate> = {
-          ...DEFAULT_ROLE_PERMISSIONS,
-          ...(ctx.roleTemplates as Partial<Record<UserRole, RolePermissionTemplate>>),
-        };
-        setRoleTemplates(mergedTemplates);
-        StorageService.saveRolePermissions(mergedTemplates);
-      }
 
-      setCloudUser(ctx.profile);
-      setCloudIsPlatformSuperAdmin(Boolean(ctx.isPlatformSuperAdmin));
-      setCloudEffectivePerms(ctx.effectivePermissions || null);
-      StorageService.saveUser(ctx.profile);
-      StorageService.setActiveUserId(ctx.profile.id);
-      setActiveUserId(ctx.profile.id);
-      setIsAuthenticated(true);
-      setAuthError(null);
-      setBootstrapStatus((prev) => ({
-        ...prev,
-        needsBootstrap: false,
-        alreadyInitialized: true,
-      }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setAuthError(`Erro ao restaurar sessão: ${msg}`);
-      setIsAuthenticated(false);
-    } finally {
-      setIsAuthLoading(false);
-    }
-  }, [attemptAuthorizedFirstAccessBootstrap, attemptPlatformSuperAdminClaim]);
+        if (
+          !ctx.profileFound &&
+          !ctx.requiresOrganizationSelection &&
+          !ctx.organizationAccessDenied
+        ) {
+          const bootAttempt = await attemptAuthorizedFirstAccessBootstrap();
+          if (bootAttempt.bootstrapped) {
+            ctx = await TeamCloudService.fetchCurrentUserSessionContext(targetOrgId);
+          } else if (bootAttempt.error) {
+            StorageService.clearAllTenantCaches();
+            await supabase.auth.signOut();
+            setCloudUser(null);
+            setCloudIsPlatformSuperAdmin(false);
+            setCloudEffectivePerms(null);
+            setAuthorizedOrganizations([]);
+            setRequiresOrganizationSelection(false);
+            setNoClinicLinked(false);
+            setIsAuthenticated(false);
+            setAuthError(bootAttempt.error);
+            return;
+          }
+        }
+
+        // Caso especial: usuário tentou acessar clínica não autorizada via URL/parâmetro
+        if (ctx.organizationAccessDenied) {
+          StorageService.clearAllTenantCaches();
+          setCloudUser(null);
+          setCloudIsPlatformSuperAdmin(Boolean(ctx.isPlatformSuperAdmin));
+          setCloudEffectivePerms(null);
+          const avail = ctx.availableOrganizations || [];
+          setAuthorizedOrganizations(avail);
+          setRequiresOrganizationSelection(avail.length > 1);
+          setNoClinicLinked(avail.length === 0 && !ctx.isPlatformSuperAdmin);
+          const deniedMsg =
+            ctx.error || 'Acesso negado: você não possui vínculo ativo com a clínica solicitada.';
+          setOrganizationAccessError(deniedMsg);
+          setAuthError(deniedMsg);
+          setIsAuthenticated(true);
+          return;
+        }
+
+        // Caso 2: usuário possui >1 clínicas autorizadas e ainda não selecionou a clínica ativa
+        if (ctx.requiresOrganizationSelection) {
+          StorageService.clearAllTenantCaches();
+          setCloudUser(null);
+          setCloudIsPlatformSuperAdmin(false);
+          setCloudEffectivePerms(null);
+          setAuthorizedOrganizations(ctx.availableOrganizations || []);
+          setRequiresOrganizationSelection(true);
+          setNoClinicLinked(false);
+          setOrganizationAccessError(null);
+          setAuthError(null);
+          setIsAuthenticated(true);
+          return;
+        }
+
+        // Caso 3: usuário autenticado com 0 clínicas vinculadas (e não é Super Admin da plataforma)
+        if (ctx.noClinicLinked) {
+          StorageService.clearAllTenantCaches();
+          setCloudUser(null);
+          setCloudIsPlatformSuperAdmin(false);
+          setCloudEffectivePerms(null);
+          setAuthorizedOrganizations([]);
+          setRequiresOrganizationSelection(false);
+          setNoClinicLinked(true);
+          setOrganizationAccessError(NO_CLINIC_LINKED_MESSAGE);
+          setAuthError(NO_CLINIC_LINKED_MESSAGE);
+          setIsAuthenticated(true);
+          return;
+        }
+
+        if (!ctx.profileFound || !ctx.profile) {
+          StorageService.clearAllTenantCaches();
+          await supabase.auth.signOut();
+          setCloudUser(null);
+          setCloudIsPlatformSuperAdmin(false);
+          setCloudEffectivePerms(null);
+          setAuthorizedOrganizations([]);
+          setRequiresOrganizationSelection(false);
+          setNoClinicLinked(false);
+          setIsAuthenticated(false);
+          setAuthError(ctx.error || NO_CLINIC_LINKED_MESSAGE);
+          return;
+        }
+
+        if (!ctx.profile.isActive) {
+          StorageService.clearAllTenantCaches();
+          await supabase.auth.signOut();
+          setCloudUser(null);
+          setCloudIsPlatformSuperAdmin(false);
+          setCloudEffectivePerms(null);
+          setAuthorizedOrganizations([]);
+          setRequiresOrganizationSelection(false);
+          setNoClinicLinked(false);
+          setIsAuthenticated(false);
+          setAuthError('Este usuário está desativado. Procure o administrador da clínica.');
+          return;
+        }
+
+        setAuthorizedOrganizations(ctx.availableOrganizations || []);
+        setRequiresOrganizationSelection(false);
+        setNoClinicLinked(false);
+        setOrganizationAccessError(null);
+
+        if (ctx.organization) {
+          const prevOrgId = StorageService.getOrganization().id;
+          if (prevOrgId && prevOrgId !== ctx.organization.id) {
+            StorageService.clearAllTenantCaches();
+          }
+          StorageService.updateOrganizationCache(ctx.organization);
+          if (ctx.clinic) {
+            StorageService.updateClinicCacheDirect(ctx.clinic);
+          }
+          await StorageService.hydrateClinicCoreCatalogFromCloud(ctx.organization.id);
+          // Sincroniza status real de trial/licença no servidor
+          ClinicBillingCloudService.getOrgBillingStatus(ctx.organization.id)
+            .then((billingRes) => {
+              if (billingRes.success && billingRes.organization) {
+                StorageService.updateOrganizationCache(billingRes.organization);
+              }
+            })
+            .catch(() => {
+              // Não bloqueia login caso a Edge Function de cobrança ainda não esteja publicada
+            });
+        } else {
+          // Super Admin da plataforma sem clínica de operação: limpa caches de clínicas
+          StorageService.clearAllTenantCaches();
+        }
+
+        if (ctx.branches && ctx.branches.length > 0) {
+          StorageService.replaceBranchesCache(ctx.branches);
+          if (
+            ctx.profile.role !== 'super_admin' &&
+            ctx.profile.role !== 'clinic_admin' &&
+            ctx.profile.defaultBranchId
+          ) {
+            const currentBranch = StorageService.getActiveBranchId();
+            const allowed = ctx.profile.authorizedBranchIds || [];
+            if (currentBranch === 'all' || (allowed.length > 0 && !allowed.includes(currentBranch))) {
+              StorageService.setActiveBranchId(ctx.profile.defaultBranchId);
+            }
+          }
+        } else if (ctx.organization) {
+          StorageService.replaceBranchesCache([]);
+        }
+
+        if (ctx.roleTemplates) {
+          const mergedTemplates: Record<UserRole, RolePermissionTemplate> = {
+            ...DEFAULT_ROLE_PERMISSIONS,
+            ...(ctx.roleTemplates as Partial<Record<UserRole, RolePermissionTemplate>>),
+          };
+          setRoleTemplates(mergedTemplates);
+          StorageService.saveRolePermissions(mergedTemplates);
+        }
+
+        setCloudUser(ctx.profile);
+        setCloudIsPlatformSuperAdmin(Boolean(ctx.isPlatformSuperAdmin));
+        setCloudEffectivePerms(ctx.effectivePermissions || null);
+        StorageService.saveUser(ctx.profile);
+        StorageService.setActiveUserId(ctx.profile.id);
+        setActiveUserId(ctx.profile.id);
+        setIsAuthenticated(true);
+        setAuthError(null);
+        setBootstrapStatus((prev) => ({
+          ...prev,
+          needsBootstrap: false,
+          alreadyInitialized: true,
+        }));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setAuthError(`Erro ao restaurar sessão: ${msg}`);
+        setIsAuthenticated(false);
+      } finally {
+        setIsAuthLoading(false);
+      }
+    },
+    [attemptAuthorizedFirstAccessBootstrap, attemptPlatformSuperAdminClaim]
+  );
 
   useEffect(() => {
     const handleStorageUpdate = () => {
@@ -437,10 +565,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const { data: listener } = supabase.auth.onAuthStateChange((event) => {
       if (!mounted) return;
       if (event === 'SIGNED_OUT') {
-        StorageService.clearOperationalCaches();
+        StorageService.clearAllTenantCaches();
         setCloudUser(null);
         setCloudIsPlatformSuperAdmin(false);
         setCloudEffectivePerms(null);
+        setAuthorizedOrganizations([]);
+        setRequiresOrganizationSelection(false);
+        setNoClinicLinked(false);
+        setOrganizationAccessError(null);
         setIsAuthenticated(false);
         setIsAuthLoading(false);
         return;
@@ -784,11 +916,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return { success: false, error: friendly };
         }
 
-        let ctx = await TeamCloudService.fetchCurrentUserSessionContext();
-        if (!ctx.profileFound || !ctx.profile) {
+        StorageService.clearAllTenantCaches();
+        const targetOrgId = readRequestedOrgIdFromUrl();
+        let ctx = await TeamCloudService.fetchCurrentUserSessionContext(targetOrgId);
+        if (
+          !ctx.profileFound &&
+          !ctx.requiresOrganizationSelection &&
+          !ctx.noClinicLinked &&
+          !ctx.organizationAccessDenied
+        ) {
           const claimAttempt = await attemptPlatformSuperAdminClaim();
           if (claimAttempt.claimed) {
-            ctx = await TeamCloudService.fetchCurrentUserSessionContext();
+            ctx = await TeamCloudService.fetchCurrentUserSessionContext(targetOrgId);
           } else if (claimAttempt.error) {
             await supabase.auth.signOut();
             setAuthError(claimAttempt.error);
@@ -797,10 +936,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
 
-        if (!ctx.profileFound || !ctx.profile) {
+        if (
+          !ctx.profileFound &&
+          !ctx.requiresOrganizationSelection &&
+          !ctx.noClinicLinked &&
+          !ctx.organizationAccessDenied
+        ) {
           const bootAttempt = await attemptAuthorizedFirstAccessBootstrap();
           if (bootAttempt.bootstrapped) {
-            ctx = await TeamCloudService.fetchCurrentUserSessionContext();
+            ctx = await TeamCloudService.fetchCurrentUserSessionContext(targetOrgId);
           } else if (bootAttempt.error) {
             await supabase.auth.signOut();
             setAuthError(bootAttempt.error);
@@ -809,10 +953,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
 
+        if (ctx.organizationAccessDenied) {
+          await applySessionContextToTenant(targetOrgId);
+          const msg =
+            ctx.error || 'Acesso negado: você não possui vínculo ativo com a clínica solicitada.';
+          setIsAuthLoading(false);
+          return { success: false, error: msg };
+        }
+
+        if (ctx.requiresOrganizationSelection && expectedScope === 'clinic') {
+          await applySessionContextToTenant(targetOrgId);
+          setIsAuthLoading(false);
+          return { success: true };
+        }
+
+        if (ctx.noClinicLinked && expectedScope === 'clinic') {
+          await applySessionContextToTenant(targetOrgId);
+          setIsAuthLoading(false);
+          return { success: false, error: NO_CLINIC_LINKED_MESSAGE };
+        }
+
         if (!ctx.profileFound || !ctx.profile) {
           await supabase.auth.signOut();
-          const msg =
-            ctx.error || 'Conta autenticada sem perfil ativo vinculado.';
+          const msg = ctx.error || NO_CLINIC_LINKED_MESSAGE;
           setAuthError(msg);
           setIsAuthLoading(false);
           return { success: false, error: msg };
@@ -859,7 +1022,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return { success: false, error: msg };
         }
 
-        await applySessionContextToTenant();
+        await applySessionContextToTenant(targetOrgId);
         return { success: true, role: ctx.profile.role };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -956,17 +1119,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     switchUser(userId);
   };
 
+  const selectOrganization = async (
+    organizationId: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    setAuthError(null);
+    setOrganizationAccessError(null);
+    if (!isSupabaseAuthMode) {
+      return { success: false, error: 'Seleção multi-clínica requer autenticação em nuvem.' };
+    }
+    setIsAuthLoading(true);
+    try {
+      StorageService.clearAllTenantCaches();
+      const res = await TeamCloudService.selectActiveOrganization(organizationId);
+      if (!res.success) {
+        const msg = res.error || 'Não foi possível selecionar a clínica informada.';
+        setOrganizationAccessError(msg);
+        setAuthError(msg);
+        return { success: false, error: msg };
+      }
+      await applySessionContextToTenant(organizationId);
+      return { success: true };
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
   const logout = async () => {
     const supabase = getSupabase();
     if (supabase) {
       await supabase.auth.signOut();
     }
-    StorageService.clearOperationalCaches();
+    StorageService.clearAllTenantCaches();
     DomainResolver.setImpersonatedClinicId(null);
     setImpersonatedClinicId(null);
     setCloudUser(null);
     setCloudIsPlatformSuperAdmin(false);
     setCloudEffectivePerms(null);
+    setAuthorizedOrganizations([]);
+    setRequiresOrganizationSelection(false);
+    setNoClinicLinked(false);
+    setOrganizationAccessError(null);
     setIsAuthenticated(false);
     setAuthError(null);
     if (typeof window !== 'undefined') {
@@ -1052,7 +1244,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resendFirstAccessConfirmation,
         signInWithEmail,
         sendPasswordReset,
-        refreshSessionProfile: applySessionContextToTenant,
+        refreshSessionProfile: () => applySessionContextToTenant(),
+        authorizedOrganizations,
+        requiresOrganizationSelection,
+        noClinicLinked,
+        organizationAccessError,
+        selectOrganization,
         switchUser,
         login,
         logout,

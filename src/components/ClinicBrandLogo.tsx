@@ -60,6 +60,29 @@ export interface ClinicBrandLogoProps {
   className?: string;
 }
 
+export const NEWTON_MUREB_ORG_UUID = 'a0000000-0000-0000-0000-000000000001';
+
+export function isNewtonMurebTenant(
+  organization?: Pick<Organization, 'id' | 'slug' | 'name'> | null,
+  clinic?: Pick<Clinic, 'organizationId' | 'tradeName' | 'legalName'> | null
+): boolean {
+  if (!organization && !clinic) return false;
+  const orgId = organization?.id || clinic?.organizationId || '';
+  const orgSlug = (organization?.slug || '').trim().toLowerCase();
+  const orgName = (organization?.name || '').trim().toLowerCase();
+  const trade = (clinic?.tradeName || '').trim().toLowerCase();
+  const legal = (clinic?.legalName || '').trim().toLowerCase();
+
+  return (
+    orgId === 'org_mureb_01' ||
+    orgId === NEWTON_MUREB_ORG_UUID ||
+    orgSlug === 'dr-newton-mureb' ||
+    orgName.includes('newton mureb') ||
+    trade.includes('newton mureb') ||
+    legal.includes('newton mureb')
+  );
+}
+
 export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic | null; organization?: Organization | null }> = ({
   variant = 'dark',
   size = 'md',
@@ -70,12 +93,7 @@ export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic 
   organization,
   className = '',
 }) => {
-  const isNewtonMureb =
-    organization?.id === 'org_mureb_01' ||
-    organization?.slug === 'dr-newton-mureb' ||
-    !clinic ||
-    clinic?.tradeName?.toLowerCase().includes('newton mureb') ||
-    clinic?.legalName?.toLowerCase().includes('newton mureb');
+  const isNewtonMureb = isNewtonMurebTenant(organization, clinic);
 
   const customLogo = clinic?.logoUrl?.trim();
 
@@ -94,30 +112,55 @@ export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic 
   }
 
   if (!isNewtonMureb) {
-    const clinicName = clinic?.tradeName || clinic?.legalName || 'Clínica Médica';
-    const initials = clinicName
-      .split(' ')
-      .map((w) => w[0])
-      .filter(Boolean)
-      .slice(0, 2)
-      .join('')
-      .toUpperCase() || 'CM';
+    const clinicName =
+      clinic?.tradeName?.trim() ||
+      clinic?.legalName?.trim() ||
+      organization?.name?.trim() ||
+      'Clínica Médica';
+    const initials =
+      clinicName
+        .split(/\s+/)
+        .map((w) => w[0])
+        .filter((ch) => Boolean(ch && /[a-zA-ZÀ-ÿ0-9]/.test(ch)))
+        .slice(0, 2)
+        .join('')
+        .toUpperCase() || 'CM';
 
     const dimensions = {
-      sm: { box: 'px-3 py-2', monogram: 'text-lg', badgeW: 'w-10 h-10', badgeText: 'text-sm' },
-      md: { box: 'px-4 py-3', monogram: 'text-2xl', badgeW: 'w-12 h-12', badgeText: 'text-base' },
-      lg: { box: 'px-6 py-4', monogram: 'text-3xl', badgeW: 'w-16 h-16', badgeText: 'text-xl' },
+      sm: { badgeW: 'w-10 h-10', badgeText: 'text-sm', title: 'text-sm' },
+      md: { badgeW: 'w-12 h-12', badgeText: 'text-base', title: 'text-base' },
+      lg: { badgeW: 'w-14 h-14', badgeText: 'text-lg', title: 'text-lg' },
     }[size];
+
+    const isDarkNeutral = variant === 'dark';
 
     return (
       <div className={`inline-flex items-center gap-3 ${className}`}>
-        <div className={`${dimensions.badgeW} rounded-xl bg-slate-900 border border-slate-700 text-sky-400 flex items-center justify-center font-bold tracking-wider shadow-xs`}>
+        <div
+          className={`${dimensions.badgeW} ${dimensions.badgeText} shrink-0 rounded-xl flex items-center justify-center font-extrabold tracking-wider shadow-xs ${
+            isDarkNeutral
+              ? 'bg-sky-600/20 border border-sky-400/35 text-sky-300'
+              : 'bg-sky-700 border border-sky-800 text-white'
+          }`}
+        >
           {initials}
         </div>
-        <div className="min-w-0">
-          <span className="block font-bold text-slate-900 truncate text-sm">{clinicName}</span>
+        <div className="min-w-0 text-left">
+          <span
+            className={`block font-bold truncate leading-tight ${dimensions.title} ${
+              isDarkNeutral ? 'text-white' : 'text-slate-900'
+            }`}
+          >
+            {clinicName}
+          </span>
           {showSubtitle && subtitle && (
-            <span className="block text-[10px] text-slate-500 uppercase tracking-wider">{subtitle}</span>
+            <span
+              className={`block text-[10px] uppercase tracking-wider truncate mt-0.5 ${
+                isDarkNeutral ? 'text-slate-400' : 'text-slate-500'
+              }`}
+            >
+              {subtitle}
+            </span>
           )}
         </div>
       </div>
@@ -268,11 +311,7 @@ export const MedicalDocumentHeader: React.FC<MedicalDocumentHeaderProps> = ({
       ? 'bg-[#23262A] text-[#E5C158] border border-[#D4AF37]/50'
       : 'bg-[#1E2024] text-[#E5C158]';
 
-  const isNewtonMureb =
-    organization?.id === 'org_mureb_01' ||
-    !clinic ||
-    clinic?.tradeName?.toLowerCase().includes('newton mureb') ||
-    clinic?.legalName?.toLowerCase().includes('newton mureb');
+  const isNewtonMureb = isNewtonMurebTenant(organization, clinic);
 
   const legalName = clinic?.legalName || clinic?.tradeName || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.legalName : 'Clínica Médica');
   const cnpj = branch?.documentNumber || clinic?.documentNumber || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.cnpj : 'CNPJ a informar');
@@ -361,11 +400,7 @@ export const MedicalDocumentFooter: React.FC<MedicalDocumentFooterProps> = ({
   clinic,
   organization,
 }) => {
-  const isNewtonMureb =
-    organization?.id === 'org_mureb_01' ||
-    !clinic ||
-    clinic?.tradeName?.toLowerCase().includes('newton mureb') ||
-    clinic?.legalName?.toLowerCase().includes('newton mureb');
+  const isNewtonMureb = isNewtonMurebTenant(organization, clinic);
 
   const displayPhysician = professionalName?.trim() || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.physicianName : 'Profissional Responsável');
   const displayCouncil = professionalCouncil?.trim() || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.crm : 'CRM a informar');

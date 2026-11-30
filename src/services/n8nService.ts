@@ -181,9 +181,9 @@ export async function submitBookingToN8nAndSupabase(
     ? `+${cleanPhone}`
     : `+55${cleanPhone}`;
 
-  const tenantSlug = input.tenantConfig?.tenantSlug || org.slug || 'dr-newton-mureb';
-  const organizationId = input.tenantConfig?.organizationId || org.id || 'org_mureb_01';
-  const clinicCnpj = input.tenantConfig?.clinicCnpj || clinic.documentNumber || '55.937.470/0001-78';
+  const tenantSlug = input.tenantConfig?.tenantSlug || org.slug || '';
+  const organizationId = input.tenantConfig?.organizationId || org.id || '';
+  const clinicCnpj = input.tenantConfig?.clinicCnpj || clinic.documentNumber || '';
 
   const payload = {
     unidade: input.unidade,
@@ -283,8 +283,8 @@ export async function submitBookingToN8nAndSupabase(
     patientId: savedPatient.id,
     patientName: savedPatient.fullName,
     patientPhone: input.celularFormatted,
-    professionalId: targetProfessional?.id || 'prof_newton',
-    professionalName: input.especialista || targetProfessional?.fullName || 'Dr. Newton Mureb',
+    professionalId: targetProfessional?.id || '',
+    professionalName: input.especialista || targetProfessional?.fullName || 'Profissional da Clínica',
     serviceId: matchedService?.id || 'srv_consulta',
     serviceName: input.tipoAtendimento,
     startTime: startIso,

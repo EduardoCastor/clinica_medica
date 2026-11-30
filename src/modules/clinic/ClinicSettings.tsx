@@ -121,12 +121,12 @@ export const ClinicSettings: React.FC = () => {
 
     const newBranch: Branch = {
       id: `branch_${Date.now()}`,
-      organizationId: 'org_mureb_01',
+      organizationId: organization.id || clinic.organizationId,
       clinicId: clinic.id,
       name: branchName,
       code: branchName.substring(0, 8).toUpperCase(),
       isHeadquarters: false,
-      documentNumber: clinic.documentNumber || '55.937.470/0001-78',
+      documentNumber: clinic.documentNumber || '',
       phone: branchPhone || clinic.phone,
       whatsapp: clinic.whatsapp,
       email: clinic.email,
@@ -824,7 +824,7 @@ export const ClinicSettings: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="Ex: Unidade Búzios (Centro)"
+                  placeholder="Ex: Unidade Centro"
                   value={branchName}
                   onChange={(e) => setBranchName(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg"
@@ -837,7 +837,7 @@ export const ClinicSettings: React.FC = () => {
                   <input
                     type="text"
                     required
-                    placeholder="Cabo Frio"
+                    placeholder="Ex: Rio de Janeiro"
                     value={branchCity}
                     onChange={(e) => setBranchCity(e.target.value)}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"

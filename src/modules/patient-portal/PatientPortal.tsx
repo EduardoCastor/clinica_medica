@@ -23,7 +23,7 @@ import {
   N8nAvailableSlot,
 } from '../../services/n8nService';
 import { formatCpf, formatPhone } from '../../services/brazilianFormatters';
-import { ClinicBrandLogo, CLINIC_OFFICIAL_DATA } from '../../components/ClinicBrandLogo';
+import { ClinicBrandLogo } from '../../components/ClinicBrandLogo';
 
 interface PatientPortalProps {
   isStandaloneBooking?: boolean;
@@ -67,19 +67,22 @@ function formatDateBr(isoDate: string): string {
 
 const StandaloneBookingPortal: React.FC = () => {
   const { organization, clinic, branches } = useTenant();
+  const professionals = StorageService.getProfessionals();
   const hojeISO = formatLocalDateISO(new Date());
 
-  const defaultBranch = branches[0];
+  const defaultBranch = branches.find((b) => b.isHeadquarters) || branches[0];
   const defaultUnidadeLabel = defaultBranch
-    ? `${defaultBranch.name} (${defaultBranch.city}/${defaultBranch.state})`
-    : 'Unidade Matriz Cabo Frio (Centro) (Cabo Frio/RJ)';
+    ? `${defaultBranch.name}${defaultBranch.city ? ` (${defaultBranch.city}${defaultBranch.state ? `/${defaultBranch.state}` : ''})` : ''}`
+    : clinic.tradeName || organization.name || 'Unidade Matriz';
+  const defaultProf = professionals[0];
 
   const [step, setStep] = useState<1 | 2>(1);
-  const [selectedBranchId, setSelectedBranchId] = useState<string>(
-    defaultBranch?.id || 'branch_cf_centro'
-  );
+  const [selectedBranchId, setSelectedBranchId] = useState<string>(defaultBranch?.id || '');
   const [unidade, setUnidade] = useState<string>(defaultUnidadeLabel);
-  const [especialista, setEspecialista] = useState<string>('Dr. Newton Mureb');
+  const [selectedProfId, setSelectedProfId] = useState<string>(defaultProf?.id || '');
+  const [especialista, setEspecialista] = useState<string>(
+    defaultProf?.fullName || 'Profissional da Clínica'
+  );
   const [tipoAtendimento, setTipoAtendimento] = useState<string>('Primeira consulta');
   const [dataSelecionada, setDataSelecionada] = useState<string>(() => obterProximoDiaUtil());
 
@@ -184,11 +187,13 @@ const StandaloneBookingPortal: React.FC = () => {
 
     setIsSubmitting(true);
 
+    const chosenProf = professionals.find((p) => p.id === selectedProfId) || defaultProf;
+
     const result = await submitBookingToN8nAndSupabase({
       unidade,
       branchId: selectedBranchId,
       especialista,
-      professionalId: 'prof_newton',
+      professionalId: chosenProf?.id || '',
       tipoAtendimento,
       nome: nome.trim(),
       cpfDigits: cleanCpf,
@@ -202,9 +207,9 @@ const StandaloneBookingPortal: React.FC = () => {
       tenantConfig: {
         webhookDisponibilidade: clinic.n8nWebhookDisponibilidade,
         webhookAgendamento: clinic.n8nWebhookAgendamento,
-        tenantSlug: organization.slug || 'dr-newton-mureb',
-        organizationId: organization.id || 'org_mureb_01',
-        clinicCnpj: clinic.documentNumber || CLINIC_OFFICIAL_DATA.cnpj,
+        tenantSlug: organization.slug || '',
+        organizationId: organization.id || '',
+        clinicCnpj: clinic.documentNumber || '',
       },
     });
 
@@ -218,7 +223,9 @@ const StandaloneBookingPortal: React.FC = () => {
     setConfirmedSummary({
       nome: nome.trim(),
       unidade,
-      especialista: `${especialista} (${CLINIC_OFFICIAL_DATA.crm})`,
+      especialista: chosenProf?.councilNumber
+        ? `${especialista} (${chosenProf.councilNumber})`
+        : especialista,
       tipoAtendimento,
       dataBr: formatDateBr(dataSelecionada),
       horaFormatada: chosenSlot.hora,
@@ -232,7 +239,7 @@ const StandaloneBookingPortal: React.FC = () => {
         {/* Dark Navy Header */}
         <header className="bg-[#0d1527] text-white px-6 py-5 flex items-start justify-between gap-4">
           <div className="space-y-2">
-            <ClinicBrandLogo variant="dark" layout="horizontal" size="sm" />
+            <ClinicBrandLogo variant="dark" layout="horizontal" size="sm" clinic={clinic} organization={organization} />
             <div>
               <h1 className="text-lg font-bold text-white leading-tight">
                 Solicitar Agendamento Online
@@ -374,11 +381,28 @@ const StandaloneBookingPortal: React.FC = () => {
                 </label>
                 <select
                   id="booking-especialista"
-                  value={especialista}
-                  onChange={(e) => setEspecialista(e.target.value)}
+                  value={selectedProfId || especialista}
+                  onChange={(e) => {
+                    const prof = professionals.find((p) => p.id === e.target.value);
+                    if (prof) {
+                      setSelectedProfId(prof.id);
+                      setEspecialista(prof.fullName);
+                    } else {
+                      setEspecialista(e.target.value);
+                    }
+                  }}
                   className="w-full px-3 py-2.5 border border-slate-300 rounded-lg bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#b44d00]/40 focus:border-[#b44d00]"
                 >
-                  <option value="Dr. Newton Mureb">Dr. Newton Mureb ({CLINIC_OFFICIAL_DATA.crm})</option>
+                  {professionals.length > 0 ? (
+                    professionals.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.fullName}
+                        {p.councilNumber ? ` (${p.councilNumber})` : ''}
+                      </option>
+                    ))
+                  ) : (
+                    <option value={especialista}>{especialista}</option>
+                  )}
                 </select>
               </div>
 
@@ -562,8 +586,16 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({ isStandaloneBookin
 
   const patients = StorageService.getPatients();
 
-  // Find patient record matching current user email or name, or default to Camila Albuquerque
+  // Find patient record matching current user email
   const patient = patients.find((p) => p.email === currentUser.email) || patients[0];
+
+  if (!patient) {
+    return (
+      <div className="max-w-4xl mx-auto p-10 text-center bg-white rounded-2xl border border-slate-200 text-xs text-slate-500">
+        Nenhum registro de paciente disponível para visualização neste portal.
+      </div>
+    );
+  }
 
   const appointments = StorageService.getAppointments().filter((a) => a.patientId === patient.id);
   const medicalRecords = StorageService.getMedicalRecords(patient.id);

@@ -27,6 +27,7 @@ import {
   sortPlansByCommercialOrder,
 } from '../../services/saasCommercialUtils';
 import { useAuth } from '../../contexts/AuthContext';
+import { MedSyncBrandLogo } from '../../components/MedSyncBrandLogo';
 
 interface LandingPageProps {
   onAccessClinic: () => void;
@@ -247,9 +248,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <a
             href="#topo"
-            className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="whitespace-nowrap shrink-0 flex items-center"
+            aria-label="MedSync SaaS"
           >
-            MedSync
+            <MedSyncBrandLogo variant="light" size="sm" />
           </a>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
@@ -766,9 +768,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       {/* Quiet Footer */}
       <footer className="bg-slate-950 text-slate-400 py-10 px-6 border-t border-slate-800 text-xs">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-2 text-white font-bold">
-            <Activity className="w-4 h-4 text-sky-400" />
-            <span>MedSync SaaS · Gestão de Clínicas Médicas</span>
+          <div className="flex items-center gap-3 text-white">
+            <MedSyncBrandLogo
+              variant="dark"
+              size="sm"
+              showSubtitle
+              subtitle="Gestão de Clínicas Médicas"
+            />
           </div>
           <div className="flex items-center gap-4">
             <button

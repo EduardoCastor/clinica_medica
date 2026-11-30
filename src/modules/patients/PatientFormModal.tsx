@@ -679,7 +679,7 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
                     type="text"
                     value={naturalness}
                     onChange={(e) => setNaturalness(e.target.value)}
-                    placeholder="Ex: Cabo Frio/RJ"
+                    placeholder="Ex: Rio de Janeiro/RJ"
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                 </div>

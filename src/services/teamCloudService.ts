@@ -2,6 +2,7 @@ import { SupabaseClient } from '@supabase/supabase-js';
 import {
   AuditLog,
   Branch,
+  Clinic,
   MenuKey,
   MenuPermissionSet,
   Organization,
@@ -13,7 +14,7 @@ import {
   UserRole,
 } from '../types';
 import { getSupabase, getSupabaseCredentials } from './supabaseClient';
-import { StorageService } from './storage';
+import { NEUTRAL_CLINIC, StorageService } from './storage';
 import {
   ALL_USER_ROLES,
   DEFAULT_ROLE_PERMISSIONS,
@@ -42,12 +43,35 @@ function formatPgError(err: unknown, fallback: string): string {
   return fallback;
 }
 
+export interface AuthorizedOrganizationSummary {
+  organizationId: string;
+  organizationName: string;
+  slug: string;
+  status: string;
+  licenseStatus: string;
+  billingCycle?: string;
+  trialEndsAt?: string | null;
+  subscriptionRenewsAt?: string | null;
+  clinicId?: string | null;
+  clinicName: string;
+  clinicLegalName?: string | null;
+  clinicLogoUrl?: string | null;
+  profileId: string;
+  profileName: string;
+  roleCode: UserRole;
+}
+
 export interface SessionContextPayload {
   authenticated: boolean;
   profileFound: boolean;
   isPlatformSuperAdmin?: boolean;
+  requiresOrganizationSelection?: boolean;
+  noClinicLinked?: boolean;
+  organizationAccessDenied?: boolean;
+  availableOrganizations?: AuthorizedOrganizationSummary[];
   profile?: UserProfile;
   organization?: Organization;
+  clinic?: Clinic;
   branches?: Branch[];
   authorizedBranchIds?: string[];
   roleTemplates?: Partial<Record<UserRole, RolePermissionTemplate>>;
@@ -128,6 +152,92 @@ function mapBranchRow(row: Record<string, unknown>): Branch {
 function mapOrganizationRow(row: Record<string, unknown>): Organization {
   const localOrg = StorageService.getOrganization();
   return mapDbOrgRowToOrganization(row, localOrg);
+}
+
+function mapClinicRow(row: Record<string, unknown>, org?: Organization): Clinic {
+  const settings =
+    row.settings && typeof row.settings === 'object'
+      ? (row.settings as Record<string, unknown>)
+      : {};
+  const triggers =
+    settings.automationTriggers && typeof settings.automationTriggers === 'object'
+      ? (settings.automationTriggers as Record<string, unknown>)
+      : {};
+
+  return {
+    ...NEUTRAL_CLINIC,
+    id: String(row.id || ''),
+    organizationId: String(row.organization_id || org?.id || ''),
+    legalName: String(row.legal_name || row.trade_name || org?.name || ''),
+    tradeName: String(row.trade_name || row.legal_name || org?.name || ''),
+    documentNumber: String(row.document_number || ''),
+    email: String(row.email || ''),
+    phone: String(row.phone || ''),
+    whatsapp: String(row.whatsapp || ''),
+    logoUrl: row.logo_url ? String(row.logo_url) : undefined,
+    primaryColor: row.primary_color ? String(row.primary_color) : NEUTRAL_CLINIC.primaryColor,
+    institutionalBio: row.institutional_bio ? String(row.institutional_bio) : '',
+    createdAt: row.created_at ? String(row.created_at) : new Date().toISOString(),
+    municipalRegistration: row.municipal_registration ? String(row.municipal_registration) : undefined,
+    n8nWebhookDisponibilidade: settings.n8nWebhookDisponibilidade
+      ? String(settings.n8nWebhookDisponibilidade)
+      : undefined,
+    n8nWebhookAgendamento: settings.n8nWebhookAgendamento
+      ? String(settings.n8nWebhookAgendamento)
+      : undefined,
+    n8nWebhookMegaapiInbound: settings.n8nWebhookMegaapiInbound
+      ? String(settings.n8nWebhookMegaapiInbound)
+      : undefined,
+    megaapiInstanceUrl: settings.megaapiInstanceUrl ? String(settings.megaapiInstanceUrl) : undefined,
+    megaapiInstanceKey: settings.megaapiInstanceKey ? String(settings.megaapiInstanceKey) : undefined,
+    megaapiToken: settings.megaapiToken ? String(settings.megaapiToken) : undefined,
+    automationTriggers: {
+      immediateConfirmation:
+        typeof triggers.immediateConfirmation === 'boolean'
+          ? triggers.immediateConfirmation
+          : true,
+      confirmation48h:
+        typeof triggers.confirmation48h === 'boolean'
+          ? triggers.confirmation48h
+          : true,
+      reminder24h:
+        typeof triggers.reminder24h === 'boolean'
+          ? triggers.reminder24h
+          : true,
+      autoReplyConfirm:
+        typeof triggers.autoReplyConfirm === 'boolean'
+          ? triggers.autoReplyConfirm
+          : true,
+      postCare:
+        typeof triggers.postCare === 'boolean'
+          ? triggers.postCare
+          : true,
+    },
+  };
+}
+
+function mapAuthorizedOrganizations(raw: unknown): AuthorizedOrganizationSummary[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      organizationId: String(item.organization_id || ''),
+      organizationName: String(item.organization_name || ''),
+      slug: String(item.slug || ''),
+      status: String(item.status || 'active'),
+      licenseStatus: String(item.license_status || 'ATIVA'),
+      billingCycle: item.billing_cycle ? String(item.billing_cycle) : undefined,
+      trialEndsAt: item.trial_ends_at ? String(item.trial_ends_at) : null,
+      subscriptionRenewsAt: item.subscription_renews_at ? String(item.subscription_renews_at) : null,
+      clinicId: item.clinic_id ? String(item.clinic_id) : null,
+      clinicName: String(item.clinic_name || item.organization_name || 'Clínica'),
+      clinicLegalName: item.clinic_legal_name ? String(item.clinic_legal_name) : null,
+      clinicLogoUrl: item.clinic_logo_url ? String(item.clinic_logo_url) : null,
+      profileId: String(item.profile_id || ''),
+      profileName: String(item.profile_name || ''),
+      roleCode: (String(item.role_code || 'receptionist') as UserRole),
+    }))
+    .filter((org) => isUuid(org.organizationId));
 }
 
 function buildRoleTemplatesFromRows(
@@ -240,31 +350,54 @@ async function resolveOrganizationUuid(
     if (data) return { orgId: String(data.id), organization: mapOrganizationRow(data as Record<string, unknown>) };
   }
 
-  const slug = (localOrg.slug || 'dr-newton-mureb').trim().toLowerCase();
-  const { data: bySlug } = await supabase
-    .from('organizations')
-    .select('*')
-    .eq('slug', slug)
-    .limit(1)
-    .maybeSingle();
+  // Sem fallback implícito para a primeira organização ou clínica padrão:
+  // tenta resolver exclusivamente pelo vínculo ativo do usuário autenticado
+  const { data: sessionData } = await supabase.auth.getSession();
+  const uid = sessionData?.session?.user?.id;
+  if (uid) {
+    const { data: activeSel } = await supabase
+      .from('user_active_organizations')
+      .select('organization_id')
+      .eq('user_id', uid)
+      .maybeSingle();
 
-  if (bySlug?.id) {
-    return { orgId: String(bySlug.id), organization: mapOrganizationRow(bySlug as Record<string, unknown>) };
+    if (isUuid(activeSel?.organization_id)) {
+      const { data: activeOrg } = await supabase
+        .from('organizations')
+        .select('*')
+        .eq('id', activeSel.organization_id)
+        .maybeSingle();
+      if (activeOrg?.id) {
+        return {
+          orgId: String(activeOrg.id),
+          organization: mapOrganizationRow(activeOrg as Record<string, unknown>),
+        };
+      }
+    }
+
+    const { data: userProfiles } = await supabase
+      .from('user_profiles')
+      .select('organization_id')
+      .eq('user_id', uid)
+      .eq('is_active', true)
+      .not('organization_id', 'is', null);
+
+    if (userProfiles && userProfiles.length === 1 && isUuid(userProfiles[0].organization_id)) {
+      const { data: singleOrg } = await supabase
+        .from('organizations')
+        .select('*')
+        .eq('id', userProfiles[0].organization_id)
+        .maybeSingle();
+      if (singleOrg?.id) {
+        return {
+          orgId: String(singleOrg.id),
+          organization: mapOrganizationRow(singleOrg as Record<string, unknown>),
+        };
+      }
+    }
   }
 
-  const { data: firstOrg, error: firstErr } = await supabase
-    .from('organizations')
-    .select('*')
-    .limit(1)
-    .maybeSingle();
-
-  if (firstErr) {
-    return { error: formatPgError(firstErr, 'Não foi possível localizar os dados da organização.') };
-  }
-  if (!firstOrg?.id) {
-    return { error: 'Nenhuma organização cadastrada foi encontrada.' };
-  }
-  return { orgId: String(firstOrg.id), organization: mapOrganizationRow(firstOrg as Record<string, unknown>) };
+  return { error: 'Nenhuma clínica ativa selecionada para esta sessão.' };
 }
 
 async function invokeAnonEdgeFunction<T = Record<string, unknown>>(
@@ -365,7 +498,7 @@ export const TeamCloudService = {
         needsBootstrap: false,
         alreadyInitialized: false,
         organizationFound: false,
-        organizationName: 'Clínica Dr Newton Mureb',
+        organizationName: 'Clínica Principal',
         platformInitialized: false,
         platformNeedsActivation: false,
         checkedFromCloud: false,
@@ -380,7 +513,7 @@ export const TeamCloudService = {
           needsBootstrap: Boolean(d.needs_bootstrap),
           alreadyInitialized: Boolean(d.already_initialized),
           organizationFound: Boolean(d.organization_found),
-          organizationName: String(d.organization_name || 'Clínica Dr Newton Mureb'),
+          organizationName: String(d.organization_name || 'Clínica Principal'),
           platformInitialized: Boolean(d.platform_initialized),
           platformNeedsActivation: Boolean(d.platform_needs_activation),
           checkedFromCloud: true,
@@ -405,7 +538,7 @@ export const TeamCloudService = {
         needsBootstrap: false,
         alreadyInitialized: false,
         organizationFound: false,
-        organizationName: 'Clínica Dr Newton Mureb',
+        organizationName: 'Clínica Principal',
         platformInitialized: false,
         platformNeedsActivation: false,
         checkedFromCloud: false,
@@ -417,7 +550,7 @@ export const TeamCloudService = {
       needsBootstrap: Boolean(fnRes.data.needsBootstrap),
       alreadyInitialized: Boolean(fnRes.data.alreadyInitialized),
       organizationFound: Boolean(fnRes.data.organizationFound),
-      organizationName: String(fnRes.data.organizationName || 'Clínica Dr Newton Mureb'),
+      organizationName: String(fnRes.data.organizationName || 'Clínica Principal'),
       platformInitialized: Boolean(fnRes.data.platformInitialized),
       platformNeedsActivation: Boolean(fnRes.data.platformNeedsActivation),
       checkedFromCloud: true,
@@ -462,7 +595,125 @@ export const TeamCloudService = {
     };
   },
 
-  async fetchCurrentUserSessionContext(): Promise<SessionContextPayload> {
+  async listMyOrganizations(): Promise<AuthorizedOrganizationSummary[]> {
+    const supabase = getSupabase();
+    if (!supabase) return [];
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    const uid = sessionData?.session?.user?.id;
+    if (!uid) return [];
+
+    try {
+      const { data, error } = await supabase.rpc('medsync_list_my_organizations');
+      if (!error && Array.isArray(data)) {
+        return mapAuthorizedOrganizations(data);
+      }
+    } catch {
+      // fallback abaixo
+    }
+
+    const { data: profiles } = await supabase
+      .from('user_profiles')
+      .select('id, organization_id, full_name, role_code')
+      .eq('user_id', uid)
+      .eq('is_active', true)
+      .not('organization_id', 'is', null);
+
+    if (!profiles || profiles.length === 0) return [];
+
+    const orgIds = Array.from(new Set(profiles.map((p) => String(p.organization_id))));
+    const [orgsRes, clinicsRes] = await Promise.all([
+      supabase.from('organizations').select('*').in('id', orgIds),
+      supabase.from('clinics').select('id, organization_id, trade_name, legal_name, logo_url').in('organization_id', orgIds),
+    ]);
+
+    const orgMap = new Map<string, Record<string, unknown>>();
+    for (const o of (orgsRes.data || []) as Array<Record<string, unknown>>) {
+      orgMap.set(String(o.id), o);
+    }
+    const clinicMap = new Map<string, Record<string, unknown>>();
+    for (const c of (clinicsRes.data || []) as Array<Record<string, unknown>>) {
+      const oid = String(c.organization_id || '');
+      if (!clinicMap.has(oid)) clinicMap.set(oid, c);
+    }
+
+    return profiles
+      .map((p) => {
+        const oid = String(p.organization_id || '');
+        const o = orgMap.get(oid);
+        const c = clinicMap.get(oid);
+        if (!o) return null;
+        return {
+          organizationId: oid,
+          organizationName: String(o.name || ''),
+          slug: String(o.slug || ''),
+          status: String(o.status || 'active'),
+          licenseStatus: String(o.license_status || 'ATIVA'),
+          billingCycle: o.billing_cycle ? String(o.billing_cycle) : undefined,
+          trialEndsAt: o.trial_ends_at ? String(o.trial_ends_at) : null,
+          subscriptionRenewsAt: o.subscription_renews_at ? String(o.subscription_renews_at) : null,
+          clinicId: c?.id ? String(c.id) : null,
+          clinicName: String(c?.trade_name || c?.legal_name || o.name || 'Clínica'),
+          clinicLegalName: c?.legal_name ? String(c.legal_name) : null,
+          clinicLogoUrl: c?.logo_url ? String(c.logo_url) : null,
+          profileId: String(p.id),
+          profileName: String(p.full_name || ''),
+          roleCode: (String(p.role_code || 'receptionist') as UserRole),
+        } as AuthorizedOrganizationSummary;
+      })
+      .filter((x): x is AuthorizedOrganizationSummary => Boolean(x));
+  },
+
+  async selectActiveOrganization(
+    organizationId: string
+  ): Promise<{ success: boolean; error?: string }> {
+    const supabase = getSupabase();
+    if (!supabase || !isUuid(organizationId)) {
+      return { success: false, error: 'Organização inválida ou servidor indisponível.' };
+    }
+
+    try {
+      const { error } = await supabase.rpc('medsync_set_active_organization', {
+        p_organization_id: organizationId,
+      });
+      if (!error) {
+        return { success: true };
+      }
+      if (error.message?.includes('ORG_ACCESS_DENIED')) {
+        return {
+          success: false,
+          error: 'Seu usuário não possui vínculo ativo com esta clínica.',
+        };
+      }
+      // Se a RPC ainda não existir no banco (PGRST202 / 42883), valida diretamente
+      if (error.code !== 'PGRST202' && error.code !== '42883') {
+        return { success: false, error: formatPgError(error, 'Falha ao selecionar a clínica.') };
+      }
+    } catch {
+      // fallback abaixo
+    }
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    const uid = sessionData?.session?.user?.id;
+    if (!uid) return { success: false, error: 'Sessão expirada.' };
+
+    const { data: prof } = await supabase
+      .from('user_profiles')
+      .select('id')
+      .eq('user_id', uid)
+      .eq('organization_id', organizationId)
+      .eq('is_active', true)
+      .maybeSingle();
+
+    if (!prof?.id) {
+      return { success: false, error: 'Seu usuário não possui vínculo ativo com esta clínica.' };
+    }
+    return { success: true };
+  },
+
+  async fetchCurrentUserSessionContext(
+    requestedOrganizationId?: string
+  ): Promise<SessionContextPayload> {
     const supabase = getSupabase();
     if (!supabase) {
       return { authenticated: false, profileFound: false };
@@ -475,17 +726,70 @@ export const TeamCloudService = {
     }
 
     try {
-      const { data: rpcData, error: rpcErr } = await supabase.rpc('medsync_get_my_session_context');
+      const rpcArgs = isUuid(requestedOrganizationId)
+        ? { p_organization_id: requestedOrganizationId }
+        : undefined;
+      const { data: rpcData, error: rpcErr } = rpcArgs
+        ? await supabase.rpc('medsync_get_my_session_context', rpcArgs)
+        : await supabase.rpc('medsync_get_my_session_context');
+
       if (!rpcErr && rpcData && typeof rpcData === 'object') {
         const payload = rpcData as Record<string, unknown>;
         if (!payload.authenticated) {
           return { authenticated: false, profileFound: false };
         }
+
+        const availableOrganizations = mapAuthorizedOrganizations(payload.available_organizations);
+        const isPlatformSuperAdminFlag = Boolean(payload.is_platform_super_admin);
+
+        if (payload.organization_access_denied) {
+          return {
+            authenticated: true,
+            profileFound: false,
+            isPlatformSuperAdmin: isPlatformSuperAdminFlag,
+            organizationAccessDenied: true,
+            requiresOrganizationSelection: Boolean(payload.requires_organization_selection),
+            noClinicLinked: Boolean(payload.no_clinic_linked),
+            availableOrganizations,
+            error:
+              (payload.error ? String(payload.error) : '') ||
+              'Seu usuário não possui permissão para acessar esta clínica.',
+          };
+        }
+
+        if (payload.requires_organization_selection && !payload.profile_found) {
+          return {
+            authenticated: true,
+            profileFound: false,
+            isPlatformSuperAdmin: isPlatformSuperAdminFlag,
+            requiresOrganizationSelection: true,
+            noClinicLinked: false,
+            availableOrganizations,
+          };
+        }
+
+        if (payload.no_clinic_linked && !payload.profile_found) {
+          return {
+            authenticated: true,
+            profileFound: false,
+            isPlatformSuperAdmin: false,
+            requiresOrganizationSelection: false,
+            noClinicLinked: true,
+            availableOrganizations: [],
+          };
+        }
+
         if (!payload.profile_found || !payload.profile) {
           return {
             authenticated: true,
             profileFound: false,
-            error: 'Sua conta ainda não possui perfil de acesso vinculado à clínica.',
+            isPlatformSuperAdmin: isPlatformSuperAdminFlag,
+            requiresOrganizationSelection: Boolean(payload.requires_organization_selection),
+            noClinicLinked: Boolean(payload.no_clinic_linked),
+            availableOrganizations,
+            error:
+              (payload.error ? String(payload.error) : '') ||
+              'Seu usuário ainda não está vinculado a uma clínica. Entre em contato com o administrador da sua organização.',
           };
         }
 
@@ -514,6 +818,9 @@ export const TeamCloudService = {
         const orgObj = payload.organization
           ? mapOrganizationRow(payload.organization as Record<string, unknown>)
           : undefined;
+        const clinicObj = payload.clinic
+          ? mapClinicRow(payload.clinic as Record<string, unknown>, orgObj)
+          : undefined;
         const branchesList = Array.isArray(payload.branches)
           ? (payload.branches as Array<Record<string, unknown>>).map(mapBranchRow)
           : undefined;
@@ -528,8 +835,13 @@ export const TeamCloudService = {
           authenticated: true,
           profileFound: true,
           isPlatformSuperAdmin,
+          requiresOrganizationSelection: false,
+          noClinicLinked: false,
+          organizationAccessDenied: false,
+          availableOrganizations,
           profile,
           organization: orgObj,
+          clinic: clinicObj,
           branches: branchesList,
           authorizedBranchIds: profile.authorizedBranchIds,
           roleTemplates,
@@ -540,12 +852,12 @@ export const TeamCloudService = {
       // Fallback para queries diretas caso a migration da RPC ainda não esteja aplicada
     }
 
-    // 2. Fallback por consultas diretas autenticadas
-    const { data: profRow, error: profErr } = await supabase
+    // 2. Fallback por consultas diretas autenticadas (suportando 0, 1 ou N clínicas)
+    const { data: profRows, error: profErr } = await supabase
       .from('user_profiles')
       .select('*')
       .eq('user_id', session.user.id)
-      .maybeSingle();
+      .eq('is_active', true);
 
     if (profErr) {
       return {
@@ -555,18 +867,74 @@ export const TeamCloudService = {
       };
     }
 
-    if (!profRow) {
+    const activeRows = (profRows || []) as Array<Record<string, unknown>>;
+    const { data: platformAdminData } = await supabase
+      .from('saas_platform_admins')
+      .select('id, is_active, status')
+      .eq('user_id', session.user.id)
+      .eq('is_active', true)
+      .eq('status', 'active')
+      .maybeSingle();
+
+    const availableOrgs = await this.listMyOrganizations();
+    const clinicRows = activeRows.filter((r) => Boolean(r.organization_id));
+    const platformRow = activeRows.find((r) => !r.organization_id && r.role_code === 'super_admin');
+    const isPlatformSuperAdminFlag = Boolean(
+      platformAdminData && activeRows.some((r) => r.role_code === 'super_admin')
+    );
+
+    let profRow: Record<string, unknown> | undefined;
+    if (isUuid(requestedOrganizationId)) {
+      profRow = clinicRows.find(
+        (r) => String(r.organization_id || '') === requestedOrganizationId
+      );
+      if (!profRow) {
+        return {
+          authenticated: true,
+          profileFound: false,
+          isPlatformSuperAdmin: isPlatformSuperAdminFlag,
+          organizationAccessDenied: true,
+          requiresOrganizationSelection: clinicRows.length > 1,
+          noClinicLinked: clinicRows.length === 0 && !isPlatformSuperAdminFlag,
+          availableOrganizations: availableOrgs,
+          error: 'ORG_ACCESS_DENIED: Seu usuário não possui vínculo ativo nesta clínica.',
+        };
+      }
+    } else if (clinicRows.length === 1) {
+      profRow = clinicRows[0];
+    } else if (clinicRows.length > 1) {
+      if (isPlatformSuperAdminFlag && platformRow) {
+        profRow = platformRow;
+      } else {
+        return {
+          authenticated: true,
+          profileFound: false,
+          isPlatformSuperAdmin: false,
+          requiresOrganizationSelection: true,
+          noClinicLinked: false,
+          availableOrganizations: availableOrgs,
+        };
+      }
+    } else if (platformRow && isPlatformSuperAdminFlag) {
+      profRow = platformRow;
+    } else {
       return {
         authenticated: true,
         profileFound: false,
-        error: 'Perfil não encontrado para esta conta no banco de dados.',
+        isPlatformSuperAdmin: false,
+        requiresOrganizationSelection: false,
+        noClinicLinked: true,
+        availableOrganizations: [],
       };
     }
 
     const orgId = profRow.organization_id ? String(profRow.organization_id) : null;
-    const [orgRes, branchRes, authBranchRes, rolePermRes, userPermRes, platformAdminRes] = await Promise.all([
+    const [orgRes, clinicRes, branchRes, authBranchRes, rolePermRes, userPermRes] = await Promise.all([
       orgId
         ? supabase.from('organizations').select('*').eq('id', orgId).maybeSingle()
+        : Promise.resolve({ data: null }),
+      orgId
+        ? supabase.from('clinics').select('*').eq('organization_id', orgId).limit(1).maybeSingle()
         : Promise.resolve({ data: null }),
       orgId
         ? supabase.from('branches').select('*').eq('organization_id', orgId).order('is_headquarters', { ascending: false })
@@ -579,20 +947,13 @@ export const TeamCloudService = {
             .or(`organization_id.is.null,organization_id.eq.${orgId}`)
         : supabase.from('role_permissions').select('*').is('organization_id', null),
       supabase.from('user_menu_permissions').select('*').eq('user_profile_id', profRow.id),
-      supabase
-        .from('saas_platform_admins')
-        .select('id, is_active, status')
-        .eq('user_id', session.user.id)
-        .eq('is_active', true)
-        .eq('status', 'active')
-        .maybeSingle(),
     ]);
 
     const authBranchIds = (authBranchRes.data || []).map((r) => String((r as Record<string, unknown>).branch_id));
     const userPermRows = (userPermRes.data || []) as Array<Record<string, unknown>>;
     const rolePermRows = (rolePermRes.data || []) as Array<Record<string, unknown>>;
 
-    const profile = mapUserProfileRow(profRow as Record<string, unknown>, authBranchIds, userPermRows);
+    const profile = mapUserProfileRow(profRow, authBranchIds, userPermRows);
     profile.lastSignInAt = session.user.last_sign_in_at;
     profile.emailConfirmedAt = session.user.email_confirmed_at;
 
@@ -603,18 +964,20 @@ export const TeamCloudService = {
       profile.permissions
     );
 
-    const isPlatformSuperAdmin = Boolean(
-      profile.isActive &&
-        profile.role === 'super_admin' &&
-        platformAdminRes.data
-    );
+    const orgObj = orgRes.data ? mapOrganizationRow(orgRes.data as Record<string, unknown>) : undefined;
+    const clinicObj = clinicRes.data ? mapClinicRow(clinicRes.data as Record<string, unknown>, orgObj) : undefined;
 
     return {
       authenticated: true,
       profileFound: true,
-      isPlatformSuperAdmin,
+      isPlatformSuperAdmin: isPlatformSuperAdminFlag,
+      requiresOrganizationSelection: false,
+      noClinicLinked: false,
+      organizationAccessDenied: false,
+      availableOrganizations: availableOrgs,
       profile,
-      organization: orgRes.data ? mapOrganizationRow(orgRes.data as Record<string, unknown>) : undefined,
+      organization: orgObj,
+      clinic: clinicObj,
       branches: (branchRes.data || []).map((b) => mapBranchRow(b as Record<string, unknown>)),
       authorizedBranchIds: profile.authorizedBranchIds,
       roleTemplates,
@@ -1078,8 +1441,10 @@ export const TeamCloudService = {
 
     let warning: string | undefined;
     if (payload.isActive !== payload.previousIsActive) {
+      const currentOrgId = StorageService.getOrganization().id;
       const authRes = await invokeAdminEdgeFunction(supabase, {
         action: 'sync_auth_user_status',
+        organizationId: isUuid(currentOrgId) ? currentOrgId : undefined,
         targetProfileId: payload.targetProfileId,
         isActive: payload.isActive,
       });
@@ -1146,8 +1511,10 @@ export const TeamCloudService = {
     }
 
     if (isUuid(targetProfileId)) {
+      const currentOrgId = StorageService.getOrganization().id;
       const fnRes = await invokeAdminEdgeFunction<{ deliveredMode?: string }>(supabase, {
         action: 'resend_invite_or_recovery',
+        organizationId: isUuid(currentOrgId) ? currentOrgId : undefined,
         targetProfileId,
         mode,
       });

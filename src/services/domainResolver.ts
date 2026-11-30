@@ -139,44 +139,45 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
     };
   }
 
-  // Fallback check for any agenda.* subdomain not yet added to local registry
-  if (effectiveDomain.startsWith('agenda.') || effectiveDomain === 'agenda') {
+  // Central clinic login route (/login, /acesso, /app, /clinica) always enters neutral CLINIC_APP login
+  if (effectiveDomain === 'app.medsync.local') {
     return {
       resolved: true,
-      mode: 'CLINIC_BOOKING',
-      environment: 'booking',
-      organizationId: 'org_mureb_01',
-      clinicId: 'clinic_mureb_01',
+      mode: 'CLINIC_APP',
+      environment: 'app',
       isSimulation: input.simulationAllowed && Boolean(simulatedDomain),
       impersonatingClinicId,
     };
   }
 
-  // 4. Default fallback behavior in development/preview
-  if (input.simulationAllowed) {
-    const defaultAppDomain = input.defaultAppDomain || {
-      id: 'dom_mureb_app',
-      organizationId: 'org_mureb_01',
-      clinicId: 'clinic_mureb_01',
-      clinicName: 'Clínica Dr. Newton Mureb',
-      domain: PRODUCTION_DOMAINS.CLINIC_APP,
-      domainType: 'clinic_app',
-      isVerified: true,
-      isActive: true,
-      verificationToken: 'medsync-verify-default',
-      dnsStatus: 'verified',
-      sslStatus: 'active',
-      expectedCname: 'cname.vercel-dns.com',
-      createdAt: new Date().toISOString(),
+  // Fallback check for any agenda.* subdomain not yet added to registry
+  if (effectiveDomain.startsWith('agenda.') || effectiveDomain === 'agenda') {
+    return {
+      resolved: true,
+      mode: 'CLINIC_BOOKING',
+      environment: 'booking',
+      isSimulation: input.simulationAllowed && Boolean(simulatedDomain),
+      impersonatingClinicId,
     };
+  }
+
+  // 4. Default fallback behavior in development/preview (neutral CLINIC_APP without Newton Mureb defaults)
+  if (input.simulationAllowed) {
+    if (wantsClinicLoginPath) {
+      return {
+        resolved: true,
+        mode: 'CLINIC_APP',
+        environment: 'app',
+        isSimulation: Boolean(simulatedDomain),
+        impersonatingClinicId,
+      };
+    }
 
     return {
       resolved: true,
       mode: 'CLINIC_APP',
       environment: 'app',
-      domain: defaultAppDomain,
-      organizationId: defaultAppDomain.organizationId,
-      clinicId: defaultAppDomain.clinicId,
+      domain: input.defaultAppDomain || undefined,
       isSimulation: true,
       impersonatingClinicId,
     };
@@ -278,20 +279,19 @@ export const DomainResolver = {
   navigateToClinicApp(): void {
     if (typeof window === 'undefined') return;
 
-    if (this.isSimulationAllowed()) {
-      this.setSimulatedDomain(PRODUCTION_DOMAINS.CLINIC_APP);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-
-    // Em produção: preserva a mesma origem (mantendo sessão Supabase recém-criada no trial ou login)
-    // alternando para a rota /login para exibir a tela de autenticação da clínica.
     const currentPath = normalizeAppPath(window.location.pathname, import.meta.env.BASE_URL || '/');
     if (!CLINIC_LOGIN_PATHS.has(currentPath)) {
       const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
       const targetPath = `${base}/login`.replace(/\/{2,}/g, '/');
       window.history.pushState({}, '', targetPath);
     }
+
+    if (this.isSimulationAllowed()) {
+      this.setSimulatedDomain('app.medsync.local');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
     window.dispatchEvent(new Event('medsync_domain_simulation_changed'));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   },

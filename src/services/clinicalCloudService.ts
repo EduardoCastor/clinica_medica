@@ -210,8 +210,8 @@ async function resolveCloudContext(
 
   // 3. Resolve professional UUID
   let professionalId = isUuid(hints?.professionalId) ? hints!.professionalId : undefined;
-  let professionalName = hints?.professionalName || 'Dr. Newton Mureb';
-  let professionalCouncil = hints?.professionalCouncil || 'CRM/RJ 52-444985';
+  let professionalName = hints?.professionalName || 'Profissional Responsável';
+  let professionalCouncil = hints?.professionalCouncil || '';
 
   if (!professionalId) {
     const { data: profRows, error: profErr } = await supabase
@@ -243,14 +243,14 @@ async function resolveCloudContext(
       professionalName = matchedProf.full_name || professionalName;
       professionalCouncil = matchedProf.council_number || professionalCouncil;
     } else {
-      // Create default professional row if DB doesn't have one yet so clinical FKs succeed
+      // Create neutral professional row if DB doesn't have one yet so clinical FKs succeed
       const { data: createdProf, error: insertProfErr } = await supabase
         .from('professionals')
         .insert({
           organization_id: orgId,
           full_name: professionalName,
           council_number: professionalCouncil,
-          email: hints?.professionalEmail || 'roseneco1@gmail.com',
+          email: hints?.professionalEmail || '',
           is_active: true,
         })
         .select('id, full_name, council_number')
@@ -425,10 +425,10 @@ function mapMedicalRecordRow(
     branchId: String(row.branch_id),
     professionalId: profId,
     professionalName: String(
-      row.signed_by_professional_name || profInfo?.fullName || 'Dr. Newton Mureb'
+      row.signed_by_professional_name || profInfo?.fullName || 'Profissional Responsável'
     ),
     professionalCouncilNumber: String(
-      row.signed_by_council_number || profInfo?.councilNumber || 'CRM/RJ 52-444985'
+      row.signed_by_council_number || profInfo?.councilNumber || ''
     ),
     appointmentId: row.appointment_id ? String(row.appointment_id) : undefined,
     recordDate: String(row.record_date || row.created_at || new Date().toISOString()),
@@ -472,9 +472,9 @@ function mapAnamnesisRecordRow(
     patientId: String(row.patient_id),
     medicalRecordId: row.medical_record_id ? String(row.medical_record_id) : undefined,
     professionalId: profId,
-    professionalName: String(row.professional_name || profInfo?.fullName || 'Dr. Newton Mureb'),
+    professionalName: String(row.professional_name || profInfo?.fullName || 'Profissional Responsável'),
     professionalCouncil: String(
-      row.professional_council || profInfo?.councilNumber || 'CRM/RJ 52-444985'
+      row.professional_council || profInfo?.councilNumber || ''
     ),
     evaluationDate: String(row.evaluation_date || row.created_at || new Date().toISOString()),
     status: row.status === 'signed' ? 'signed' : 'draft',
@@ -985,8 +985,8 @@ export const ClinicalCloudService = {
       const profMap = new Map<string, { fullName: string; councilNumber: string }>();
       for (const p of (profRes.data || []) as Array<Record<string, unknown>>) {
         profMap.set(String(p.id), {
-          fullName: String(p.full_name || 'Dr. Newton Mureb'),
-          councilNumber: String(p.council_number || 'CRM/RJ 52-444985'),
+          fullName: String(p.full_name || 'Profissional Responsável'),
+          councilNumber: String(p.council_number || ''),
         });
       }
 
@@ -1041,10 +1041,10 @@ export const ClinicalCloudService = {
               : undefined,
             professionalId: String(row.professional_id),
             professionalName: String(
-              row.professional_name || prof?.fullName || 'Dr. Newton Mureb'
+              row.professional_name || prof?.fullName || 'Profissional Responsável'
             ),
             professionalCouncil: String(
-              row.professional_council || prof?.councilNumber || 'CRM/RJ 52-444985'
+              row.professional_council || prof?.councilNumber || ''
             ),
             type: row.type === 'controle_especial' ? 'controle_especial' : 'simples',
             specialControlNotificationType: row.special_control_notification_type
@@ -1088,10 +1088,10 @@ export const ClinicalCloudService = {
           patientSocialName: patient.socialName,
           professionalId: String(row.professional_id),
           professionalName: String(
-            row.professional_name || prof?.fullName || 'Dr. Newton Mureb'
+            row.professional_name || prof?.fullName || 'Profissional Responsável'
           ),
           professionalCouncil: String(
-            row.professional_council || prof?.councilNumber || 'CRM/RJ 52-444985'
+            row.professional_council || prof?.councilNumber || ''
           ),
           type: (row.type as MedicalCertificate['type']) || 'afastamento',
           issueDate: String(row.issue_date).substring(0, 10),
@@ -1129,10 +1129,10 @@ export const ClinicalCloudService = {
             patientCpf: patient.documentCpf,
             professionalId: String(row.professional_id),
             professionalName: String(
-              row.professional_name || prof?.fullName || 'Dr. Newton Mureb'
+              row.professional_name || prof?.fullName || 'Profissional Responsável'
             ),
             professionalCouncil: String(
-              row.professional_council || prof?.councilNumber || 'CRM/RJ 52-444985'
+              row.professional_council || prof?.councilNumber || ''
             ),
             orderDate: String(row.order_date).substring(0, 10),
             clinicalIndication: String(row.clinical_indication || ''),

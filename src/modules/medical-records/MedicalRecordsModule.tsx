@@ -200,7 +200,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
     professionals.find((p) => p.userProfileId === currentUser.id) ||
     professionals.find((p) => p.fullName === currentUser.fullName) ||
     professionals[0];
-  const councilNumber = activeProf?.councilNumber || 'CRM/RJ 52-444985';
+  const councilNumber = activeProf?.councilNumber || '';
 
   const loadPatientBundle = useCallback(
     async (patientObj: Patient | null | undefined) => {

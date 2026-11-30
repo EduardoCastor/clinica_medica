@@ -105,7 +105,89 @@ const STORAGE_KEYS = {
   DATA_VERSION: 'medsync_data_version',
 };
 
-export const MEDSYNC_DATA_VERSION = '2026.11.24-real-persistence-v1';
+export const MEDSYNC_DATA_VERSION = '2026.11.30-multi-tenant-isolation-v1';
+
+export const NEUTRAL_ORGANIZATION: Organization = {
+  id: '',
+  name: 'Clínica Médica',
+  slug: '',
+  planId: 'trial',
+  status: 'trial',
+  licenseStatus: 'TESTE_ATIVO',
+  billingCycle: 'trial',
+  trialEndsAt: '',
+  subscriptionRenewsAt: '',
+  createdAt: '',
+};
+
+export const NEUTRAL_CLINIC: Clinic = {
+  id: '',
+  organizationId: '',
+  legalName: '',
+  tradeName: '',
+  documentNumber: '',
+  municipalRegistration: '',
+  email: '',
+  phone: '',
+  whatsapp: '',
+  logoUrl: '',
+  primaryColor: '#0369a1',
+  institutionalBio: '',
+  n8nWebhookDisponibilidade: '',
+  n8nWebhookAgendamento: '',
+  n8nWebhookMegaapiInbound: '',
+  automationTriggers: {
+    immediateConfirmation: true,
+    confirmation48h: true,
+    reminder24h: true,
+    autoReplyConfirm: true,
+    postCare: true,
+  },
+  megaapiInstanceUrl: '',
+  megaapiInstanceKey: '',
+  megaapiToken: '',
+  createdAt: '',
+};
+
+export const NEUTRAL_WEBSITE: WebsiteConfig = {
+  id: '',
+  organizationId: '',
+  clinicId: '',
+  slug: '',
+  customDomain: '',
+  title: 'Clínica Médica',
+  tagline: 'Atendimento médico e cuidado personalizado.',
+  paletteName: 'azul-clinico',
+  heroHeadline: 'Cuidado médico integrado com atendimento humanizado.',
+  heroSubheadline: 'Agende sua consulta e acompanhe seu atendimento com praticidade e segurança.',
+  aboutText: '',
+  medicalApproach:
+    'Atendimento médico pautado pela ética profissional, diretrizes do CFM e proteção integral dos dados do paciente (LGPD).',
+  onlineBookingEnabled: true,
+  contactPhone: '',
+  contactWhatsapp: '',
+  contactEmail: '',
+  isPublished: false,
+};
+
+function hasCloudBackend(): boolean {
+  return Boolean(getSupabase());
+}
+
+const TENANT_STRUCTURAL_KEYS: string[] = [
+  STORAGE_KEYS.ORGANIZATION,
+  STORAGE_KEYS.CLINIC,
+  STORAGE_KEYS.BRANCHES,
+  STORAGE_KEYS.ROOMS,
+  STORAGE_KEYS.SPECIALTIES,
+  STORAGE_KEYS.PROFESSIONALS,
+  STORAGE_KEYS.SERVICES,
+  STORAGE_KEYS.USERS,
+  STORAGE_KEYS.TEMPLATES,
+  STORAGE_KEYS.WEBSITE,
+  STORAGE_KEYS.ROLE_PERMISSIONS,
+  STORAGE_KEYS.CLINIC_DOMAINS,
+];
 
 const OPERATIONAL_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.PATIENTS,
@@ -196,11 +278,23 @@ export function runDataMigrationIfNeeded(): void {
       hasLegacyBranches ||
       !currentVersion;
 
-    // Purga definitiva de registros demo/mock quando conectado ao Supabase
+    // Purga definitiva de registros demo/mock e identidade fixa quando conectado ao Supabase
     if (hasCloud && currentVersion !== MEDSYNC_DATA_VERSION) {
       OPERATIONAL_STORAGE_KEYS.forEach((key) => {
         stripSeededDemoItemsFromStorageKey(key);
       });
+      // Remove eventual cache residual da clínica padrão gravado antes da autenticação multi-tenant
+      TENANT_STRUCTURAL_KEYS.forEach((key) => {
+        localStorage.removeItem(key);
+      });
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE_BRANCH_ID);
+      localStorage.removeItem(STORAGE_KEYS.ACTIVE_USER_ID);
+      localStorage.setItem(STORAGE_KEYS.DATA_VERSION, MEDSYNC_DATA_VERSION);
+      return;
+    }
+
+    if (hasCloud) {
+      return;
     }
 
     if (!needsLegacyReset && currentVersion !== MEDSYNC_DATA_VERSION) {
@@ -288,7 +382,7 @@ export function runDataMigrationIfNeeded(): void {
 
     if (!needsLegacyReset) return;
 
-    // Upgrade core structural metadata defaults
+    // Ambiente local offline/simulação sem Supabase
     localStorage.setItem(STORAGE_KEYS.ORGANIZATION, JSON.stringify(INITIAL_ORGANIZATION));
     localStorage.setItem(STORAGE_KEYS.CLINIC, JSON.stringify(INITIAL_CLINIC));
     localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(INITIAL_BRANCHES));
@@ -301,29 +395,19 @@ export function runDataMigrationIfNeeded(): void {
     localStorage.setItem(STORAGE_KEYS.WEBSITE, JSON.stringify(INITIAL_WEBSITE));
     localStorage.setItem(STORAGE_KEYS.CLINIC_DOMAINS, JSON.stringify(INITIAL_CLINIC_DOMAINS));
 
-    if (hasCloud) {
-      // Em produção (Supabase configurado), nunca semear pacientes/consultas/financeiro fictícios
-      OPERATIONAL_STORAGE_KEYS.forEach((key) => {
-        stripSeededDemoItemsFromStorageKey(key);
-        if (!localStorage.getItem(key)) {
-          localStorage.setItem(key, JSON.stringify([]));
-        }
-      });
-    } else {
-      localStorage.setItem(STORAGE_KEYS.PATIENTS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.APPOINTMENTS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.WAITLIST, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.MEDICAL_RECORDS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.PRESCRIPTIONS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.CERTIFICATES, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.LAB_ORDERS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.EXAM_RESULTS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.MEDICAL_DOCUMENTS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.AUTOMATION_EXECUTIONS, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.FINANCIAL, JSON.stringify([]));
-      localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify([]));
-    }
+    localStorage.setItem(STORAGE_KEYS.PATIENTS, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.APPOINTMENTS, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.WAITLIST, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.MEDICAL_RECORDS, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.PRESCRIPTIONS, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.CERTIFICATES, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.LAB_ORDERS, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.EXAM_RESULTS, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.MEDICAL_DOCUMENTS, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.AUTOMATION_EXECUTIONS, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.FINANCIAL, JSON.stringify([]));
+    localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify([]));
 
     localStorage.setItem(
       STORAGE_KEYS.AUTOMATION_TRIGGERS,
@@ -678,7 +762,11 @@ export const StorageService = {
   },
 
   // Organization
-  getOrganization: (): Organization => getStored<Organization>(STORAGE_KEYS.ORGANIZATION, INITIAL_ORGANIZATION),
+  getOrganization: (): Organization =>
+    getStored<Organization>(
+      STORAGE_KEYS.ORGANIZATION,
+      hasCloudBackend() ? NEUTRAL_ORGANIZATION : INITIAL_ORGANIZATION
+    ),
   updateOrganization: (updates: Partial<Organization>): Organization => {
     const org = { ...StorageService.getOrganization(), ...updates };
     setStored(STORAGE_KEYS.ORGANIZATION, org);
@@ -686,11 +774,18 @@ export const StorageService = {
   },
 
   // Clinic (localStorage + Supabase public.clinics)
-  getClinic: (): Clinic => getStored<Clinic>(STORAGE_KEYS.CLINIC, INITIAL_CLINIC),
+  getClinic: (): Clinic =>
+    getStored<Clinic>(
+      STORAGE_KEYS.CLINIC,
+      hasCloudBackend() ? NEUTRAL_CLINIC : INITIAL_CLINIC
+    ),
   updateClinic: (updates: Partial<Clinic>): Clinic => {
     const clinic = { ...StorageService.getClinic(), ...updates };
     setStored(STORAGE_KEYS.CLINIC, clinic);
     return clinic;
+  },
+  updateClinicCacheDirect: (clinic: Clinic): void => {
+    setStored(STORAGE_KEYS.CLINIC, clinic);
   },
   fetchClinicFromCloud: async (params?: {
     clinicId?: string;
@@ -739,6 +834,10 @@ export const StorageService = {
         if (orgRow?.id) resolvedOrgId = String(orgRow.id);
       }
 
+      if (!resolvedClinicId && !resolvedOrgId) {
+        return { clinic: localClinic, source: 'local' };
+      }
+
       let clinicRow: Record<string, unknown> | null = null;
       if (resolvedClinicId) {
         const { data } = await supabase
@@ -761,56 +860,50 @@ export const StorageService = {
       }
 
       if (!clinicRow) {
-        const { data } = await supabase
-          .from('clinics')
-          .select('*')
-          .order('updated_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        if (data) clinicRow = data as Record<string, unknown>;
-      }
-
-      if (!clinicRow) {
         return { clinic: localClinic, source: 'local' };
       }
 
+      const rowOrgId = String(clinicRow.organization_id || resolvedOrgId || '');
+      const baseClinic =
+        localClinic.organizationId && localClinic.organizationId === rowOrgId
+          ? localClinic
+          : NEUTRAL_CLINIC;
+
       const mapped: Clinic = {
-        ...localClinic,
-        id: String(clinicRow.id || localClinic.id),
-        organizationId: String(clinicRow.organization_id || localClinic.organizationId),
-        legalName: clinicRow.legal_name ? String(clinicRow.legal_name) : localClinic.legalName,
-        tradeName: clinicRow.trade_name ? String(clinicRow.trade_name) : localClinic.tradeName,
-        documentNumber: clinicRow.document_number
-          ? String(clinicRow.document_number)
-          : localClinic.documentNumber,
+        ...baseClinic,
+        id: String(clinicRow.id || baseClinic.id),
+        organizationId: rowOrgId,
+        legalName: clinicRow.legal_name ? String(clinicRow.legal_name) : '',
+        tradeName: clinicRow.trade_name ? String(clinicRow.trade_name) : '',
+        documentNumber: clinicRow.document_number ? String(clinicRow.document_number) : '',
         municipalRegistration:
           clinicRow.municipal_registration != null
             ? String(clinicRow.municipal_registration)
-            : localClinic.municipalRegistration,
-        email: clinicRow.email ? String(clinicRow.email) : localClinic.email,
-        phone: clinicRow.phone ? String(clinicRow.phone) : localClinic.phone,
-        whatsapp: clinicRow.whatsapp != null ? String(clinicRow.whatsapp) : localClinic.whatsapp,
-        logoUrl: clinicRow.logo_url ? String(clinicRow.logo_url) : localClinic.logoUrl,
+            : '',
+        email: clinicRow.email ? String(clinicRow.email) : '',
+        phone: clinicRow.phone ? String(clinicRow.phone) : '',
+        whatsapp: clinicRow.whatsapp != null ? String(clinicRow.whatsapp) : '',
+        logoUrl: clinicRow.logo_url ? String(clinicRow.logo_url) : '',
         primaryColor: clinicRow.primary_color
           ? String(clinicRow.primary_color)
-          : localClinic.primaryColor,
+          : NEUTRAL_CLINIC.primaryColor,
         institutionalBio:
           clinicRow.institutional_bio != null
             ? String(clinicRow.institutional_bio)
-            : localClinic.institutionalBio,
+            : '',
         n8nWebhookDisponibilidade: clinicRow.n8n_webhook_disponibilidade
           ? String(clinicRow.n8n_webhook_disponibilidade)
-          : localClinic.n8nWebhookDisponibilidade,
+          : '',
         n8nWebhookAgendamento: clinicRow.n8n_webhook_agendamento
           ? String(clinicRow.n8n_webhook_agendamento)
-          : localClinic.n8nWebhookAgendamento,
+          : '',
         n8nWebhookMegaapiInbound: clinicRow.n8n_webhook_megaapi_inbound
           ? String(clinicRow.n8n_webhook_megaapi_inbound)
-          : localClinic.n8nWebhookMegaapiInbound || INITIAL_CLINIC.n8nWebhookMegaapiInbound,
+          : '',
         automationTriggers:
           clinicRow.automation_triggers && typeof clinicRow.automation_triggers === 'object'
             ? {
-                ...(INITIAL_CLINIC.automationTriggers || {
+                ...(NEUTRAL_CLINIC.automationTriggers || {
                   immediateConfirmation: true,
                   confirmation48h: true,
                   reminder24h: true,
@@ -819,17 +912,17 @@ export const StorageService = {
                 }),
                 ...(clinicRow.automation_triggers as Partial<Clinic['automationTriggers']>),
               }
-            : localClinic.automationTriggers || INITIAL_CLINIC.automationTriggers,
+            : NEUTRAL_CLINIC.automationTriggers,
         megaapiInstanceUrl: clinicRow.megaapi_instance_url
           ? String(clinicRow.megaapi_instance_url)
-          : localClinic.megaapiInstanceUrl,
+          : '',
         megaapiInstanceKey: clinicRow.megaapi_instance_key
           ? String(clinicRow.megaapi_instance_key)
-          : localClinic.megaapiInstanceKey,
+          : '',
         megaapiToken: clinicRow.megaapi_token
           ? String(clinicRow.megaapi_token)
-          : localClinic.megaapiToken,
-        createdAt: clinicRow.created_at ? String(clinicRow.created_at) : localClinic.createdAt,
+          : '',
+        createdAt: clinicRow.created_at ? String(clinicRow.created_at) : '',
       };
 
       setStored(STORAGE_KEYS.CLINIC, mapped);
@@ -866,24 +959,17 @@ export const StorageService = {
       let targetOrgId = isUuid(merged.organizationId) ? merged.organizationId : undefined;
 
       if (!targetOrgId) {
-        const orgSlug = (StorageService.getOrganization().slug || 'dr-newton-mureb')
-          .trim()
-          .toLowerCase();
-        const { data: orgRow } = await supabase
-          .from('organizations')
-          .select('id')
-          .eq('slug', orgSlug)
-          .limit(1)
-          .maybeSingle();
-        if (orgRow?.id) {
-          targetOrgId = String(orgRow.id);
-        } else {
-          const { data: firstOrg } = await supabase
+        const localOrg = StorageService.getOrganization();
+        if (isUuid(localOrg.id)) {
+          targetOrgId = localOrg.id;
+        } else if (localOrg.slug) {
+          const { data: orgRow } = await supabase
             .from('organizations')
             .select('id')
+            .eq('slug', localOrg.slug.trim().toLowerCase())
             .limit(1)
             .maybeSingle();
-          if (firstOrg?.id) targetOrgId = String(firstOrg.id);
+          if (orgRow?.id) targetOrgId = String(orgRow.id);
         }
       }
 
@@ -895,20 +981,6 @@ export const StorageService = {
           .limit(1)
           .maybeSingle();
         if (clinicRow?.id) targetClinicId = String(clinicRow.id);
-      }
-
-      if (!targetClinicId) {
-        const { data: firstClinic } = await supabase
-          .from('clinics')
-          .select('id, organization_id')
-          .limit(1)
-          .maybeSingle();
-        if (firstClinic?.id) {
-          targetClinicId = String(firstClinic.id);
-          if (!targetOrgId && firstClinic.organization_id) {
-            targetOrgId = String(firstClinic.organization_id);
-          }
-        }
       }
 
       if (!targetClinicId) {
@@ -1035,6 +1107,19 @@ export const StorageService = {
     window.dispatchEvent(new Event('medsync_storage_update'));
   },
 
+  clearAllTenantCaches: (): void => {
+    if (typeof window === 'undefined') return;
+    OPERATIONAL_STORAGE_KEYS.forEach((key) => {
+      localStorage.removeItem(key);
+    });
+    TENANT_STRUCTURAL_KEYS.forEach((key) => {
+      localStorage.removeItem(key);
+    });
+    localStorage.removeItem(STORAGE_KEYS.ACTIVE_BRANCH_ID);
+    localStorage.removeItem(STORAGE_KEYS.ACTIVE_USER_ID);
+    window.dispatchEvent(new Event('medsync_storage_update'));
+  },
+
   hydrateClinicCoreCatalogFromCloud: async (organizationId: string): Promise<void> => {
     const supabase = getSupabase();
     if (!supabase || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(organizationId)) {
@@ -1050,6 +1135,7 @@ export const StorageService = {
         servicesRes,
         roomsRes,
         specialtiesRes,
+        websiteRes,
       ] = await Promise.all([
         supabase.from('clinics').select('*').eq('organization_id', organizationId).limit(1).maybeSingle(),
         supabase.from('branches').select('*').eq('organization_id', organizationId).order('created_at', { ascending: true }),
@@ -1058,46 +1144,57 @@ export const StorageService = {
         supabase.from('services').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
         supabase.from('rooms').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
         supabase.from('specialties').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
+        supabase.from('websites').select('*').eq('organization_id', organizationId).limit(1).maybeSingle(),
       ]);
 
+      let hydratedClinic: Clinic | null = null;
       if (!clinicRes.error && clinicRes.data) {
         const c = clinicRes.data as Record<string, unknown>;
-        const prev = StorageService.getClinic();
-        setStored(STORAGE_KEYS.CLINIC, {
-          ...prev,
+        hydratedClinic = {
+          ...NEUTRAL_CLINIC,
           id: String(c.id),
           organizationId: String(c.organization_id || organizationId),
-          legalName: String(c.legal_name || prev.legalName),
-          tradeName: String(c.trade_name || prev.tradeName),
-          documentNumber: String(c.document_number || prev.documentNumber),
-          municipalRegistration: c.municipal_registration ? String(c.municipal_registration) : prev.municipalRegistration,
-          email: String(c.email || prev.email),
-          phone: String(c.phone || prev.phone),
-          whatsapp: String(c.whatsapp || prev.whatsapp),
-          logoUrl: c.logo_url ? String(c.logo_url) : prev.logoUrl,
-          primaryColor: String(c.primary_color || prev.primaryColor),
-          institutionalBio: c.institutional_bio ? String(c.institutional_bio) : prev.institutionalBio,
+          legalName: String(c.legal_name || c.trade_name || ''),
+          tradeName: String(c.trade_name || c.legal_name || ''),
+          documentNumber: c.document_number ? String(c.document_number) : '',
+          municipalRegistration: c.municipal_registration ? String(c.municipal_registration) : '',
+          email: c.email ? String(c.email) : '',
+          phone: c.phone ? String(c.phone) : '',
+          whatsapp: c.whatsapp ? String(c.whatsapp) : '',
+          logoUrl: c.logo_url ? String(c.logo_url) : '',
+          primaryColor: c.primary_color ? String(c.primary_color) : NEUTRAL_CLINIC.primaryColor,
+          institutionalBio: c.institutional_bio ? String(c.institutional_bio) : '',
           n8nWebhookDisponibilidade: c.n8n_webhook_disponibilidade
             ? String(c.n8n_webhook_disponibilidade)
-            : prev.n8nWebhookDisponibilidade,
+            : '',
           n8nWebhookAgendamento: c.n8n_webhook_agendamento
             ? String(c.n8n_webhook_agendamento)
-            : prev.n8nWebhookAgendamento,
+            : '',
           n8nWebhookMegaapiInbound: c.n8n_webhook_megaapi_inbound
             ? String(c.n8n_webhook_megaapi_inbound)
-            : prev.n8nWebhookMegaapiInbound,
-          megaapiInstanceUrl: c.megaapi_instance_url ? String(c.megaapi_instance_url) : prev.megaapiInstanceUrl,
-          megaapiInstanceKey: c.megaapi_instance_key ? String(c.megaapi_instance_key) : prev.megaapiInstanceKey,
-          megaapiToken: c.megaapi_token ? String(c.megaapi_token) : prev.megaapiToken,
-          createdAt: String(c.created_at || prev.createdAt),
-        });
+            : '',
+          automationTriggers:
+            c.automation_triggers && typeof c.automation_triggers === 'object'
+              ? {
+                  ...NEUTRAL_CLINIC.automationTriggers!,
+                  ...(c.automation_triggers as Partial<NonNullable<Clinic['automationTriggers']>>),
+                }
+              : NEUTRAL_CLINIC.automationTriggers,
+          megaapiInstanceUrl: c.megaapi_instance_url ? String(c.megaapi_instance_url) : '',
+          megaapiInstanceKey: c.megaapi_instance_key ? String(c.megaapi_instance_key) : '',
+          megaapiToken: c.megaapi_token ? String(c.megaapi_token) : '',
+          createdAt: c.created_at ? String(c.created_at) : '',
+        };
+        setStored(STORAGE_KEYS.CLINIC, hydratedClinic);
+      } else {
+        setStored(STORAGE_KEYS.CLINIC, { ...NEUTRAL_CLINIC, organizationId });
       }
 
-      if (!branchesRes.error && Array.isArray(branchesRes.data) && branchesRes.data.length > 0) {
+      if (!branchesRes.error && Array.isArray(branchesRes.data)) {
         const mappedBranches: Branch[] = (branchesRes.data as Array<Record<string, unknown>>).map((b) => ({
           id: String(b.id),
           organizationId: String(b.organization_id || organizationId),
-          clinicId: String(b.clinic_id || ''),
+          clinicId: String(b.clinic_id || hydratedClinic?.id || ''),
           name: String(b.name || 'Filial'),
           code: String(b.code || 'FILIAL'),
           isHeadquarters: Boolean(b.is_headquarters),
@@ -1115,7 +1212,7 @@ export const StorageService = {
           openingHours:
             b.opening_hours && typeof b.opening_hours === 'object'
               ? (b.opening_hours as Branch['openingHours'])
-              : { weekday: '08:00 - 19:00' },
+              : { weekday: '08:00 - 18:00' },
           patientSharingMode: b.patient_sharing_mode === 'model_a' ? 'model_a' : 'model_b',
           isActive: b.is_active !== false,
         }));
@@ -1134,7 +1231,7 @@ export const StorageService = {
         });
       }
 
-      if (!specialtiesRes.error && Array.isArray(specialtiesRes.data) && specialtiesRes.data.length > 0) {
+      if (!specialtiesRes.error && Array.isArray(specialtiesRes.data)) {
         const mappedSpecs: Specialty[] = (specialtiesRes.data as Array<Record<string, unknown>>).map((s) => ({
           id: String(s.id),
           organizationId: String(s.organization_id || organizationId),
@@ -1146,7 +1243,7 @@ export const StorageService = {
         setStored(STORAGE_KEYS.SPECIALTIES, mappedSpecs);
       }
 
-      if (!professionalsRes.error && Array.isArray(professionalsRes.data) && professionalsRes.data.length > 0) {
+      if (!professionalsRes.error && Array.isArray(professionalsRes.data)) {
         const defaultBranchIds = StorageService.getBranches().map((b) => b.id);
         const mappedProfs: Professional[] = (professionalsRes.data as Array<Record<string, unknown>>).map((p) => ({
           id: String(p.id),
@@ -1168,7 +1265,7 @@ export const StorageService = {
         setStored(STORAGE_KEYS.PROFESSIONALS, mappedProfs);
       }
 
-      if (!servicesRes.error && Array.isArray(servicesRes.data) && servicesRes.data.length > 0) {
+      if (!servicesRes.error && Array.isArray(servicesRes.data)) {
         const mappedServices: Service[] = (servicesRes.data as Array<Record<string, unknown>>).map((s) => ({
           id: String(s.id),
           organizationId: String(s.organization_id || organizationId),
@@ -1182,7 +1279,7 @@ export const StorageService = {
         setStored(STORAGE_KEYS.SERVICES, mappedServices);
       }
 
-      if (!roomsRes.error && Array.isArray(roomsRes.data) && roomsRes.data.length > 0) {
+      if (!roomsRes.error && Array.isArray(roomsRes.data)) {
         const mappedRooms: Room[] = (roomsRes.data as Array<Record<string, unknown>>).map((r) => ({
           id: String(r.id),
           organizationId: String(r.organization_id || organizationId),
@@ -1194,13 +1291,51 @@ export const StorageService = {
         }));
         setStored(STORAGE_KEYS.ROOMS, mappedRooms);
       }
+
+      if (!websiteRes.error && websiteRes.data) {
+        const w = websiteRes.data as Record<string, unknown>;
+        const validPalettes: ColorPalette[] = ['azul-clinico', 'verde-saude', 'elegancia', 'minimalista', 'natural'];
+        const rawPal = String(w.palette_name || 'azul-clinico') as ColorPalette;
+        setStored(STORAGE_KEYS.WEBSITE, {
+          ...NEUTRAL_WEBSITE,
+          id: String(w.id || ''),
+          organizationId: String(w.organization_id || organizationId),
+          clinicId: String(w.clinic_id || hydratedClinic?.id || ''),
+          slug: String(w.slug || ''),
+          customDomain: w.custom_domain ? String(w.custom_domain) : '',
+          title: String(w.title || hydratedClinic?.tradeName || 'Clínica Médica'),
+          tagline: w.tagline ? String(w.tagline) : NEUTRAL_WEBSITE.tagline,
+          paletteName: validPalettes.includes(rawPal) ? rawPal : 'azul-clinico',
+          heroHeadline: w.hero_headline ? String(w.hero_headline) : NEUTRAL_WEBSITE.heroHeadline,
+          heroSubheadline: w.hero_subheadline ? String(w.hero_subheadline) : NEUTRAL_WEBSITE.heroSubheadline,
+          aboutText: w.about_text ? String(w.about_text) : hydratedClinic?.institutionalBio || '',
+          medicalApproach: w.medical_approach ? String(w.medical_approach) : NEUTRAL_WEBSITE.medicalApproach,
+          onlineBookingEnabled: w.online_booking_enabled !== false,
+          contactPhone: w.contact_phone ? String(w.contact_phone) : hydratedClinic?.phone || '',
+          contactWhatsapp: w.contact_whatsapp ? String(w.contact_whatsapp) : hydratedClinic?.whatsapp || '',
+          contactEmail: w.contact_email ? String(w.contact_email) : hydratedClinic?.email || '',
+          isPublished: w.is_published !== false,
+        } satisfies WebsiteConfig);
+      } else {
+        setStored(STORAGE_KEYS.WEBSITE, {
+          ...NEUTRAL_WEBSITE,
+          organizationId,
+          clinicId: hydratedClinic?.id || '',
+          title: hydratedClinic?.tradeName || hydratedClinic?.legalName || 'Clínica Médica',
+          aboutText: hydratedClinic?.institutionalBio || '',
+          contactPhone: hydratedClinic?.phone || '',
+          contactWhatsapp: hydratedClinic?.whatsapp || '',
+          contactEmail: hydratedClinic?.email || '',
+        } satisfies WebsiteConfig);
+      }
     } catch (err) {
       console.warn('Aviso ao hidratar catálogos da clínica:', err);
     }
   },
 
   // Branches
-  getBranches: (): Branch[] => getStored<Branch[]>(STORAGE_KEYS.BRANCHES, INITIAL_BRANCHES),
+  getBranches: (): Branch[] =>
+    getStored<Branch[]>(STORAGE_KEYS.BRANCHES, hasCloudBackend() ? [] : INITIAL_BRANCHES),
   saveBranch: (branch: Branch): void => {
     const list = StorageService.getBranches();
     const index = list.findIndex(b => b.id === branch.id);
@@ -1216,7 +1351,8 @@ export const StorageService = {
   },
 
   // Rooms
-  getRooms: (): Room[] => getStored<Room[]>(STORAGE_KEYS.ROOMS, INITIAL_ROOMS),
+  getRooms: (): Room[] =>
+    getStored<Room[]>(STORAGE_KEYS.ROOMS, hasCloudBackend() ? [] : INITIAL_ROOMS),
   saveRoom: (room: Room): void => {
     const list = StorageService.getRooms();
     const index = list.findIndex(r => r.id === room.id);
@@ -1319,7 +1455,8 @@ export const StorageService = {
   },
 
   // Users
-  getUsers: (): UserProfile[] => getStored<UserProfile[]>(STORAGE_KEYS.USERS, INITIAL_USERS),
+  getUsers: (): UserProfile[] =>
+    getStored<UserProfile[]>(STORAGE_KEYS.USERS, hasCloudBackend() ? [] : INITIAL_USERS),
   saveUser: (user: UserProfile): void => {
     const list = StorageService.getUsers();
     const index = list.findIndex(u => u.id === user.id);
@@ -1345,7 +1482,8 @@ export const StorageService = {
   },
 
   // Specialties
-  getSpecialties: (): Specialty[] => getStored<Specialty[]>(STORAGE_KEYS.SPECIALTIES, INITIAL_SPECIALTIES),
+  getSpecialties: (): Specialty[] =>
+    getStored<Specialty[]>(STORAGE_KEYS.SPECIALTIES, hasCloudBackend() ? [] : INITIAL_SPECIALTIES),
   saveSpecialty: (specialty: Specialty): void => {
     const list = StorageService.getSpecialties();
     const index = list.findIndex(s => s.id === specialty.id);
@@ -1361,7 +1499,8 @@ export const StorageService = {
   },
 
   // Professionals
-  getProfessionals: (): Professional[] => getStored<Professional[]>(STORAGE_KEYS.PROFESSIONALS, INITIAL_PROFESSIONALS),
+  getProfessionals: (): Professional[] =>
+    getStored<Professional[]>(STORAGE_KEYS.PROFESSIONALS, hasCloudBackend() ? [] : INITIAL_PROFESSIONALS),
   saveProfessional: (professional: Professional): void => {
     const list = StorageService.getProfessionals();
     const index = list.findIndex(p => p.id === professional.id);
@@ -1377,7 +1516,8 @@ export const StorageService = {
   },
 
   // Services
-  getServices: (): Service[] => getStored<Service[]>(STORAGE_KEYS.SERVICES, INITIAL_SERVICES),
+  getServices: (): Service[] =>
+    getStored<Service[]>(STORAGE_KEYS.SERVICES, hasCloudBackend() ? [] : INITIAL_SERVICES),
   saveService: (service: Service): void => {
     const list = StorageService.getServices();
     const index = list.findIndex(s => s.id === service.id);
@@ -1878,30 +2018,19 @@ export const StorageService = {
         : undefined;
 
       if (!supaOrgId) {
-        const orgSlug = (
-          tenantHints?.slug ||
-          StorageService.getOrganization().slug ||
-          'dr-newton-mureb'
-        )
-          .trim()
-          .toLowerCase();
-
-        const { data: orgRow } = await supabase
-          .from('organizations')
-          .select('id')
-          .eq('slug', orgSlug)
-          .limit(1)
-          .maybeSingle();
-
-        if (orgRow?.id) {
-          supaOrgId = String(orgRow.id);
-        } else {
-          const { data: firstOrg } = await supabase
+        const localOrg = StorageService.getOrganization();
+        const orgSlug = (tenantHints?.slug || localOrg.slug || '').trim().toLowerCase();
+        if (orgSlug) {
+          const { data: orgRow } = await supabase
             .from('organizations')
             .select('id')
+            .eq('slug', orgSlug)
             .limit(1)
             .maybeSingle();
-          if (firstOrg?.id) supaOrgId = String(firstOrg.id);
+
+          if (orgRow?.id) {
+            supaOrgId = String(orgRow.id);
+          }
         }
       }
 
@@ -2052,29 +2181,20 @@ export const StorageService = {
           : undefined;
 
       if (!supaOrgId) {
-        const orgSlug = (
-          tenantHints?.slug ||
-          StorageService.getOrganization().slug ||
-          'dr-newton-mureb'
-        )
+        const orgSlug = (tenantHints?.slug || StorageService.getOrganization().slug || '')
           .trim()
           .toLowerCase();
 
-        const { data: orgRow } = await supabase
-          .from('organizations')
-          .select('id')
-          .eq('slug', orgSlug)
-          .limit(1)
-          .maybeSingle();
-        if (orgRow?.id) {
-          supaOrgId = String(orgRow.id);
-        } else {
-          const { data: firstOrg } = await supabase
+        if (orgSlug) {
+          const { data: orgRow } = await supabase
             .from('organizations')
             .select('id')
+            .eq('slug', orgSlug)
             .limit(1)
             .maybeSingle();
-          if (firstOrg?.id) supaOrgId = String(firstOrg.id);
+          if (orgRow?.id) {
+            supaOrgId = String(orgRow.id);
+          }
         }
       }
 
@@ -2350,7 +2470,7 @@ export const StorageService = {
 
         return {
           id: String(row.id),
-          organizationId: String(row.organization_id || 'org_mureb_01'),
+          organizationId: String(row.organization_id || StorageService.getOrganization().id || ''),
           branchId: row.branch_id ? String(row.branch_id) : undefined,
           patientId,
           appointmentId: row.appointment_id ? String(row.appointment_id) : undefined,
@@ -3217,7 +3337,11 @@ export const StorageService = {
   },
 
   // Website Config (localStorage + Supabase public.websites persistence)
-  getWebsite: (): WebsiteConfig => getStored<WebsiteConfig>(STORAGE_KEYS.WEBSITE, INITIAL_WEBSITE),
+  getWebsite: (): WebsiteConfig =>
+    getStored<WebsiteConfig>(
+      STORAGE_KEYS.WEBSITE,
+      hasCloudBackend() ? NEUTRAL_WEBSITE : INITIAL_WEBSITE
+    ),
   updateWebsite: (updates: Partial<WebsiteConfig>): WebsiteConfig => {
     const site = { ...StorageService.getWebsite(), ...updates };
     setStored(STORAGE_KEYS.WEBSITE, site);
@@ -3383,19 +3507,6 @@ export const StorageService = {
         }
       }
 
-      // 5. Latest published website fallback
-      if (!row) {
-        const { data: anyRow } = await supabase
-          .from('websites')
-          .select('*')
-          .order('updated_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        if (anyRow) {
-          row = anyRow as Record<string, unknown>;
-        }
-      }
-
       const clinicLookup = await StorageService.fetchClinicFromCloud({
         clinicId: row?.clinic_id ? String(row.clinic_id) : undefined,
         organizationId: row?.organization_id
@@ -3415,7 +3526,17 @@ export const StorageService = {
       }
 
       return {
-        website: localSite,
+        website: {
+          ...NEUTRAL_WEBSITE,
+          organizationId: targetOrgId || localSite.organizationId,
+          clinicId: clinicLookup.clinic.id || localSite.clinicId,
+          slug: targetSlug || localSite.slug,
+          title: clinicLookup.clinic.tradeName || clinicLookup.clinic.legalName || localSite.title,
+          aboutText: clinicLookup.clinic.institutionalBio || localSite.aboutText,
+          contactPhone: clinicLookup.clinic.phone || localSite.contactPhone,
+          contactWhatsapp: clinicLookup.clinic.whatsapp || localSite.contactWhatsapp,
+          contactEmail: clinicLookup.clinic.email || localSite.contactEmail,
+        },
         clinic: clinicLookup.clinic,
         source: clinicLookup.source,
       };
@@ -3447,12 +3568,18 @@ export const StorageService = {
       );
 
     try {
-      const resolvedSlug = (merged.slug || StorageService.getOrganization().slug || 'dr-newton-mureb')
+      const localOrg = StorageService.getOrganization();
+      const resolvedSlug = (merged.slug || localOrg.slug || '')
         .trim()
         .toLowerCase();
 
-      let orgId = isUuid(merged.organizationId) ? merged.organizationId : undefined;
-      if (!orgId) {
+      let orgId = isUuid(merged.organizationId)
+        ? merged.organizationId
+        : isUuid(localOrg.id)
+          ? localOrg.id
+          : undefined;
+
+      if (!orgId && resolvedSlug) {
         const { data: orgBySlug } = await supabase
           .from('organizations')
           .select('id')
@@ -3461,13 +3588,6 @@ export const StorageService = {
           .maybeSingle();
         if (orgBySlug?.id) {
           orgId = String(orgBySlug.id);
-        } else {
-          const { data: firstOrg } = await supabase
-            .from('organizations')
-            .select('id')
-            .limit(1)
-            .maybeSingle();
-          if (firstOrg?.id) orgId = String(firstOrg.id);
         }
       }
 
@@ -3480,19 +3600,6 @@ export const StorageService = {
           .limit(1)
           .maybeSingle();
         if (clinicRow?.id) clinicId = String(clinicRow.id);
-      }
-      if (!clinicId) {
-        const { data: firstClinic } = await supabase
-          .from('clinics')
-          .select('id, organization_id')
-          .limit(1)
-          .maybeSingle();
-        if (firstClinic?.id) {
-          clinicId = String(firstClinic.id);
-          if (!orgId && firstClinic.organization_id) {
-            orgId = String(firstClinic.organization_id);
-          }
-        }
       }
 
       if (!orgId || !clinicId) {
@@ -3863,7 +3970,11 @@ export const StorageService = {
   },
 
   // Clinic Custom Domains (Multi-tenant Architecture)
-  getClinicDomains: (): ClinicDomain[] => getStored<ClinicDomain[]>(STORAGE_KEYS.CLINIC_DOMAINS, INITIAL_CLINIC_DOMAINS),
+  getClinicDomains: (): ClinicDomain[] =>
+    getStored<ClinicDomain[]>(
+      STORAGE_KEYS.CLINIC_DOMAINS,
+      hasCloudBackend() ? [] : INITIAL_CLINIC_DOMAINS
+    ),
   
   saveClinicDomain: (domain: ClinicDomain): { success: boolean; error?: string } => {
     const list = StorageService.getClinicDomains();
@@ -4172,7 +4283,7 @@ export const StorageService = {
             profJoin?.full_name ||
               row.professional_name ||
               row.especialista ||
-              'Dr. Newton Mureb'
+              'Profissional Responsável'
           ),
           serviceId: row.service_id ? String(row.service_id) : undefined,
           serviceName: String(
@@ -4613,7 +4724,7 @@ export const StorageService = {
         patientName: resolvedPatient.fullName,
         patientPhone: resolvedPatient.whatsapp || resolvedPatient.phone,
         professionalId: supaProfId,
-        professionalName: targetProf?.fullName || 'Dr. Newton Mureb',
+        professionalName: targetProf?.fullName || 'Profissional Responsável',
         serviceId: supaServiceId,
         serviceName: input.serviceName || targetService?.name || 'Consulta Médica',
         roomId: supaRoomId,
@@ -4660,7 +4771,7 @@ export const StorageService = {
               unidade: targetBranch
                 ? `${targetBranch.name} (${targetBranch.city}/${targetBranch.state})`
                 : 'Unidade',
-              especialista: targetProf?.fullName || 'Dr. Newton Mureb',
+              especialista: targetProf?.fullName || 'Profissional Responsável',
               tipo_atendimento: input.serviceName || targetService?.name || 'Primeira consulta',
               nome: resolvedPatient.fullName,
               cpf: cleanCpf,
@@ -4671,9 +4782,9 @@ export const StorageService = {
               horario: input.n8nInicio || input.startTime,
               hora_formatada: horaFmt,
               inicio: input.n8nInicio || input.startTime,
-              tenant_slug: org.slug || 'dr-newton-mureb',
+              tenant_slug: org.slug || '',
               organization_id: supaOrgId,
-              clinic_cnpj: clinic.documentNumber || '55.937.470/0001-78',
+              clinic_cnpj: clinic.documentNumber || '',
             }),
           });
         } catch (n8nErr) {

@@ -57,7 +57,7 @@ export const CallPanelSettingsModal: React.FC<CallPanelSettingsModalProps> = ({
       physicianDisplayLabel.trim() ||
       professionals.find((p) => p.id === defaultProfessionalId)?.fullName ||
       professionals[0]?.fullName ||
-      'Dr. Newton Mureb';
+      'Médico Responsável';
     const roomName =
       rooms.find((r) => r.id === defaultRoomId)?.name || rooms[0]?.name || 'Consultório 01';
     announcePatientCallSpeech({
@@ -182,7 +182,7 @@ export const CallPanelSettingsModal: React.FC<CallPanelSettingsModalProps> = ({
                 type="text"
                 value={physicianDisplayLabel}
                 onChange={(e) => setPhysicianDisplayLabel(e.target.value)}
-                placeholder="Ex: Dr. Newton Mureb"
+                placeholder="Ex: Dr(a). Nome de Exibição"
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500"
               />
             </div>

@@ -272,13 +272,13 @@ export const CommunicationModule: React.FC = () => {
   const generatePreview = (templateContent: string) => {
     const samplePatientName = selectedPatient?.fullName || 'Camila Albuquerque';
     const sampleBranchAddress = activeBranch
-      ? `${activeBranch.street || 'Av. Júlia Kubitschek'}, ${activeBranch.number || '16'} - ${activeBranch.neighborhood || 'Centro'}`
-      : 'Av. Júlia Kubitschek, 16 - Centro, Cabo Frio';
+      ? `${activeBranch.street || ''}${activeBranch.number ? `, ${activeBranch.number}` : ''}${activeBranch.neighborhood ? ` - ${activeBranch.neighborhood}` : ''}${activeBranch.city ? `, ${activeBranch.city}` : ''}`.replace(/^,\s*/, '') || activeBranch.name
+      : clinic.tradeName || 'Endereço da Unidade';
 
     let text = templateContent;
     text = text.replace(/{{nome_paciente}}/g, samplePatientName);
     text = text.replace(/{{nome_clinica}}/g, clinic.tradeName.split('-')[0].trim());
-    text = text.replace(/{{nome_profissional}}/g, professionals[0]?.fullName || 'Dr. Newton Mureb');
+    text = text.replace(/{{nome_profissional}}/g, professionals[0]?.fullName || 'Médico Responsável');
     text = text.replace(/{{data_consulta}}/g, new Date().toLocaleDateString('pt-BR'));
     text = text.replace(/{{horario_consulta}}/g, '14:30');
     text = text.replace(/{{endereco_filial}}/g, sampleBranchAddress);

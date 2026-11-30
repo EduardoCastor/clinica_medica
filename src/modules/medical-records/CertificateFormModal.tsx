@@ -50,7 +50,7 @@ export const CertificateFormModal: React.FC<CertificateFormModalProps> = ({
     professionals.find((p) => p.userProfileId === currentUser.id) ||
     professionals.find((p) => p.fullName === currentUser.fullName) ||
     professionals[0];
-  const councilNumber = activeProf?.councilNumber || 'CRM/RJ 52-444985';
+  const councilNumber = activeProf?.councilNumber || '';
 
   useEffect(() => {
     if (isOpen) {
@@ -72,11 +72,11 @@ export const CertificateFormModal: React.FC<CertificateFormModalProps> = ({
     const resolvedBranchId =
       activeBranchId !== 'all'
         ? activeBranchId
-        : patient.originBranchId || branches[0]?.id || 'branch_cf_centro';
+        : patient.originBranchId || branches[0]?.id || '';
 
     const certificate: MedicalCertificate = {
       id: certId,
-      organizationId: patient.organizationId || organization.id || 'org_mureb_01',
+      organizationId: patient.organizationId || organization.id || '',
       branchId: resolvedBranchId,
       patientId: patient.id,
       medicalRecordId,

@@ -630,7 +630,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
             onChange={(e) => setSelectedProfessional(e.target.value)}
             className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
           >
-            <option value="all">Dr. Newton Mureb (Todos)</option>
+            <option value="all">Todos os Profissionais</option>
             {professionals.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.fullName}
@@ -850,7 +850,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                           <span className="truncate">{apt.professionalName}</span>
                         </div>
                         <span className="text-[11px] text-slate-500 block truncate">
-                          {apt.roomName || 'Consultório 01 - Cabo Frio'}
+                          {apt.roomName || 'Consultório 01'}
                         </span>
                       </td>
 
@@ -860,7 +860,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                           {apt.serviceName || 'Consulta Médica'}
                         </span>
                         <span className="text-[10px] text-slate-400 block truncate">
-                          {apt.branchName || branchObj?.name || 'Unidade Matriz Cabo Frio (Centro)'}
+                          {apt.branchName || branchObj?.name || 'Unidade Matriz'}
                         </span>
                       </td>
 

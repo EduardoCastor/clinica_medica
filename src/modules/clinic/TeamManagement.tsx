@@ -2013,7 +2013,7 @@ export const TeamManagement: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="Ex: Dr. Newton Mureb"
+                  placeholder="Ex: Dr(a). Nome Completo"
                   value={profName}
                   onChange={(e) => setProfName(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg"
@@ -2028,7 +2028,7 @@ export const TeamManagement: React.FC = () => {
                   <input
                     type="text"
                     required
-                    placeholder="CRM/RJ 52-444985"
+                    placeholder="Ex: CRM/UF 000000"
                     value={profCouncil}
                     onChange={(e) => setProfCouncil(e.target.value)}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"

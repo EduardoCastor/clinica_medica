@@ -78,7 +78,7 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
               <span className="font-semibold text-emerald-300 font-mono flex items-center gap-1">
                 <Server className="w-3.5 h-3.5 text-emerald-400" />
                 {PRODUCTION_DOMAINS.CLINIC_APP}
-                <span className="text-slate-400 font-sans font-normal">(ERP Clínica Dr. Newton Mureb)</span>
+                <span className="text-slate-400 font-sans font-normal">(ERP da Clínica Ativa)</span>
               </span>
             )}
             {currentMode === 'CLINIC_WEBSITE' && (
@@ -151,7 +151,7 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
                 ? 'bg-emerald-600 text-white border-emerald-400 shadow-xs'
                 : 'bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white border-slate-800'
             }`}
-            title="Simular: app.drnewtonmureb.com.br (ERP Clínico da Clínica Dr. Newton Mureb)"
+            title="Simular: Acesso ao ERP Clínico"
           >
             <Server className="w-3.5 h-3.5 text-emerald-400" />
             <span>3. ERP Clínica</span>
@@ -165,7 +165,7 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
                 ? 'bg-teal-600 text-white border-teal-400 shadow-xs'
                 : 'bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white border-slate-800'
             }`}
-            title="Simular: www.drnewtonmureb.com.br (Site Institucional do Cliente)"
+            title="Simular: Site Institucional da Clínica"
           >
             <Building2 className="w-3.5 h-3.5 text-teal-400" />
             <span>4. Site do Cliente</span>
@@ -179,7 +179,7 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
                 ? 'bg-amber-600 text-white border-amber-400 shadow-xs'
                 : 'bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white border-slate-800'
             }`}
-            title="Simular: agenda.drnewtonmureb.com.br (Agendamento Online do Cliente)"
+            title="Simular: Agendamento Online da Clínica"
           >
             <Calendar className="w-3.5 h-3.5 text-amber-400" />
             <span>5. Agenda do Cliente</span>

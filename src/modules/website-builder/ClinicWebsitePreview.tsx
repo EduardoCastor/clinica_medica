@@ -17,7 +17,7 @@ import { StorageService } from '../../services/storage';
 import { getSupabase } from '../../services/supabaseClient';
 import { WebsiteConfig, ColorPalette, Clinic } from '../../types';
 import { PatientPortal } from '../patient-portal/PatientPortal';
-import { ClinicBrandLogo, CLINIC_OFFICIAL_DATA } from '../../components/ClinicBrandLogo';
+import { ClinicBrandLogo, CLINIC_OFFICIAL_DATA, isNewtonMurebTenant } from '../../components/ClinicBrandLogo';
 import { DomainResolver, PRODUCTION_DOMAINS } from '../../services/domainResolver';
 import { useTenant } from '../../contexts/TenantContext';
 
@@ -127,9 +127,24 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
   }, [isProduction, config.title]);
 
   const clinic = liveClinic;
-  const displayPhone = config.contactPhone || clinic.phone || CLINIC_OFFICIAL_DATA.phone;
-  const displayWhatsapp = config.contactWhatsapp || clinic.whatsapp || CLINIC_OFFICIAL_DATA.whatsapp;
-  const displayEmail = config.contactEmail || clinic.email || CLINIC_OFFICIAL_DATA.email;
+  const isMureb = isNewtonMurebTenant(organization, clinic);
+  const hqBranch = branches.find((b) => b.isHeadquarters) || branches[0];
+  const primaryProf = professionals[0];
+  const clinicDisplayName =
+    clinic.tradeName || clinic.legalName || organization.name || 'Clínica Médica';
+  const cityStateLabel =
+    hqBranch?.city && hqBranch?.state
+      ? `${hqBranch.city} - ${hqBranch.state}`
+      : isMureb
+        ? `${CLINIC_OFFICIAL_DATA.city} - ${CLINIC_OFFICIAL_DATA.state}`
+        : 'Atendimento Presencial & Telemedicina';
+  const specialtyLabel =
+    clinic.institutionalBio?.trim() ||
+    primaryProf?.specialtyName ||
+    (isMureb ? CLINIC_OFFICIAL_DATA.specialty : 'Atendimento Médico Especializado');
+  const displayPhone = config.contactPhone || clinic.phone || hqBranch?.phone || (isMureb ? CLINIC_OFFICIAL_DATA.phone : '');
+  const displayWhatsapp = config.contactWhatsapp || clinic.whatsapp || hqBranch?.whatsapp || (isMureb ? CLINIC_OFFICIAL_DATA.whatsapp : '');
+  const displayEmail = config.contactEmail || clinic.email || hqBranch?.email || (isMureb ? CLINIC_OFFICIAL_DATA.email : '');
 
   const handleOpenBookingPortal = () => {
     const clinicDomains = StorageService.getDomainsByClinic(clinic.id);
@@ -272,7 +287,9 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
               layout="horizontal"
               size="sm"
               showSubtitle
-              subtitle={CLINIC_OFFICIAL_DATA.specialty}
+              subtitle={specialtyLabel}
+              clinic={clinic}
+              organization={organization}
             />
           </div>
 
@@ -304,7 +321,7 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
                 config.paletteName === 'elegancia' ? 'hover:text-[#E5C158]' : 'hover:text-slate-900'
               }`}
             >
-              Dr. Newton Mureb
+              {isMureb ? 'Dr. Newton Mureb' : 'Corpo Clínico'}
             </a>
             <a
               href="#unidades"
@@ -312,7 +329,7 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
                 config.paletteName === 'elegancia' ? 'hover:text-[#E5C158]' : 'hover:text-slate-900'
               }`}
             >
-              Localização Cabo Frio
+              {hqBranch?.city ? `Localização ${hqBranch.city}` : 'Unidades & Localização'}
             </a>
           </nav>
 
@@ -346,15 +363,18 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
           
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-white/10 text-[#E5C158] backdrop-blur-xs border border-[#D4AF37]/30">
             <Sparkles className="w-3.5 h-3.5 text-[#E5C158]" />
-            <span>{CLINIC_OFFICIAL_DATA.city} - {CLINIC_OFFICIAL_DATA.state} · Assessoria WhatsApp 24/7: {displayWhatsapp}</span>
+            <span>
+              {cityStateLabel}
+              {displayWhatsapp ? ` · WhatsApp: ${displayWhatsapp}` : ''}
+            </span>
           </div>
 
           <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-tight max-w-3xl">
-            {config.heroHeadline}
+            {config.heroHeadline || clinicDisplayName}
           </h1>
 
           <p className="text-sm sm:text-base text-slate-300 max-w-2xl leading-relaxed">
-            {config.heroSubheadline}
+            {config.heroSubheadline || clinic.institutionalBio || 'Atendimento médico humanizado e personalizado para sua saúde.'}
           </p>
 
           <div className="pt-4 flex flex-col sm:flex-row items-center gap-3">
@@ -383,13 +403,13 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
         <div className="max-w-5xl mx-auto space-y-12">
         <div className="text-center max-w-3xl mx-auto space-y-3">
           <span className={`text-xs font-bold uppercase tracking-wider ${theme.primaryText}`}>
-            {CLINIC_OFFICIAL_DATA.specialty}
+            {specialtyLabel}
           </span>
           <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-            {config.tagline || 'Mais de 40 anos de experiência médica dedicados à saúde, bem-estar e longevidade.'}
+            {config.tagline || (isMureb ? 'Mais de 40 anos de experiência médica dedicados à saúde, bem-estar e longevidade.' : `Cuidado médico dedicado em ${clinicDisplayName}`)}
           </h2>
           <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            {config.aboutText || clinic.institutionalBio || CLINIC_OFFICIAL_DATA.bio}
+            {config.aboutText || clinic.institutionalBio || (isMureb ? CLINIC_OFFICIAL_DATA.bio : 'Atendimento clínico estruturado com foco em prevenção, diagnóstico preciso e acompanhamento contínuo.')}
           </p>
         </div>
 
@@ -399,9 +419,13 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
             <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-white shadow-xs ${theme.primary}`}>
               <Stethoscope className="w-5 h-5" />
             </div>
-            <h3 className="font-bold text-slate-900 text-sm">Endocrinologia & Modulação Hormonal</h3>
+            <h3 className="font-bold text-slate-900 text-sm">
+              {isMureb ? 'Endocrinologia & Modulação Hormonal' : 'Avaliação Médica Especializada'}
+            </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Investigação criteriosa das causas subjacentes dos distúrbios hormonais, tireoidianos e metabólicos com acompanhamento semanal individualizado.
+              {isMureb
+                ? 'Investigação criteriosa das causas subjacentes dos distúrbios hormonais, tireoidianos e metabólicos com acompanhamento semanal individualizado.'
+                : 'Consultas clínicas detalhadas com foco na investigação diagnóstica e plano terapêutico individualizado.'}
             </p>
           </div>
 
@@ -409,9 +433,13 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
             <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-white shadow-xs ${theme.primary}`}>
               <Activity className="w-5 h-5" />
             </div>
-            <h3 className="font-bold text-slate-900 text-sm">Emagrecimento & Lipedema</h3>
+            <h3 className="font-bold text-slate-900 text-sm">
+              {isMureb ? 'Emagrecimento & Lipedema' : 'Prevenção & Diagnóstico Integrado'}
+            </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Protocolos médicos para emagrecimento saudável, tratamentos injetáveis com análogos de GLP-1/GIP, manejo clínico do lipedema e avaliação por bioimpedância.
+              {isMureb
+                ? 'Protocolos médicos para emagrecimento saudável, tratamentos injetáveis com análogos de GLP-1/GIP, manejo clínico do lipedema e avaliação por bioimpedância.'
+                : 'Prontuário eletrônico integrado, solicitação de exames e acompanhamento contínuo da evolução de cada paciente.'}
             </p>
           </div>
 
@@ -419,9 +447,13 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
             <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-white shadow-xs ${theme.primary}`}>
               <ShieldCheck className="w-5 h-5" />
             </div>
-            <h3 className="font-bold text-slate-900 text-sm">Longevidade & Assessoria 24/7</h3>
+            <h3 className="font-bold text-slate-900 text-sm">
+              {isMureb ? 'Longevidade & Assessoria 24/7' : 'Atendimento Humanizado & Ágil'}
+            </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Acompanhamento contínuo em soroterapia, hipertrofia, pós-bariátrica, fibromialgia e SOP com assessoria médica próxima via WhatsApp ({displayWhatsapp}).
+              {isMureb
+                ? `Acompanhamento contínuo em soroterapia, hipertrofia, pós-bariátrica, fibromialgia e SOP com assessoria médica próxima via WhatsApp (${displayWhatsapp}).`
+                : `Comunicação direta e acolhedora com a equipe da ${clinicDisplayName}${displayWhatsapp ? ` via WhatsApp (${displayWhatsapp})` : ''}.`}
             </p>
           </div>
         </div>
@@ -450,7 +482,7 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
               Tratamentos & Protocolos Especializados
             </h2>
             <p className="text-xs text-slate-500">
-              Atendimento individualizado presencial em Cabo Frio - RJ com acompanhamento clínico contínuo.
+              Atendimento individualizado{hqBranch?.city ? ` em ${hqBranch.city}${hqBranch.state ? ` - ${hqBranch.state}` : ''}` : ''} com acompanhamento clínico contínuo.
             </p>
           </div>
 
@@ -474,7 +506,7 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
 
                 <div className="pt-3 border-t border-slate-200/80 flex items-center justify-between text-xs">
                   <span className="text-[11px] font-medium text-slate-500">
-                    Consulta Presencial · Cabo Frio
+                    Consulta Presencial{hqBranch?.city ? ` · ${hqBranch.city}` : ''}
                   </span>
                   <button
                     onClick={handleOpenBookingPortal}
@@ -490,7 +522,7 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
         </div>
       </section>
 
-      {/* Corpo Clínico Section (Exclusivo Dr. Newton Mureb) */}
+      {/* Corpo Clínico Section */}
       <section id="corpo-clinico" className="py-20 px-6 bg-slate-50 border-y border-slate-200">
         <div className="max-w-4xl mx-auto space-y-10">
           
@@ -500,55 +532,73 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
           </div>
 
           <div className="space-y-6">
-            {professionals.map(p => (
-              <div key={p.id} className="p-8 bg-white rounded-3xl border border-slate-200 shadow-xs space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
-                  <div className="flex items-center gap-4">
-                    <ClinicBrandLogo variant="dark" layout="horizontal" size="md" />
-                  </div>
-                  <div className="text-left sm:text-right">
-                    <span className="inline-block px-3 py-1 rounded-full bg-[#1E2024] text-[#E5C158] text-xs font-bold border border-[#D4AF37]/40">
-                      {p.councilNumber || CLINIC_OFFICIAL_DATA.crm}
-                    </span>
-                    <p className="text-[11px] text-slate-500 mt-1 font-medium">
-                      {p.specialtyName || CLINIC_OFFICIAL_DATA.specialty}
-                    </p>
-                  </div>
-                </div>
-
-                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                  {p.bio || CLINIC_OFFICIAL_DATA.bio}
-                </p>
-
-                <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
-                  <span className="flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-[#9A7B2C]" />
-                    <span>
-                      Atendimento Presencial: {CLINIC_OFFICIAL_DATA.city} - {CLINIC_OFFICIAL_DATA.state} · Assessoria 24/7 ({displayWhatsapp})
-                    </span>
-                  </span>
-                  {config.onlineBookingEnabled && (
-                    <button
-                      onClick={handleOpenBookingPortal}
-                      className={`px-4 py-2 rounded-xl font-bold flex items-center justify-center gap-1.5 transition ${theme.primary}`}
-                    >
-                      <span>Agendar Consulta</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
+            {professionals.length === 0 ? (
+              <div className="p-8 bg-white rounded-3xl border border-slate-200 text-center text-xs text-slate-500">
+                Corpo clínico cadastrado disponível no atendimento de {clinicDisplayName}.
               </div>
-            ))}
+            ) : (
+              professionals.map((p) => (
+                <div key={p.id} className="p-8 bg-white rounded-3xl border border-slate-200 shadow-xs space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
+                    <div className="flex items-center gap-4">
+                      {isMureb ? (
+                        <ClinicBrandLogo variant="dark" layout="horizontal" size="md" clinic={clinic} organization={organization} />
+                      ) : (
+                        <div>
+                          <h3 className="text-lg font-extrabold text-slate-900">{p.fullName}</h3>
+                          <p className="text-xs text-slate-500">{clinicDisplayName}</p>
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-left sm:text-right">
+                      {p.councilNumber && (
+                        <span className="inline-block px-3 py-1 rounded-full bg-[#1E2024] text-[#E5C158] text-xs font-bold border border-[#D4AF37]/40">
+                          {p.councilNumber}
+                        </span>
+                      )}
+                      <p className="text-[11px] text-slate-500 mt-1 font-medium">
+                        {p.specialtyName || specialtyLabel}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    {p.bio || (isMureb ? CLINIC_OFFICIAL_DATA.bio : `Atendimento médico com foco em excelência clínica em ${clinicDisplayName}.`)}
+                  </p>
+
+                  <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
+                    <span className="flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#9A7B2C]" />
+                      <span>
+                        {cityStateLabel}
+                        {displayWhatsapp ? ` · WhatsApp: ${displayWhatsapp}` : ''}
+                      </span>
+                    </span>
+                    {config.onlineBookingEnabled && (
+                      <button
+                        onClick={handleOpenBookingPortal}
+                        className={`px-4 py-2 rounded-xl font-bold flex items-center justify-center gap-1.5 transition ${theme.primary}`}
+                      >
+                        <span>Agendar Consulta</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
           </div>
 
         </div>
       </section>
 
-      {/* Localização & Contato (Unidade Matriz Cabo Frio) */}
+      {/* Localização & Contato */}
       <section id="unidades" className="py-20 px-6 max-w-5xl mx-auto space-y-10">
         <div className="text-center space-y-2">
           <span className={`text-xs font-bold uppercase tracking-wider ${theme.primaryText}`}>Estrutura e Localização</span>
-          <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">Consultório em Cabo Frio - RJ</h2>
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
+            {hqBranch?.city ? `Atendimento em ${hqBranch.city}${hqBranch.state ? ` - ${hqBranch.state}` : ''}` : 'Nossas Unidades'}
+          </h2>
         </div>
 
         <div className={`grid grid-cols-1 ${branches.length > 1 ? 'sm:grid-cols-2' : 'max-w-2xl mx-auto'} gap-6`}>
@@ -567,17 +617,28 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
                 <p className="flex items-start gap-2">
                   <MapPin className="w-4 h-4 text-[#9A7B2C] mt-0.5 shrink-0" />
                   <span>
-                    {b.street}, {b.number} {b.complement ? `(${b.complement})` : ''} · {b.neighborhood}, {b.city} - {b.state} · CEP {b.postalCode}
+                    {[b.street, b.number].filter(Boolean).join(', ')} {b.complement ? `(${b.complement})` : ''}
+                    {b.neighborhood ? ` · ${b.neighborhood}` : ''}
+                    {b.city ? `, ${b.city}` : ''}{b.state ? ` - ${b.state}` : ''}
+                    {b.postalCode ? ` · CEP ${b.postalCode}` : ''}
                   </span>
                 </p>
-                <p className="flex items-center gap-2">
-                  <Phone className="w-4 h-4 text-[#9A7B2C] shrink-0" />
-                  <span>Telefone: {displayPhone || b.phone} · WhatsApp 24/7: {displayWhatsapp || b.whatsapp}</span>
-                </p>
-                <p className="flex items-center gap-2">
-                  <Mail className="w-4 h-4 text-[#9A7B2C] shrink-0" />
-                  <span>{displayEmail || b.email}</span>
-                </p>
+                {(displayPhone || b.phone || displayWhatsapp || b.whatsapp) && (
+                  <p className="flex items-center gap-2">
+                    <Phone className="w-4 h-4 text-[#9A7B2C] shrink-0" />
+                    <span>
+                      {(displayPhone || b.phone) ? `Telefone: ${displayPhone || b.phone}` : ''}
+                      {(displayPhone || b.phone) && (displayWhatsapp || b.whatsapp) ? ' · ' : ''}
+                      {(displayWhatsapp || b.whatsapp) ? `WhatsApp: ${displayWhatsapp || b.whatsapp}` : ''}
+                    </span>
+                  </p>
+                )}
+                {(displayEmail || b.email) && (
+                  <p className="flex items-center gap-2">
+                    <Mail className="w-4 h-4 text-[#9A7B2C] shrink-0" />
+                    <span>{displayEmail || b.email}</span>
+                  </p>
+                )}
                 <p className="flex items-center gap-2">
                   <Clock className="w-4 h-4 text-[#9A7B2C] shrink-0" />
                   <span>{b.openingHours.weekday}{b.openingHours.saturday ? ` | ${b.openingHours.saturday}` : ''}</span>
@@ -590,7 +651,7 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
                     onClick={handleOpenBookingPortal}
                     className={`w-full py-2.5 text-xs font-bold rounded-xl text-center transition ${theme.primary}`}
                   >
-                    Solicitar Agendamento em Cabo Frio
+                    {b.city ? `Solicitar Agendamento em ${b.city}` : 'Solicitar Agendamento'}
                   </button>
                 </div>
               )}
@@ -603,21 +664,40 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
       <footer className="bg-[#17191C] text-white py-12 px-6 border-t border-[#D4AF37]/30 text-xs">
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 text-slate-400">
           <div className="space-y-1.5">
-            <strong className="text-[#E5C158] block text-sm">{clinic.legalName || CLINIC_OFFICIAL_DATA.legalName}</strong>
+            <strong className="text-[#E5C158] block text-sm">
+              {clinic.legalName || clinic.tradeName || organization.name || (isMureb ? CLINIC_OFFICIAL_DATA.legalName : 'Clínica Médica')}
+            </strong>
             <p className="text-[11px] text-slate-300">
-              CNPJ: {clinic.documentNumber || CLINIC_OFFICIAL_DATA.cnpj} · Resp. Técnico: {CLINIC_OFFICIAL_DATA.physicianName} ({CLINIC_OFFICIAL_DATA.crm})
+              {clinic.documentNumber ? `CNPJ: ${clinic.documentNumber}` : isMureb ? `CNPJ: ${CLINIC_OFFICIAL_DATA.cnpj}` : 'Unidade de Saúde'}
+              {primaryProf
+                ? ` · Resp. Técnico: ${primaryProf.fullName}${primaryProf.councilNumber ? ` (${primaryProf.councilNumber})` : ''}`
+                : isMureb
+                  ? ` · Resp. Técnico: ${CLINIC_OFFICIAL_DATA.physicianName} (${CLINIC_OFFICIAL_DATA.crm})`
+                  : ''}
             </p>
-            <p className="text-[10px] text-slate-400">
-              {CLINIC_OFFICIAL_DATA.street}, {CLINIC_OFFICIAL_DATA.number}, {CLINIC_OFFICIAL_DATA.complement} · {CLINIC_OFFICIAL_DATA.city} - {CLINIC_OFFICIAL_DATA.state} · CEP {CLINIC_OFFICIAL_DATA.cep}
-            </p>
-            <p className="text-[10px] text-slate-500">
-              CNAE 86.30-5-01 · {CLINIC_OFFICIAL_DATA.secondaryCnaes}
-            </p>
+            {(hqBranch?.street || isMureb) && (
+              <p className="text-[10px] text-slate-400">
+                {hqBranch?.street
+                  ? `${hqBranch.street}${hqBranch.number ? `, ${hqBranch.number}` : ''}${hqBranch.complement ? `, ${hqBranch.complement}` : ''} · ${hqBranch.city} - ${hqBranch.state}${hqBranch.postalCode ? ` · CEP ${hqBranch.postalCode}` : ''}`
+                  : `${CLINIC_OFFICIAL_DATA.street}, ${CLINIC_OFFICIAL_DATA.number}, ${CLINIC_OFFICIAL_DATA.complement} · ${CLINIC_OFFICIAL_DATA.city} - ${CLINIC_OFFICIAL_DATA.state} · CEP ${CLINIC_OFFICIAL_DATA.cep}`}
+              </p>
+            )}
+            {isMureb && (
+              <p className="text-[10px] text-slate-500">
+                CNAE 86.30-5-01 · {CLINIC_OFFICIAL_DATA.secondaryCnaes}
+              </p>
+            )}
           </div>
           <div className="text-left sm:text-right text-[11px] space-y-1">
-            <p>Tel: {displayPhone} · WhatsApp 24/7: {displayWhatsapp}</p>
-            <p>{displayEmail}</p>
-            <p>© {new Date().getFullYear()} {config.title || clinic.tradeName || CLINIC_OFFICIAL_DATA.tradeName}. Todos os direitos reservados.</p>
+            {(displayPhone || displayWhatsapp) && (
+              <p>
+                {displayPhone ? `Tel: ${displayPhone}` : ''}
+                {displayPhone && displayWhatsapp ? ' · ' : ''}
+                {displayWhatsapp ? `WhatsApp: ${displayWhatsapp}` : ''}
+              </p>
+            )}
+            {displayEmail && <p>{displayEmail}</p>}
+            <p>© {new Date().getFullYear()} {config.title || clinicDisplayName}. Todos os direitos reservados.</p>
           </div>
         </div>
       </footer>

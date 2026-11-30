@@ -56,21 +56,53 @@ Deno.serve(async (req: Request) => {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
-  const { data: callerProfile, error: profileErr } = await adminClient
-    .from('user_profiles')
-    .select('id, user_id, organization_id, full_name, email, role_code, is_active')
-    .eq('user_id', authUser.id)
-    .maybeSingle();
-
-  if (profileErr || !callerProfile || !callerProfile.is_active) {
-    return jsonResponse({ error: 'Perfil de usuário inativo ou não encontrado.' }, 403);
-  }
-
   let body: Record<string, unknown>;
   try {
     body = (await req.json()) as Record<string, unknown>;
   } catch {
     return jsonResponse({ error: 'Corpo JSON inválido.' }, 400);
+  }
+
+  const requestedOrgId = body.organizationId ? String(body.organizationId).trim() : null;
+
+  const { data: callerProfiles, error: profileErr } = await adminClient
+    .from('user_profiles')
+    .select('id, user_id, organization_id, full_name, email, role_code, is_active')
+    .eq('user_id', authUser.id)
+    .eq('is_active', true);
+
+  if (profileErr || !callerProfiles || callerProfiles.length === 0) {
+    return jsonResponse({ error: 'Perfil de usuário inativo ou não encontrado.' }, 403);
+  }
+
+  const clinicProfiles = callerProfiles.filter((p) => Boolean(p.organization_id));
+  let callerProfile = requestedOrgId
+    ? clinicProfiles.find((p) => String(p.organization_id) === requestedOrgId)
+    : undefined;
+
+  if (!callerProfile && !requestedOrgId) {
+    const { data: activeSelection } = await adminClient
+      .from('user_active_organizations')
+      .select('organization_id')
+      .eq('user_id', authUser.id)
+      .maybeSingle();
+
+    if (activeSelection?.organization_id) {
+      callerProfile = clinicProfiles.find(
+        (p) => String(p.organization_id) === String(activeSelection.organization_id)
+      );
+    }
+
+    if (!callerProfile && clinicProfiles.length === 1) {
+      callerProfile = clinicProfiles[0];
+    }
+  }
+
+  if (!callerProfile || !callerProfile.is_active || !callerProfile.organization_id) {
+    return jsonResponse(
+      { error: 'Nenhuma clínica autorizada selecionada para esta conta.' },
+      403
+    );
   }
 
   const action = String(body.action || '');

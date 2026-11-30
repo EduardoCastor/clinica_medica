@@ -83,7 +83,7 @@ export const WebsiteEditor: React.FC<WebsiteEditorProps> = ({ onOpenPreview }) =
       ...config,
       organizationId: config.organizationId || organization.id,
       clinicId: config.clinicId || clinic.id,
-      slug: config.slug || organization.slug || 'dr-newton-mureb',
+      slug: config.slug || organization.slug || '',
     });
     setConfig(result.website);
     setIsSaving(false);
