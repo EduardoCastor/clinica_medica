@@ -446,7 +446,7 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
           <ShieldCheck className="w-5 h-5 text-purple-700 shrink-0 mt-0.5" />
           <div className="space-y-0.5">
             <strong className="text-slate-900 block">
-              Administração Geral MedSync SaaS · Gestão Multi-Tenant
+              NexClin Administração · Gestão Multi-Tenant
             </strong>
             <p className="text-slate-600">
               Controle comercial, assinaturas, licenças, faturas e auditoria. O administrador da plataforma não possui acesso aos prontuários clínicos dos pacientes.
@@ -1366,7 +1366,7 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
                   <span>Separação de Identidades · Plataforma SaaS vs. Clínica Cliente</span>
                 </h2>
                 <p className="text-xs text-slate-600 mt-1">
-                  Garante que a Administração Geral do MedSync SaaS pertença exclusivamente à Beaver Soluções em Tecnologia (beaverstraining@gmail.com) e preserva integralmente o acesso administrativo da Clínica Dr. Newton Mureb (admin@drnewtonmureb.com.br).
+                  Garante que o painel NexClin Administração pertença exclusivamente à Beaver Soluções em Tecnologia (beaverstraining@gmail.com) e preserva integralmente o acesso administrativo da Clínica Dr. Newton Mureb (admin@drnewtonmureb.com.br).
                 </p>
               </div>
               <button

@@ -1,6 +1,6 @@
 {
-  "name": "MedSync SaaS - Gestão de Clínicas Médicas",
-  "description": "Plataforma SaaS multi-tenant e multiunidade para gestão de clínicas médicas, agendamento, prontuário eletrônico, comunicação e sites institucionais.",
+  "name": "NexClin — Gestão de Clínicas Médicas",
+  "description": "NexClin: A nova maneira de fazer gestão de Clínicas Médicas. Plataforma SaaS multi-tenant e multiunidade para agendamento, prontuário eletrônico, comunicação e sites institucionais.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

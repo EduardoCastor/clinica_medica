@@ -6,6 +6,40 @@ import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-
 const PLATFORM_SUPER_ADMIN_EMAIL = 'beaverstraining@gmail.com';
 const LEGACY_CLINIC_ADMIN_EMAIL = 'admin@drnewtonmureb.com.br';
 
+const DEFAULT_ADMIN_URL = (Deno.env.get('ADMIN_URL') || 'https://admin.nexclin.com.br')
+  .trim()
+  .replace(/\/+$/, '');
+const DEFAULT_APP_URL = (Deno.env.get('APP_URL') || 'https://app.nexclin.com.br')
+  .trim()
+  .replace(/\/+$/, '');
+const ALLOWED_REDIRECT_HOSTS = new Set([
+  'nexclin.com.br',
+  'www.nexclin.com.br',
+  'app.nexclin.com.br',
+  'admin.nexclin.com.br',
+  'localhost',
+  '127.0.0.1',
+]);
+
+function resolveSafeRedirectUrl(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    const parsed = new URL(raw.trim());
+    const host = parsed.hostname.toLowerCase();
+    const isHttpLocal =
+      parsed.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1');
+    const isAllowedHttps =
+      parsed.protocol === 'https:' &&
+      (ALLOWED_REDIRECT_HOSTS.has(host) || host.endsWith('.nexclin.com.br'));
+    if (!isHttpLocal && !isAllowedHttps) {
+      return fallback;
+    }
+    return parsed.toString();
+  } catch {
+    return fallback;
+  }
+}
+
 const corsHeaders: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -1136,7 +1170,11 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const redirectTo = typeof body.redirectTo === 'string' ? body.redirectTo : undefined;
+    const redirectTo = resolveSafeRedirectUrl(body.redirectTo, DEFAULT_ADMIN_URL);
+    const resetRedirectTo = resolveSafeRedirectUrl(
+      body.redirectTo,
+      `${DEFAULT_APP_URL}/reset-password`
+    );
     const { user: existingAuth, error: lookupErr } = await findAuthUserByEmail(
       adminClient,
       PLATFORM_SUPER_ADMIN_EMAIL
@@ -1187,7 +1225,7 @@ Deno.serve(async (req: Request) => {
       invitedUserId = inviteRes.user.id;
     } else {
       await adminClient.auth.resetPasswordForEmail(PLATFORM_SUPER_ADMIN_EMAIL, {
-        redirectTo,
+        redirectTo: resetRedirectTo,
       });
     }
 

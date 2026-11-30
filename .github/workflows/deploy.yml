@@ -1,4 +1,4 @@
-name: Deploy MedSync to GitHub Pages
+name: Deploy NexClin to GitHub Pages
 
 on:
   push:

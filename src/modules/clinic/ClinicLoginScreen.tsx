@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Building2,
   Stethoscope,
@@ -19,7 +19,8 @@ import {
   Check,
 } from 'lucide-react';
 import { NO_CLINIC_LINKED_MESSAGE, useAuth } from '../../contexts/AuthContext';
-import { MedSyncBrandLogo } from '../../components/MedSyncBrandLogo';
+import { NexClinBrandLogo } from '../../components/NexClinBrandLogo';
+import { APP_BRAND } from '../../config/appConfig';
 import { FirstAccessBootstrapPanel } from './FirstAccessBootstrapPanel';
 import { getSupabaseConfigError } from '../../services/supabaseClient';
 import { DomainResolver } from '../../services/domainResolver';
@@ -80,8 +81,39 @@ export const ClinicLoginScreen: React.FC<ClinicLoginScreenProps> = ({ onSuccess 
   const [passwordInput, setPasswordInput] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
-  const [isResetMode, setIsResetMode] = useState(false);
+  const [isResetMode, setIsResetMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('reset') === '1';
+  });
   const [isFirstAccessView, setIsFirstAccessView] = useState(false);
+
+  useEffect(() => {
+    const syncResetModeFromUrl = () => {
+      if (typeof window === 'undefined') return;
+      if (new URLSearchParams(window.location.search).get('reset') === '1') {
+        setIsResetMode(true);
+        setErrorMessage(null);
+        setResetSuccessMessage(null);
+      }
+    };
+    window.addEventListener('medsync_domain_simulation_changed', syncResetModeFromUrl);
+    return () => {
+      window.removeEventListener('medsync_domain_simulation_changed', syncResetModeFromUrl);
+    };
+  }, []);
+
+  const clearResetQueryParam = () => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('reset')) {
+        url.searchParams.delete('reset');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+      }
+    } catch {
+      // ignore history errors
+    }
+  };
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectingOrgId, setSelectingOrgId] = useState<string | null>(null);
 
@@ -117,9 +149,10 @@ export const ClinicLoginScreen: React.FC<ClinicLoginScreenProps> = ({ onSuccess 
           setErrorMessage(res.error || 'Não foi possível enviar o link de recuperação.');
         } else {
           setResetSuccessMessage(
-            `Instruções de redefinição enviadas para ${emailInput.trim().toLowerCase()}. Verifique sua caixa de entrada.`
+            `Instruções de redefinição enviadas para ${emailInput.trim().toLowerCase()}. Verifique sua caixa de entrada e clique no link para definir uma nova senha.`
           );
           setIsResetMode(false);
+          clearResetQueryParam();
         }
         return;
       }
@@ -166,15 +199,15 @@ export const ClinicLoginScreen: React.FC<ClinicLoginScreenProps> = ({ onSuccess 
   return (
     <div className="min-h-[85vh] flex items-center justify-center p-4 bg-gradient-to-br from-slate-50 via-sky-50/40 to-slate-100">
       <div className="w-full max-w-xl space-y-6">
-        {/* Central Neutral MedSync Auth Card */}
+        {/* Central Neutral NexClin Auth Card */}
         <div className="bg-white rounded-3xl border border-slate-200/90 shadow-xl overflow-hidden">
           <div className="p-8 pb-6 bg-gradient-to-br from-slate-900 via-slate-900 to-sky-950 border-b border-slate-800 text-center space-y-4 text-white">
             <div className="flex justify-center">
-              <MedSyncBrandLogo
+              <NexClinBrandLogo
                 variant="dark"
                 size="lg"
                 showSubtitle
-                subtitle="Plataforma de Gestão Clínica"
+                subtitle={APP_BRAND.slogan}
               />
             </div>
 
@@ -442,6 +475,7 @@ export const ClinicLoginScreen: React.FC<ClinicLoginScreenProps> = ({ onSuccess 
                         onClick={() => {
                           setIsResetMode(false);
                           setErrorMessage(null);
+                          clearResetQueryParam();
                         }}
                         className="w-full text-center text-xs font-semibold text-slate-500 hover:text-slate-800"
                       >
@@ -516,7 +550,7 @@ export const ClinicLoginScreen: React.FC<ClinicLoginScreenProps> = ({ onSuccess 
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Voltar para a página institucional do MedSync</span>
+              <span>Voltar para a página institucional do {APP_BRAND.name}</span>
             </button>
           </div>
         )}

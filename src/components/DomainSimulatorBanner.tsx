@@ -54,7 +54,7 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
         {/* Left Side: Simulation Status & Mode Badge */}
         <div className="flex items-center gap-2.5 flex-wrap">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold text-[11px] uppercase tracking-wider">
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
             Simulador de Domínios
           </span>
 
@@ -77,8 +77,8 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
             {currentMode === 'CLINIC_APP' && (
               <span className="font-semibold text-emerald-300 font-mono flex items-center gap-1">
                 <Server className="w-3.5 h-3.5 text-emerald-400" />
-                {PRODUCTION_DOMAINS.CLINIC_APP}
-                <span className="text-slate-400 font-sans font-normal">(ERP da Clínica Ativa)</span>
+                {tenantContext.domain?.domain || PRODUCTION_DOMAINS.SAAS_APP}
+                <span className="text-slate-400 font-sans font-normal">(Aplicação / ERP Clínico)</span>
               </span>
             )}
             {currentMode === 'CLINIC_WEBSITE' && (
@@ -123,13 +123,13 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
                 ? 'bg-sky-600 text-white border-sky-400 shadow-xs'
                 : 'bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white border-slate-800'
             }`}
-            title="Simular: medsync.beaverstraining.com.br (Site Comercial)"
+            title={`Simular: ${PRODUCTION_DOMAINS.SAAS_LANDING} (Site Comercial NexClin)`}
           >
             <Globe className="w-3.5 h-3.5 text-sky-400" />
-            <span>1. Comercial SaaS</span>
+            <span>1. Comercial NexClin</span>
           </button>
 
-          {/* 2. Admin Geral SaaS */}
+          {/* 2. NexClin Administração */}
           <button
             onClick={() => handleSelectDomain(PRODUCTION_DOMAINS.SAAS_ADMIN, 'super_admin')}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 border ${
@@ -137,10 +137,10 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
                 ? 'bg-purple-600 text-white border-purple-400 shadow-xs'
                 : 'bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white border-slate-800'
             }`}
-            title="Simular: painelclinica.beaverstraining.com.br (Super Admin)"
+            title={`Simular: ${PRODUCTION_DOMAINS.SAAS_ADMIN} (NexClin Administração)`}
           >
             <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
-            <span>2. Admin Geral SaaS</span>
+            <span>2. NexClin Admin</span>
           </button>
 
           {/* 3. ERP Clínica */}

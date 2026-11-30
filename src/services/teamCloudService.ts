@@ -22,6 +22,7 @@ import {
   resolveEffectivePermissions,
 } from './rbacConfig';
 import { mapDbOrgRowToOrganization } from './saasCloudService';
+import { getEmailConfirmRedirectUrl, getPasswordResetRedirectUrl } from '../config/appConfig';
 
 export const isUuid = (val?: string | null): val is string =>
   Boolean(
@@ -1393,6 +1394,7 @@ export const TeamCloudService = {
       password: payload.password || '',
       professionalId: isUuid(payload.professionalId) ? payload.professionalId : null,
       menuPermissions: payload.menuPermissions,
+      redirectTo: getEmailConfirmRedirectUrl(),
     });
 
     if (res.error) {
@@ -1512,11 +1514,14 @@ export const TeamCloudService = {
 
     if (isUuid(targetProfileId)) {
       const currentOrgId = StorageService.getOrganization().id;
+      const redirectTo =
+        mode === 'invite' ? getEmailConfirmRedirectUrl() : getPasswordResetRedirectUrl();
       const fnRes = await invokeAdminEdgeFunction<{ deliveredMode?: string }>(supabase, {
         action: 'resend_invite_or_recovery',
         organizationId: isUuid(currentOrgId) ? currentOrgId : undefined,
         targetProfileId,
         mode,
+        redirectTo,
       });
       if (!fnRes.error) {
         return { success: true, deliveredMode: fnRes.data?.deliveredMode || mode };
@@ -1527,7 +1532,7 @@ export const TeamCloudService = {
     }
 
     if (mode === 'recovery') {
-      const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+      const redirectTo = getPasswordResetRedirectUrl();
       const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
         redirectTo,
       });

@@ -27,7 +27,8 @@ import {
   sortPlansByCommercialOrder,
 } from '../../services/saasCommercialUtils';
 import { useAuth } from '../../contexts/AuthContext';
-import { MedSyncBrandLogo } from '../../components/MedSyncBrandLogo';
+import { NexClinBrandLogo } from '../../components/NexClinBrandLogo';
+import { APP_BRAND } from '../../config/appConfig';
 
 interface LandingPageProps {
   onAccessClinic: () => void;
@@ -237,7 +238,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     },
     {
       q: 'Os preços mostrados na página são garantidos?',
-      a: 'Sim. Todos os valores, descontos trimestrais/anuais e limites de usuários, filiais e pacientes são carregados diretamente do servidor oficial de planos comerciais do MedSync.',
+      a: 'Sim. Todos os valores, descontos trimestrais/anuais e limites de usuários, filiais e pacientes são carregados diretamente do servidor oficial de planos comerciais do NexClin.',
     },
   ];
 
@@ -249,9 +250,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <a
             href="#topo"
             className="whitespace-nowrap shrink-0 flex items-center"
-            aria-label="MedSync SaaS"
+            aria-label={APP_BRAND.name}
           >
-            <MedSyncBrandLogo variant="light" size="sm" />
+            <NexClinBrandLogo variant="light" size="sm" />
           </a>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
@@ -307,8 +308,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         className="pt-16 pb-20 sm:pt-24 sm:pb-28 px-6 bg-slate-950 text-white border-b border-slate-800"
       >
         <div className="max-w-5xl mx-auto space-y-8">
-          <div className="text-xs font-medium text-sky-300 tracking-wide">
-            Gestão Clínica Multiunidade · Prontuário Eletrônico CFM · Agenda e WhatsApp Oficial
+          <div className="text-xs font-semibold text-sky-300 tracking-wide">
+            {APP_BRAND.name} · {APP_BRAND.slogan}
           </div>
 
           <h1
@@ -769,14 +770,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <footer className="bg-slate-950 text-slate-400 py-10 px-6 border-t border-slate-800 text-xs">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3 text-white">
-            <MedSyncBrandLogo
+            <NexClinBrandLogo
               variant="dark"
               size="sm"
               showSubtitle
-              subtitle="Gestão de Clínicas Médicas"
+              subtitle={APP_BRAND.slogan}
             />
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-4">
             <button
               type="button"
               onClick={onAccessClinic}
@@ -790,8 +791,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               onClick={onAccessSuperAdmin}
               className="hover:text-white transition-colors whitespace-nowrap"
             >
-              Administração Geral SaaS
+              {APP_BRAND.adminName}
             </button>
+            <span aria-hidden="true">·</span>
+            <a
+              href={`mailto:${APP_BRAND.supportEmail}`}
+              className="hover:text-white transition-colors whitespace-nowrap"
+            >
+              {APP_BRAND.supportEmail}
+            </a>
             <span aria-hidden="true">·</span>
             <span>Conformidade LGPD & CFM</span>
           </div>

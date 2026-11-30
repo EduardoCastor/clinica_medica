@@ -1,19 +1,31 @@
-import { ClinicDomain, ResolvedTenantContext, AppEnvironmentMode } from '../types';
+import { ClinicDomain, ResolvedTenantContext } from '../types';
+import { APP_DOMAINS } from '../config/appConfig';
 import { StorageService } from './storage';
 
 const SIMULATION_STORAGE_KEY = 'medsync_simulated_domain';
 const IMPERSONATION_STORAGE_KEY = 'medsync_impersonated_clinic_id';
 
 export const PRODUCTION_DOMAINS = {
-  SAAS_LANDING: 'medsync.beaverstraining.com.br',
-  SAAS_ADMIN: 'painelclinica.beaverstraining.com.br',
+  SAAS_LANDING: APP_DOMAINS.siteHost,
+  SAAS_LANDING_WWW: APP_DOMAINS.siteWwwHost,
+  SAAS_APP: APP_DOMAINS.appHost,
+  SAAS_ADMIN: APP_DOMAINS.adminHost,
   CLINIC_APP: 'app.drnewtonmureb.com.br',
   CLINIC_WEBSITE: 'www.drnewtonmureb.com.br',
   CLINIC_APEX: 'drnewtonmureb.com.br',
   CLINIC_BOOKING: 'agenda.drnewtonmureb.com.br',
 } as const;
 
-const CLINIC_LOGIN_PATHS = new Set(['/login', '/acesso', '/app', '/clinica']);
+const CLINIC_LOGIN_PATHS = new Set([
+  '/login',
+  '/acesso',
+  '/app',
+  '/clinica',
+  '/reset-password',
+  '/redefinir-senha',
+]);
+
+const RESET_PASSWORD_PATHS = new Set(['/reset-password', '/redefinir-senha']);
 
 export function normalizeAppPath(pathname: string, baseUrl = '/'): string {
   let cleanPath = (pathname || '/').trim();
@@ -27,6 +39,10 @@ export function normalizeAppPath(pathname: string, baseUrl = '/'): string {
 
 export function isClinicLoginPath(pathname: string, baseUrl = '/'): boolean {
   return CLINIC_LOGIN_PATHS.has(normalizeAppPath(pathname, baseUrl));
+}
+
+export function isResetPasswordPath(pathname: string, baseUrl = '/'): boolean {
+  return RESET_PASSWORD_PATHS.has(normalizeAppPath(pathname, baseUrl));
 }
 
 export interface ResolveTenantInputs {
@@ -59,10 +75,10 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
   const normalizedPath = normalizeAppPath(input.pathname, input.baseUrl || '/');
   const wantsClinicLoginPath = CLINIC_LOGIN_PATHS.has(normalizedPath);
 
-  // 1. Strict isolation for SaaS Super Admin Panel (never converts to CLINIC_APP via path)
+  // 1. Strict isolation for NexClin Administração (Super Admin SaaS)
   if (
     effectiveDomain === PRODUCTION_DOMAINS.SAAS_ADMIN ||
-    effectiveDomain === 'admin.medsync.io' ||
+    effectiveDomain === 'admin.nexclin.com.br' ||
     effectiveDomain === 'superadmin' ||
     effectiveDomain === 'saas_admin'
   ) {
@@ -75,11 +91,27 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
     };
   }
 
-  // 2. Check if effective domain is SaaS Commercial Landing (supports /login path for clinic entry)
+  // 2. Central NexClin Application Domain (app.nexclin.com.br) -> Neutral multi-tenant login / clinic ERP
+  if (
+    effectiveDomain === PRODUCTION_DOMAINS.SAAS_APP ||
+    effectiveDomain === 'app.nexclin.com.br' ||
+    effectiveDomain === 'app.nexclin.local'
+  ) {
+    return {
+      resolved: true,
+      mode: 'CLINIC_APP',
+      environment: 'app',
+      isSimulation: input.simulationAllowed && Boolean(simulatedDomain),
+      impersonatingClinicId,
+    };
+  }
+
+  // 3. NexClin Institutional Domain (nexclin.com.br / www.nexclin.com.br)
   if (
     effectiveDomain === PRODUCTION_DOMAINS.SAAS_LANDING ||
-    effectiveDomain === 'medsync.io' ||
-    effectiveDomain === 'medsync.com.br' ||
+    effectiveDomain === PRODUCTION_DOMAINS.SAAS_LANDING_WWW ||
+    effectiveDomain === 'nexclin.com.br' ||
+    effectiveDomain === 'www.nexclin.com.br' ||
     effectiveDomain === 'landing'
   ) {
     if (wantsClinicLoginPath) {
@@ -101,7 +133,7 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
     };
   }
 
-  // 3. Check registered clinic domains in storage (exact or www alias)
+  // 4. Registered clinic white-label domains (exact or www alias, e.g. drnewtonmureb.com.br)
   const matchedDomain = input.matchedDomain;
   if (matchedDomain) {
     const isApp = matchedDomain.domainType === 'clinic_app' || matchedDomain.domainType === 'app';
@@ -139,17 +171,6 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
     };
   }
 
-  // Central clinic login route (/login, /acesso, /app, /clinica) always enters neutral CLINIC_APP login
-  if (effectiveDomain === 'app.medsync.local') {
-    return {
-      resolved: true,
-      mode: 'CLINIC_APP',
-      environment: 'app',
-      isSimulation: input.simulationAllowed && Boolean(simulatedDomain),
-      impersonatingClinicId,
-    };
-  }
-
   // Fallback check for any agenda.* subdomain not yet added to registry
   if (effectiveDomain.startsWith('agenda.') || effectiveDomain === 'agenda') {
     return {
@@ -161,7 +182,7 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
     };
   }
 
-  // 4. Default fallback behavior in development/preview (neutral CLINIC_APP without Newton Mureb defaults)
+  // 5. Default fallback behavior in development/preview (neutral CLINIC_APP without Newton Mureb defaults)
   if (input.simulationAllowed) {
     if (wantsClinicLoginPath) {
       return {
@@ -183,7 +204,7 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
     };
   }
 
-  // 5. In production on unknown root domain: honor /login path to enter Clinic App, otherwise Landing
+  // 6. In production on unknown root domain: honor /login & /reset-password paths, otherwise Landing
   if (wantsClinicLoginPath) {
     return {
       resolved: true,
@@ -203,13 +224,13 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
 }
 
 /**
- * Domain Resolver for MedSync SaaS Multi-tenant Architecture.
+ * Domain Resolver for NexClin Multi-tenant Architecture.
  * Strictly separates 5 operational domain contexts:
- * 1. SAAS_LANDING: medsync.beaverstraining.com.br (Commercial landing page)
- * 2. SAAS_ADMIN: painelclinica.beaverstraining.com.br (Super Admin SaaS portal)
- * 3. CLINIC_APP: app.drnewtonmureb.com.br or /login (White-label clinic operational ERP)
- * 4. CLINIC_WEBSITE: www.drnewtonmureb.com.br / drnewtonmureb.com.br (Public institutional website)
- * 5. CLINIC_BOOKING: agenda.drnewtonmureb.com.br (Public standalone booking portal integrated with n8n)
+ * 1. SAAS_LANDING: nexclin.com.br / www.nexclin.com.br (Commercial landing page)
+ * 2. SAAS_ADMIN: admin.nexclin.com.br (NexClin Administração Super Admin portal)
+ * 3. CLINIC_APP: app.nexclin.com.br, /login, or client app.* (Neutral login & clinic operational ERP)
+ * 4. CLINIC_WEBSITE: www.drnewtonmureb.com.br / drnewtonmureb.com.br (Client public institutional website)
+ * 5. CLINIC_BOOKING: agenda.drnewtonmureb.com.br (Client public standalone booking portal)
  */
 export const DomainResolver = {
   isSimulationAllowed(): boolean {
@@ -237,6 +258,11 @@ export const DomainResolver = {
     return isClinicLoginPath(window.location.pathname, import.meta.env.BASE_URL || '/');
   },
 
+  isResetPasswordRoute(): boolean {
+    if (typeof window === 'undefined') return false;
+    return isResetPasswordPath(window.location.pathname, import.meta.env.BASE_URL || '/');
+  },
+
   getSimulatedDomain(): string | null {
     if (typeof window === 'undefined') return null;
 
@@ -258,7 +284,6 @@ export const DomainResolver = {
       localStorage.removeItem(SIMULATION_STORAGE_KEY);
     }
 
-    // Sincroniza ?simulate_domain na URL para evitar que a querystring antiga sobrescreva cliques de navegação
     try {
       const currentUrl = new URL(window.location.href);
       if (currentUrl.searchParams.has('simulate_domain')) {
@@ -276,18 +301,25 @@ export const DomainResolver = {
     window.dispatchEvent(new Event('medsync_domain_simulation_changed'));
   },
 
-  navigateToClinicApp(): void {
+  navigateToClinicApp(options?: { openResetMode?: boolean }): void {
     if (typeof window === 'undefined') return;
 
     const currentPath = normalizeAppPath(window.location.pathname, import.meta.env.BASE_URL || '/');
-    if (!CLINIC_LOGIN_PATHS.has(currentPath)) {
+    const shouldReplacePath =
+      !CLINIC_LOGIN_PATHS.has(currentPath) ||
+      RESET_PASSWORD_PATHS.has(currentPath) ||
+      Boolean(options?.openResetMode) ||
+      Boolean(window.location.hash);
+
+    if (shouldReplacePath) {
       const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
-      const targetPath = `${base}/login`.replace(/\/{2,}/g, '/');
+      const cleanLoginPath = `${base}/login`.replace(/\/{2,}/g, '/');
+      const targetPath = options?.openResetMode ? `${cleanLoginPath}?reset=1` : cleanLoginPath;
       window.history.pushState({}, '', targetPath);
     }
 
     if (this.isSimulationAllowed()) {
-      this.setSimulatedDomain('app.medsync.local');
+      this.setSimulatedDomain(PRODUCTION_DOMAINS.SAAS_APP);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -309,6 +341,12 @@ export const DomainResolver = {
       return;
     }
 
+    const realHost = this.normalizeHostname(window.location.hostname);
+    if (realHost === PRODUCTION_DOMAINS.SAAS_APP) {
+      window.location.assign(APP_DOMAINS.siteUrl);
+      return;
+    }
+
     const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '') || '/';
     window.history.pushState({}, '', base);
     window.dispatchEvent(new Event('medsync_domain_simulation_changed'));
@@ -326,7 +364,7 @@ export const DomainResolver = {
 
     const realHost = this.normalizeHostname(window.location.hostname);
     if (realHost !== PRODUCTION_DOMAINS.SAAS_ADMIN) {
-      window.location.assign(`https://${PRODUCTION_DOMAINS.SAAS_ADMIN}`);
+      window.location.assign(APP_DOMAINS.adminUrl);
     }
   },
 

@@ -425,7 +425,7 @@ export function runDataMigrationIfNeeded(): void {
 
     localStorage.setItem(STORAGE_KEYS.DATA_VERSION, MEDSYNC_DATA_VERSION);
   } catch (err) {
-    console.warn('Erro ao migrar cache local MedSync:', err);
+    console.warn('Erro ao migrar cache local NexClin:', err);
   }
 }
 

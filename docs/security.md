@@ -2,7 +2,7 @@
 
 ## 1. Princípios de Segurança e LGPD
 
-A plataforma MedSync foi projetada especificamente para o manuseio de dados pessoais e dados pessoais sensíveis de saúde (Artigo 5º e 11 da Lei Geral de Proteção de Dados - Lei 13.709/2018).
+A plataforma NexClin foi projetada especificamente para o manuseio de dados pessoais e dados pessoais sensíveis de saúde (Artigo 5º e 11 da Lei Geral de Proteção de Dados - Lei 13.709/2018).
 
 ### Medidas Implementadas:
 1. **Isolamento de Dados Multi-Tenant**: Nenhuma consulta atinge o banco sem cláusula ou filtro RLS que confira o `organization_id`.

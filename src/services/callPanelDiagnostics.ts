@@ -55,7 +55,7 @@ export function logCallPanelDiagnostic(entry: Omit<CallPanelDiagEntry, 'id' | 't
   if (isCallPanelDebugEnabled()) {
     // Sanitized technical diagnostics only (never patient names or clinical fields)
     console.debug(
-      `[MedSync Painel][${fullEntry.category}] ${fullEntry.event}`,
+      `[NexClin Painel][${fullEntry.category}] ${fullEntry.event}`,
       {
         callId: fullEntry.callId,
         eventId: fullEntry.eventId,

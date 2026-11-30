@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MenuKey,
   RolePermissionTemplate,
@@ -21,6 +21,21 @@ import {
   isUuid,
 } from '../services/teamCloudService';
 import { ClinicBillingCloudService, SaasAdminCloudService } from '../services/saasCloudService';
+import {
+  APP_BRAND,
+  APP_DOMAINS,
+  getEmailConfirmRedirectUrl,
+  getPasswordResetRedirectUrl,
+} from '../config/appConfig';
+import {
+  EXPIRED_RECOVERY_LINK_MESSAGE,
+  extractRecoveryUrlSignals,
+  isSessionAuthorizedForRecovery,
+  translatePasswordResetError,
+  validatePasswordPolicy,
+} from '../services/passwordRecoveryUtils';
+
+export type RecoverySessionStatus = 'idle' | 'validating' | 'ready' | 'invalid';
 
 export type SimplePermAction = 'view' | 'consult' | 'create' | 'edit' | 'delete' | 'admin';
 
@@ -75,6 +90,14 @@ interface AuthContextType {
   sendPasswordReset: (
     email: string,
     redirectTo?: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  isPasswordRecovery: boolean;
+  recoverySessionStatus: RecoverySessionStatus;
+  verifyRecoverySession: () => Promise<boolean>;
+  clearPasswordRecovery: () => void;
+  updatePassword: (
+    newPassword: string,
+    confirmPassword: string
   ) => Promise<{ success: boolean; error?: string }>;
   refreshSessionProfile: () => Promise<void>;
   authorizedOrganizations: AuthorizedOrganizationSummary[];
@@ -178,6 +201,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [authError, setAuthError] = useState<string | null>(() => getSupabaseCredentials().configError || null);
   const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatus>(INITIAL_BOOTSTRAP_STATUS);
   const [isCheckingBootstrap, setIsCheckingBootstrap] = useState<boolean>(isSupabaseAuthMode);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      DomainResolver.isResetPasswordRoute() ||
+      extractRecoveryUrlSignals(window.location).isRecoveryTypeHint
+    );
+  });
+  const [recoverySessionStatus, setRecoverySessionStatus] = useState<RecoverySessionStatus>('idle');
+  const recoveryEventReceivedRef = useRef<boolean>(false);
+  const recoveryCompletedRef = useRef<boolean>(false);
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
     if (isSupabaseAuthMode) return false;
@@ -308,10 +341,108 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { claimed: true };
   }, [refreshBootstrapStatus]);
 
+  const isRecoveryFlowActive = useCallback((): boolean => {
+    if (recoveryEventReceivedRef.current) return true;
+    if (typeof window === 'undefined') return false;
+    return (
+      DomainResolver.isResetPasswordRoute() ||
+      extractRecoveryUrlSignals(window.location).isRecoveryTypeHint
+    );
+  }, []);
+
+  const verifyRecoverySession = useCallback(async (): Promise<boolean> => {
+    if (recoveryCompletedRef.current) {
+      return true;
+    }
+
+    const urlSignals =
+      typeof window !== 'undefined'
+        ? extractRecoveryUrlSignals(window.location)
+        : { hasError: false, errorCode: null, isRecoveryTypeHint: false, hasAccessTokenHint: false };
+
+    if (urlSignals.hasError) {
+      if (typeof window !== 'undefined') {
+        try {
+          window.history.replaceState({}, '', window.location.pathname);
+        } catch {
+          // ignore history rewrite errors
+        }
+      }
+      recoveryEventReceivedRef.current = false;
+      setRecoverySessionStatus('invalid');
+      setIsAuthLoading(false);
+      return false;
+    }
+
+    const supabase = getSupabase();
+    if (!supabase) {
+      setRecoverySessionStatus('invalid');
+      setIsAuthLoading(false);
+      return false;
+    }
+
+    setRecoverySessionStatus('validating');
+
+    const getSessionWithTimeout = async () => {
+      const timeoutPromise = new Promise<null>((resolve) => {
+        setTimeout(() => resolve(null), 4000);
+      });
+      const sessionPromise = supabase.auth
+        .getSession()
+        .then((res) => res?.data?.session ?? null)
+        .catch(() => null);
+      return Promise.race([sessionPromise, timeoutPromise]);
+    };
+
+    try {
+      let session = await getSessionWithTimeout();
+
+      if (!session && (urlSignals.hasAccessTokenHint || urlSignals.isRecoveryTypeHint)) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        session = await getSessionWithTimeout();
+      }
+
+      const authCheck = isSessionAuthorizedForRecovery({
+        sessionAccessToken: session?.access_token,
+        hasRecoveryEvent: recoveryEventReceivedRef.current,
+        urlSignals,
+      });
+
+      if (!authCheck.valid) {
+        setRecoverySessionStatus('invalid');
+        setIsAuthLoading(false);
+        return false;
+      }
+
+      if (typeof window !== 'undefined' && (window.location.hash || urlSignals.hasAccessTokenHint)) {
+        try {
+          window.history.replaceState({}, '', window.location.pathname);
+        } catch {
+          // ignore history rewrite errors
+        }
+      }
+
+      setIsPasswordRecovery(true);
+      setRecoverySessionStatus('ready');
+      setAuthError(null);
+      setIsAuthLoading(false);
+      return true;
+    } catch {
+      setRecoverySessionStatus('invalid');
+      setIsAuthLoading(false);
+      return false;
+    }
+  }, []);
+
   const applySessionContextToTenant = useCallback(
     async (explicitOrgId?: string) => {
       const supabase = getSupabase();
       if (!supabase) {
+        setIsAuthLoading(false);
+        return;
+      }
+
+      if (isRecoveryFlowActive()) {
         setIsAuthLoading(false);
         return;
       }
@@ -532,7 +663,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsAuthLoading(false);
       }
     },
-    [attemptAuthorizedFirstAccessBootstrap, attemptPlatformSuperAdminClaim]
+    [attemptAuthorizedFirstAccessBootstrap, attemptPlatformSuperAdminClaim, isRecoveryFlowActive]
   );
 
   useEffect(() => {
@@ -555,15 +686,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!supabase) {
       setIsAuthLoading(false);
       setIsCheckingBootstrap(false);
+      if (isRecoveryFlowActive()) {
+        setRecoverySessionStatus('invalid');
+      }
       return;
     }
 
     let mounted = true;
     void refreshBootstrapStatus();
-    void applySessionContextToTenant();
+    if (isRecoveryFlowActive()) {
+      void verifyRecoverySession();
+    } else {
+      void applySessionContextToTenant();
+    }
 
     const { data: listener } = supabase.auth.onAuthStateChange((event) => {
       if (!mounted) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        recoveryEventReceivedRef.current = true;
+        recoveryCompletedRef.current = false;
+        setIsPasswordRecovery(true);
+        setRecoverySessionStatus('ready');
+        setAuthError(null);
+        setIsAuthLoading(false);
+        if (typeof window !== 'undefined' && window.location.hash) {
+          try {
+            window.history.replaceState({}, '', window.location.pathname);
+          } catch {
+            // ignore history rewrite errors
+          }
+        }
+        return;
+      }
       if (event === 'SIGNED_OUT') {
         StorageService.clearAllTenantCaches();
         setCloudUser(null);
@@ -578,6 +732,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
       if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        if (isRecoveryFlowActive() || recoveryCompletedRef.current) {
+          setIsAuthLoading(false);
+          return;
+        }
         void applySessionContextToTenant();
       }
     });
@@ -586,7 +744,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       mounted = false;
       listener.subscription.unsubscribe();
     };
-  }, [applySessionContextToTenant, refreshBootstrapStatus]);
+  }, [applySessionContextToTenant, isRecoveryFlowActive, refreshBootstrapStatus, verifyRecoverySession]);
 
   const currentUser: UserProfile = useMemo(() => {
     if (isSupabaseAuthMode) {
@@ -673,7 +831,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sessionStorage.setItem(PENDING_BOOTSTRAP_NAME_KEY, cleanName);
     }
 
-    const emailRedirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const emailRedirectTo = getEmailConfirmRedirectUrl();
     const { data, error } = await supabase.auth.signUp({
       email: cleanEmail,
       password,
@@ -790,7 +948,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sessionStorage.setItem(PENDING_BOOTSTRAP_NAME_KEY, cleanName);
     }
 
-    const emailRedirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const emailRedirectTo = getEmailConfirmRedirectUrl();
     const { data, error } = await supabase.auth.signUp({
       email: cleanEmail,
       password,
@@ -867,8 +1025,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!supabase) {
       return { success: false, error: 'Serviço de autenticação indisponível neste ambiente.' };
     }
-    const emailRedirectTo =
-      customRedirectTo || (typeof window !== 'undefined' ? window.location.origin : undefined);
+    const emailRedirectTo = customRedirectTo || getEmailConfirmRedirectUrl();
     const { error } = await supabase.auth.resend({
       type: 'signup',
       email: cleanEmail,
@@ -995,7 +1152,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ) {
           await supabase.auth.signOut();
           const msg =
-            'Acesso negado: sua conta pertence à administração/operação da clínica e não possui acesso ao Painel Geral do MedSync SaaS.';
+            `Acesso negado: sua conta pertence à administração/operação da clínica e não possui acesso ao painel ${APP_BRAND.adminName}.`;
           setAuthError(msg);
           setIsAuthLoading(false);
           return { success: false, error: msg };
@@ -1008,7 +1165,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ) {
           await supabase.auth.signOut();
           const msg =
-            'Conta exclusiva da Administração Geral SaaS. Acesse pelo domínio administrativo painelclinica.beaverstraining.com.br.';
+            `Conta exclusiva do painel ${APP_BRAND.adminName}. Acesse pelo domínio administrativo ${APP_DOMAINS.adminHost}.`;
           setAuthError(msg);
           setIsAuthLoading(false);
           return { success: false, error: msg };
@@ -1050,7 +1207,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (expectedScope === 'saas_admin' && matchedLocal.role !== 'super_admin') {
-      const msg = 'Acesso negado: restrito ao Super Administrador do MedSync SaaS.';
+      const msg = `Acesso negado: restrito ao Super Administrador do ${APP_BRAND.name}.`;
       setAuthError(msg);
       return { success: false, error: msg };
     }
@@ -1061,7 +1218,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       !matchedLocal.organizationId
     ) {
       const msg =
-        'Conta exclusiva da Administração Geral SaaS. Utilize o domínio administrativo painelclinica.beaverstraining.com.br.';
+        `Conta exclusiva do painel ${APP_BRAND.adminName}. Utilize o domínio administrativo ${APP_DOMAINS.adminHost}.`;
       setAuthError(msg);
       return { success: false, error: msg };
     }
@@ -1091,12 +1248,75 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    const redirectTo =
-      customRedirectTo || (typeof window !== 'undefined' ? window.location.origin : undefined);
+    const redirectTo = customRedirectTo || getPasswordResetRedirectUrl();
     const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, { redirectTo });
     if (error) {
       return { success: false, error: error.message };
     }
+    return { success: true };
+  };
+
+  const clearPasswordRecovery = useCallback(() => {
+    recoveryEventReceivedRef.current = false;
+    recoveryCompletedRef.current = false;
+    setIsPasswordRecovery(false);
+    setRecoverySessionStatus('idle');
+  }, []);
+
+  const updatePassword = async (
+    newPassword: string,
+    confirmPassword: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const policy = validatePasswordPolicy(newPassword, confirmPassword);
+    if (!policy.isValid) {
+      return {
+        success: false,
+        error: policy.errorMessage || 'A senha informada não atende aos requisitos de segurança.',
+      };
+    }
+
+    const supabase = getSupabase();
+    if (!supabase) {
+      return {
+        success: false,
+        error: 'Serviço de autenticação não configurado neste ambiente.',
+      };
+    }
+
+    const { data: sessionRes } = await supabase.auth.getSession();
+    const urlSignals =
+      typeof window !== 'undefined'
+        ? extractRecoveryUrlSignals(window.location)
+        : { hasError: false, errorCode: null, isRecoveryTypeHint: false, hasAccessTokenHint: false };
+
+    const authCheck = isSessionAuthorizedForRecovery({
+      sessionAccessToken: sessionRes?.session?.access_token,
+      hasRecoveryEvent: recoveryEventReceivedRef.current,
+      urlSignals,
+    });
+
+    if (!authCheck.valid) {
+      setRecoverySessionStatus('invalid');
+      return {
+        success: false,
+        error: EXPIRED_RECOVERY_LINK_MESSAGE,
+      };
+    }
+
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) {
+      const friendly = translatePasswordResetError(error.message);
+      if (friendly === EXPIRED_RECOVERY_LINK_MESSAGE) {
+        setRecoverySessionStatus('invalid');
+      }
+      return { success: false, error: friendly };
+    }
+
+    recoveryCompletedRef.current = true;
+    recoveryEventReceivedRef.current = false;
+    StorageService.clearAllTenantCaches();
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => supabase.auth.signOut());
+
     return { success: true };
   };
 
@@ -1244,6 +1464,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resendFirstAccessConfirmation,
         signInWithEmail,
         sendPasswordReset,
+        isPasswordRecovery,
+        recoverySessionStatus,
+        verifyRecoverySession,
+        clearPasswordRecovery,
+        updatePassword,
         refreshSessionProfile: () => applySessionContextToTenant(),
         authorizedOrganizations,
         requiresOrganizationSelection,

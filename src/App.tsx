@@ -28,10 +28,12 @@ import { SaasAdminDashboard } from './modules/saas-admin/SaasAdminDashboard';
 import { SaasAdminLoginScreen } from './modules/saas-admin/SaasAdminLoginScreen';
 import { ClinicLoginScreen } from './modules/clinic/ClinicLoginScreen';
 import { DomainSimulatorBanner } from './components/DomainSimulatorBanner';
+import { ResetPasswordScreen } from './components/ResetPasswordScreen';
 import { DomainResolver } from './services/domainResolver';
 import { isAttendanceDisplayPath } from './services/attendanceQueueUtils';
 import { MENU_DEFINITIONS } from './services/rbacConfig';
 import { useAttendanceAutoStartWatcher } from './hooks/useAttendanceAutoStartWatcher';
+import { APP_BRAND, APP_DOMAINS } from './config/appConfig';
 
 import { Patient } from './types';
 import { ShieldCheck, LogOut, Database, X, Lock, Loader2 } from 'lucide-react';
@@ -45,6 +47,7 @@ const MainAppContent: React.FC = () => {
     isPlatformSuperAdmin,
     requiresOrganizationSelection,
     noClinicLinked,
+    isPasswordRecovery,
     logout,
     canViewMenu,
     canCreateInMenu,
@@ -134,11 +137,16 @@ const MainAppContent: React.FC = () => {
     canEditInMenu('call_panel') ||
     canAdminMenu('call_panel');
 
+  const isStandaloneResetPasswordRoute =
+    isPasswordRecovery ||
+    (typeof window !== 'undefined' && DomainResolver.isResetPasswordRoute());
+
   useAttendanceAutoStartWatcher({
     enabled:
       currentMode === 'CLINIC_APP' &&
       isAuthenticated &&
       !isStandaloneDisplayRoute &&
+      !isStandaloneResetPasswordRoute &&
       activeClinicTab !== 'call_panel' &&
       canOperateCallPanel,
     organizationId: organization.id,
@@ -147,6 +155,21 @@ const MainAppContent: React.FC = () => {
 
   if (isStandaloneDisplayRoute) {
     return <PublicAttendanceDisplayPage />;
+  }
+
+  if (isStandaloneResetPasswordRoute) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <DomainSimulatorBanner
+          tenantContext={tenantContext}
+          onDomainChange={(domain) => DomainResolver.setSimulatedDomain(domain)}
+        />
+        <main className="flex-1 flex flex-col">
+          <ResetPasswordScreen />
+        </main>
+        <OfflineIndicator />
+      </div>
+    );
   }
 
   return (
@@ -159,8 +182,8 @@ const MainAppContent: React.FC = () => {
       />
 
       {/* =========================================================================
-          MODE 1: SAAS_LANDING (medsync.beaverstraining.com.br)
-          Exclusively renders the commercial landing page for MedSync SaaS
+          MODE 1: SAAS_LANDING (nexclin.com.br)
+          Exclusively renders the commercial landing page for NexClin
           ========================================================================= */}
       {currentMode === 'SAAS_LANDING' && (
         <main className="flex-1 flex flex-col">
@@ -172,7 +195,7 @@ const MainAppContent: React.FC = () => {
       )}
 
       {/* =========================================================================
-          MODE 2: SAAS_ADMIN (painelclinica.beaverstraining.com.br)
+          MODE 2: SAAS_ADMIN (admin.nexclin.com.br)
           Exclusively renders the Super Admin Login or SaasAdminDashboard
           ========================================================================= */}
       {currentMode === 'SAAS_ADMIN' && (
@@ -194,10 +217,10 @@ const MainAppContent: React.FC = () => {
                   </div>
                   <div>
                     <h1 className="text-sm sm:text-base font-extrabold tracking-tight">
-                      MedSync SaaS <span className="text-purple-400 font-semibold">Master Admin</span>
+                      {APP_BRAND.name} <span className="text-purple-400 font-semibold">Administração</span>
                     </h1>
                     <span className="text-[10px] text-slate-400 font-mono block">
-                      painelclinica.beaverstraining.com.br · Gestão Multi-Tenant
+                      {APP_DOMAINS.adminHost} · Gestão Multi-Tenant
                     </span>
                   </div>
                 </div>

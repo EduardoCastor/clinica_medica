@@ -14,6 +14,7 @@ import {
 import {
   PRODUCTION_DOMAINS,
   isClinicLoginPath,
+  isResetPasswordPath,
   resolveTenantFromInputs,
 } from '../src/services/domainResolver';
 import { INITIAL_PLANS } from '../src/services/mockData';
@@ -28,6 +29,16 @@ import {
 import { Organization, Plan } from '../src/types';
 import { isNewtonMurebTenant, NEWTON_MUREB_ORG_UUID } from '../src/components/ClinicBrandLogo';
 import { NEUTRAL_CLINIC, NEUTRAL_ORGANIZATION } from '../src/services/storage';
+import { getPasswordResetRedirectUrl } from '../src/config/appConfig';
+import {
+  EXPIRED_RECOVERY_LINK_MESSAGE,
+  PASSWORD_MISMATCH_MESSAGE,
+  PASSWORD_UPDATE_SUCCESS_MESSAGE,
+  extractRecoveryUrlSignals,
+  isSessionAuthorizedForRecovery,
+  translatePasswordResetError,
+  validatePasswordPolicy,
+} from '../src/services/passwordRecoveryUtils';
 
 function makeJwt(payload: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -720,7 +731,8 @@ async function runTests() {
     );
     assert.equal(
       landingCode.includes('onAccessSuperAdmin') &&
-        landingCode.includes('Administração Geral SaaS'),
+        (landingCode.includes('APP_BRAND.adminName') ||
+          landingCode.includes('NexClin Administração')),
       true,
       'LandingPage must preserve separate Super Admin entry point'
     );
@@ -978,28 +990,30 @@ async function runTests() {
       path.join(root, 'supabase/functions/admin-team-management/index.ts'),
       'utf8'
     );
-    const medSyncLogoPath = path.join(root, 'src/components/MedSyncBrandLogo.tsx');
-    assert.equal(fs.existsSync(medSyncLogoPath), true, 'MedSyncBrandLogo.tsx must exist');
+    const nexClinLogoPath = path.join(root, 'src/components/NexClinBrandLogo.tsx');
+    const legacyMedSyncLogoPath = path.join(root, 'src/components/MedSyncBrandLogo.tsx');
+    assert.equal(fs.existsSync(nexClinLogoPath), true, 'NexClinBrandLogo.tsx must exist');
+    assert.equal(fs.existsSync(legacyMedSyncLogoPath), false, 'Obsolete MedSyncBrandLogo.tsx must be removed');
 
-    // Cenário A: Página institucional MedSync 100% neutra
+    // Cenário A: Página institucional NexClin 100% neutra
     assert.equal(
-      landingCode.includes('MedSyncBrandLogo') &&
+      landingCode.includes('NexClinBrandLogo') &&
         !landingCode.includes('ClinicBrandLogo') &&
         !landingCode.includes('CLINIC_OFFICIAL_DATA') &&
         !/Newton Mureb|Cabo Frio|55\.937\.470|444985|roseneco1@gmail\.com/i.test(landingCode),
       true,
-      'Cenário A: LandingPage deve exibir exclusivamente identidade MedSync sem dados da Clínica Dr. Newton Mureb'
+      'Cenário A: LandingPage deve exibir exclusivamente identidade NexClin sem dados da Clínica Dr. Newton Mureb'
     );
 
-    // Cenário B: Login central (/login) 100% MedSync
+    // Cenário B: Login central (/login) 100% NexClin
     assert.equal(
-      clinicLoginCode.includes('MedSyncBrandLogo') &&
+      clinicLoginCode.includes('NexClinBrandLogo') &&
         !clinicLoginCode.includes('ClinicBrandLogo') &&
         !clinicLoginCode.includes('CLINIC_OFFICIAL_DATA') &&
         !clinicLoginCode.includes('#D4AF37') &&
         !/Newton Mureb|Cabo Frio|55\.937\.470|444985|roseneco1@gmail\.com|org_mureb_01/i.test(clinicLoginCode),
       true,
-      'Cenário B: ClinicLoginScreen (/login) deve ser 100% MedSync neutro e sem tema dourado/marmorizado ou dados Mureb'
+      'Cenário B: ClinicLoginScreen (/login) deve ser 100% NexClin neutro e sem tema dourado/marmorizado ou dados Mureb'
     );
 
     // Cenário C: Preservação integral da Clínica Dr. Newton Mureb e helper isNewtonMurebTenant
@@ -1133,6 +1147,300 @@ async function runTests() {
         !clinicSettingsCode.includes('55.937.470/0001-78'),
       true,
       'Cenário H: WebsiteEditor, PatientPortal e ClinicSettings não podem conter fallbacks fixos da Clínica Dr. Newton Mureb'
+    );
+  }
+
+  // 16. Projeto NexClin — Rebranding Completo, Domínios Oficiais & Auth Recovery
+  {
+    const appConfigCode = fs.readFileSync(path.join(root, 'src/config/appConfig.ts'), 'utf8');
+    const resetScreenCode = fs.readFileSync(
+      path.join(root, 'src/components/ResetPasswordScreen.tsx'),
+      'utf8'
+    );
+    const indexHtmlCode = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+    const metadataCode = fs.readFileSync(path.join(root, 'metadata.json'), 'utf8');
+    const authContextCode = fs.readFileSync(path.join(root, 'src/contexts/AuthContext.tsx'), 'utf8');
+    const appCode = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+    const landingCode = fs.readFileSync(path.join(root, 'src/modules/landing/LandingPage.tsx'), 'utf8');
+    const domainResolverCode = fs.readFileSync(path.join(root, 'src/services/domainResolver.ts'), 'utf8');
+    const saasLoginCode = fs.readFileSync(
+      path.join(root, 'src/modules/saas-admin/SaasAdminLoginScreen.tsx'),
+      'utf8'
+    );
+    const saasDashboardCode = fs.readFileSync(
+      path.join(root, 'src/modules/saas-admin/SaasAdminDashboard.tsx'),
+      'utf8'
+    );
+    const adminTeamEdgeCode = fs.readFileSync(
+      path.join(root, 'supabase/functions/admin-team-management/index.ts'),
+      'utf8'
+    );
+    const platformAdminEdgeCode = fs.readFileSync(
+      path.join(root, 'supabase/functions/saas-platform-admin/index.ts'),
+      'utf8'
+    );
+    const cssCode = fs.readFileSync(path.join(root, 'src/index.css'), 'utf8');
+
+    // Identidade oficial NexClin e Slogan
+    assert.equal(
+      appConfigCode.includes("name: (metaEnv?.VITE_APP_NAME || '').trim() || 'NexClin'") &&
+        appConfigCode.includes("adminName: 'NexClin Administração'") &&
+        appConfigCode.includes('A nova maneira de fazer gestão de Clínicas Médicas.') &&
+        appConfigCode.includes('https://nexclin.com.br') &&
+        appConfigCode.includes('https://app.nexclin.com.br') &&
+        appConfigCode.includes('admin.nexclin.com.br'),
+      true,
+      'appConfig.ts deve definir marca NexClin, slogan oficial e domínios nexclin.com.br / app.nexclin.com.br / admin.nexclin.com.br'
+    );
+
+    assert.equal(
+      indexHtmlCode.includes('<title>NexClin — A nova maneira de fazer gestão de Clínicas Médicas</title>') &&
+        indexHtmlCode.includes('https://nexclin.com.br') &&
+        metadataCode.includes('NexClin') &&
+        metadataCode.includes('A nova maneira de fazer gestão de Clínicas Médicas.'),
+      true,
+      'index.html e metadata.json devem conter título, slogan e OpenGraph oficiais do NexClin'
+    );
+
+    // Roteamento multi-tenant para domínios NexClin + preservação Newton Mureb
+    const nexClinLanding = resolveTenantFromInputs({
+      realHostname: 'nexclin.com.br',
+      pathname: '/',
+      simulationAllowed: false,
+      simulatedDomain: null,
+    });
+    assert.equal(nexClinLanding.mode, 'SAAS_LANDING', 'nexclin.com.br / deve abrir Landing NexClin');
+
+    const nexClinAppLogin = resolveTenantFromInputs({
+      realHostname: 'app.nexclin.com.br',
+      pathname: '/login',
+      simulationAllowed: false,
+      simulatedDomain: null,
+    });
+    assert.equal(nexClinAppLogin.mode, 'CLINIC_APP', 'app.nexclin.com.br/login deve abrir login neutro NexClin');
+
+    const nexClinAdmin = resolveTenantFromInputs({
+      realHostname: 'admin.nexclin.com.br',
+      pathname: '/',
+      simulationAllowed: false,
+      simulatedDomain: null,
+    });
+    assert.equal(nexClinAdmin.mode, 'SAAS_ADMIN', 'admin.nexclin.com.br deve isolar NexClin Administração');
+
+    assert.equal(
+      isResetPasswordPath('/reset-password') && isResetPasswordPath('/redefinir-senha'),
+      true,
+      'isResetPasswordPath deve reconhecer /reset-password e /redefinir-senha'
+    );
+
+    // Fluxo de recuperação de senha + redirects seguros
+    assert.equal(
+      authContextCode.includes('PASSWORD_RECOVERY') &&
+        authContextCode.includes('updatePassword') &&
+        authContextCode.includes('supabase.auth.getSession()') &&
+        authContextCode.includes('getEmailConfirmRedirectUrl') &&
+        authContextCode.includes('getPasswordResetRedirectUrl') &&
+        appCode.includes('<ResetPasswordScreen') &&
+        resetScreenCode.includes('verifyRecoverySession'),
+      true,
+      'Fluxo completo de PASSWORD_RECOVERY, /reset-password e updatePassword deve estar integrado'
+    );
+
+    // Edge Functions com redirectTo seguro e allowlist de domínios NexClin
+    assert.equal(
+      adminTeamEdgeCode.includes('resolveSafeAuthRedirectUrl') &&
+        adminTeamEdgeCode.includes('https://app.nexclin.com.br') &&
+        platformAdminEdgeCode.includes('resolveSafeRedirectUrl') &&
+        platformAdminEdgeCode.includes('https://admin.nexclin.com.br'),
+      true,
+      'Edge Functions devem validar redirectTo com allowlist oficial NexClin'
+    );
+
+    // Remoção de domínios legados e brand MedSync comercial na UI
+    const rebrandCleanFiles = [
+      { name: 'App.tsx', code: appCode },
+      { name: 'LandingPage.tsx', code: landingCode },
+      { name: 'SaasAdminLoginScreen.tsx', code: saasLoginCode },
+      { name: 'SaasAdminDashboard.tsx', code: saasDashboardCode },
+      { name: 'AuthContext.tsx', code: authContextCode },
+      { name: 'domainResolver.ts', code: domainResolverCode },
+    ];
+    for (const item of rebrandCleanFiles) {
+      assert.equal(
+        /medsync\.beaverstraining\.com\.br|painelclinica\.beaverstraining\.com\.br|cname\.medsync\.io/i.test(
+          item.code
+        ),
+        false,
+        `${item.name} não pode conter domínios antigos da plataforma`
+      );
+    }
+
+    // Preservação estrita dos identificadores técnicos internos (CSS impressão, RPCs SQL, localStorage)
+    assert.equal(
+      cssCode.includes('.medsync-break-avoid') &&
+        cssCode.includes('#medsync-print-portal') &&
+        domainResolverCode.includes('medsync_domain_simulation_changed'),
+      true,
+      'Identificadores técnicos internos de impressão e eventos devem permanecer intactos'
+    );
+  }
+
+  // 17. NexClin — Página Dedicada de Redefinição de Senha (/reset-password)
+  {
+    const resetScreenCode = fs.readFileSync(
+      path.join(root, 'src/components/ResetPasswordScreen.tsx'),
+      'utf8'
+    );
+    const authContextCode = fs.readFileSync(path.join(root, 'src/contexts/AuthContext.tsx'), 'utf8');
+    const clinicLoginCode = fs.readFileSync(
+      path.join(root, 'src/modules/clinic/ClinicLoginScreen.tsx'),
+      'utf8'
+    );
+    const supabaseClientCode = fs.readFileSync(
+      path.join(root, 'src/services/supabaseClient.ts'),
+      'utf8'
+    );
+
+    // 17.1 Redirect oficial de produção para /reset-password
+    assert.equal(
+      getPasswordResetRedirectUrl(),
+      'https://app.nexclin.com.br/reset-password',
+      'Redirect oficial de redefinição de senha deve ser https://app.nexclin.com.br/reset-password'
+    );
+
+    const resetRouteContext = resolveTenantFromInputs({
+      realHostname: 'app.nexclin.com.br',
+      pathname: '/reset-password',
+      simulationAllowed: false,
+      simulatedDomain: null,
+    });
+    assert.equal(
+      resetRouteContext.mode,
+      'CLINIC_APP',
+      'app.nexclin.com.br/reset-password deve resolver para CLINIC_APP sem cair na landing'
+    );
+
+    // 17.2 Política de senha forte
+    assert.equal(validatePasswordPolicy('Ab1', 'Ab1').isValid, false, 'Senha < 8 deve falhar');
+    assert.equal(validatePasswordPolicy('12345678', '12345678').isValid, false, 'Senha sem letra deve falhar');
+    assert.equal(validatePasswordPolicy('abcdefgh', 'abcdefgh').isValid, false, 'Senha sem número deve falhar');
+    const mismatchRes = validatePasswordPolicy('NexClin2026', 'OutraSenha1');
+    assert.equal(mismatchRes.isValid, false);
+    assert.equal(mismatchRes.errorMessage, PASSWORD_MISMATCH_MESSAGE);
+    assert.equal(validatePasswordPolicy('NexClin2026', 'NexClin2026').isValid, true);
+
+    // 17.3 Sinais de URL e autorização estrita da sessão de recuperação
+    const expiredSignals = extractRecoveryUrlSignals({
+      hash: '#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired',
+    });
+    assert.equal(expiredSignals.hasError, true);
+    assert.equal(expiredSignals.errorCode, 'otp_expired');
+
+    const validRecoveryUrlSignals = extractRecoveryUrlSignals({
+      hash: '#access_token=abc.def.ghi&refresh_token=xyz&type=recovery',
+    });
+    assert.equal(validRecoveryUrlSignals.hasError, false);
+    assert.equal(validRecoveryUrlSignals.isRecoveryTypeHint, true);
+    assert.equal(validRecoveryUrlSignals.hasAccessTokenHint, true);
+
+    const directSignals = extractRecoveryUrlSignals({ search: '', hash: '' });
+    assert.equal(
+      isSessionAuthorizedForRecovery({
+        sessionAccessToken: null,
+        hasRecoveryEvent: false,
+        urlSignals: directSignals,
+      }).valid,
+      false,
+      'Acesso direto a /reset-password sem sessão deve ser bloqueado'
+    );
+
+    const normalPasswordJwt = makeJwt({
+      sub: 'user-1',
+      amr: [{ method: 'password', timestamp: 1730000000 }],
+    });
+    assert.equal(
+      isSessionAuthorizedForRecovery({
+        sessionAccessToken: normalPasswordJwt,
+        hasRecoveryEvent: false,
+        urlSignals: directSignals,
+      }).valid,
+      false,
+      'Sessão comum de login sem evento/AMR de recovery não deve liberar /reset-password'
+    );
+
+    const recoveryJwt = makeJwt({
+      sub: 'user-1',
+      amr: [{ method: 'recovery', timestamp: 1730000000 }],
+    });
+    assert.equal(
+      isSessionAuthorizedForRecovery({
+        sessionAccessToken: recoveryJwt,
+        hasRecoveryEvent: false,
+        urlSignals: directSignals,
+      }).valid,
+      true,
+      'Sessão com AMR recovery deve permanecer válida após reload da página'
+    );
+
+    assert.equal(
+      isSessionAuthorizedForRecovery({
+        sessionAccessToken: recoveryJwt,
+        hasRecoveryEvent: true,
+        urlSignals: expiredSignals,
+      }).valid,
+      false,
+      'Erro de link expirado na URL deve rejeitar mesmo se houver estado anterior'
+    );
+
+    // 17.4 Tradução amigável de erros sem expor detalhes técnicos
+    assert.equal(
+      translatePasswordResetError('New password should be different from the old password.'),
+      'A nova senha deve ser diferente da senha anterior.'
+    );
+    assert.equal(
+      translatePasswordResetError('Auth session missing!'),
+      EXPIRED_RECOVERY_LINK_MESSAGE
+    );
+
+    // 17.5 UI obrigatória, neutralidade NexClin e segurança de fluxo
+    assert.equal(
+      EXPIRED_RECOVERY_LINK_MESSAGE,
+      'Este link de recuperação de senha expirou ou não é mais válido. Solicite um novo link para continuar.'
+    );
+    assert.equal(
+      resetScreenCode.includes('Redefinir sua senha') &&
+        resetScreenCode.includes('Informe sua nova senha para recuperar o acesso à sua conta.') &&
+        resetScreenCode.includes('EXPIRED_RECOVERY_LINK_MESSAGE') &&
+        resetScreenCode.includes('Solicitar novo link') &&
+        resetScreenCode.includes('PASSWORD_UPDATE_SUCCESS_MESSAGE') &&
+        resetScreenCode.includes('Salvar nova senha') &&
+        resetScreenCode.includes('Voltar ao login') &&
+        resetScreenCode.includes('EyeOff') &&
+        resetScreenCode.includes('NexClinBrandLogo'),
+      true,
+      'ResetPasswordScreen deve conter todos os textos, botões, checklist e toggle de visualização exigidos'
+    );
+    assert.equal(
+      /Newton Mureb|ClinicBrandLogo|CLINIC_OFFICIAL_DATA|localStorage|sessionStorage/i.test(
+        resetScreenCode
+      ),
+      false,
+      'ResetPasswordScreen não pode conter branding Mureb nem gravar dados em localStorage/sessionStorage'
+    );
+    assert.equal(
+      authContextCode.includes('isRecoveryFlowActive()') &&
+        authContextCode.includes('supabase.auth.signOut') &&
+        !authContextCode.includes('exchangeCodeForSession') &&
+        supabaseClientCode.includes('detectSessionInUrl: true') &&
+        !supabaseClientCode.includes("flowType: 'pkce'"),
+      true,
+      'Fluxo de recuperação deve manter implícito coerente (detectSessionInUrl: true) sem misturar PKCE e encerrar sessão após update'
+    );
+    assert.equal(
+      clinicLoginCode.includes("get('reset') === '1'") &&
+        clinicLoginCode.includes('clearResetQueryParam'),
+      true,
+      'ClinicLoginScreen deve abrir modo de recuperação quando acionado via /login?reset=1'
     );
   }
 

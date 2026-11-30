@@ -1,8 +1,8 @@
-# Arquitetura da Plataforma SaaS de Gestão de Clínicas Médicas (MedSync)
+# Arquitetura da Plataforma SaaS de Gestão de Clínicas Médicas (NexClin)
 
 ## 1. Visão Geral da Arquitetura
 
-A plataforma **MedSync** é um sistema SaaS multi-tenant e multiunidade com segregação lógica estrita de dados, projetada para atender desde consultórios individuais até redes com dezenas de filiais. A arquitetura obedece à separação de camadas:
+A plataforma **NexClin** — *A nova maneira de fazer gestão de Clínicas Médicas.* — é um sistema SaaS multi-tenant e multiunidade com segregação lógica estrita de dados, projetada para atender desde consultórios individuais até redes com dezenas de filiais. A arquitetura obedece à separação de camadas:
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐

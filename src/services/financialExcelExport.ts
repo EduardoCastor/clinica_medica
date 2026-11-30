@@ -253,7 +253,7 @@ async function downloadWorkbook(workbook: ExcelJS.Workbook, fileName: string): P
 
 export async function exportReceivablesToXlsx(
   receivables: FinancialTransaction[],
-  clinicName = 'medsync'
+  clinicName = 'nexclin'
 ): Promise<void> {
   const todayYmd = getSaoPauloTodayYmd();
   const workbook = new ExcelJS.Workbook();
@@ -265,7 +265,7 @@ export async function exportReceivablesToXlsx(
 
 export async function exportPayablesToXlsx(
   payables: FinancialTransaction[],
-  clinicName = 'medsync'
+  clinicName = 'nexclin'
 ): Promise<void> {
   const todayYmd = getSaoPauloTodayYmd();
   const workbook = new ExcelJS.Workbook();
@@ -278,7 +278,7 @@ export async function exportPayablesToXlsx(
 export async function exportConsolidatedFinancialToXlsx(
   receivables: FinancialTransaction[],
   payables: FinancialTransaction[],
-  clinicName = 'medsync'
+  clinicName = 'nexclin'
 ): Promise<void> {
   const todayYmd = getSaoPauloTodayYmd();
   const workbook = new ExcelJS.Workbook();

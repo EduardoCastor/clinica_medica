@@ -21,6 +21,7 @@ import {
   roundMoney,
   sortPlansByCommercialOrder,
 } from './saasCommercialUtils';
+import { getSaasAdminRedirectUrl } from '../config/appConfig';
 
 export interface StrictPlansFetchResult {
   success: boolean;
@@ -1037,8 +1038,7 @@ export const SaasAdminCloudService = {
     }>('saas-platform-admin', {
       action: 'invite_new_super_admin',
       targetEmail: 'beaverstraining@gmail.com',
-      redirectTo:
-        redirectTo || (typeof window !== 'undefined' ? window.location.origin : undefined),
+      redirectTo: redirectTo || getSaasAdminRedirectUrl(),
     });
 
     if (res.error || !res.data) {

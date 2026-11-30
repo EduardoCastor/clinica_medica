@@ -5,6 +5,38 @@
 import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.49.8';
 
 const AUTHORIZED_BOOTSTRAP_EMAIL = 'admin@drnewtonmureb.com.br';
+const DEFAULT_APP_URL = (Deno.env.get('APP_URL') || 'https://app.nexclin.com.br')
+  .trim()
+  .replace(/\/+$/, '');
+const DEFAULT_LOGIN_REDIRECT = `${DEFAULT_APP_URL}/login`;
+const DEFAULT_RESET_REDIRECT = `${DEFAULT_APP_URL}/reset-password`;
+const ALLOWED_REDIRECT_HOSTS = new Set([
+  'nexclin.com.br',
+  'www.nexclin.com.br',
+  'app.nexclin.com.br',
+  'admin.nexclin.com.br',
+  'localhost',
+  '127.0.0.1',
+]);
+
+function resolveSafeAuthRedirectUrl(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    const parsed = new URL(raw.trim());
+    const host = parsed.hostname.toLowerCase();
+    const isHttpLocal =
+      parsed.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1');
+    const isAllowedHttps =
+      parsed.protocol === 'https:' &&
+      (ALLOWED_REDIRECT_HOSTS.has(host) || host.endsWith('.nexclin.com.br'));
+    if (!isHttpLocal && !isAllowedHttps) {
+      return fallback;
+    }
+    return parsed.toString();
+  } catch {
+    return fallback;
+  }
+}
 
 const corsHeaders: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -536,8 +568,13 @@ Deno.serve(async (req: Request) => {
           });
         }
 
+        const inviteRedirectTo = resolveSafeAuthRedirectUrl(
+          payload.redirectTo,
+          DEFAULT_LOGIN_REDIRECT
+        );
         if (authMode === 'invite' && !existingAuthUser.email_confirmed_at) {
           await adminClient.auth.admin.inviteUserByEmail(email, {
+            redirectTo: inviteRedirectTo,
             data: { full_name: fullName, role_code: roleCode, organization_id: requestedOrgId },
           });
         }
@@ -559,8 +596,13 @@ Deno.serve(async (req: Request) => {
         createdNewAuthUser = true;
         accountCreatedMode = 'created_with_password';
       } else {
+        const inviteRedirectTo = resolveSafeAuthRedirectUrl(
+          payload.redirectTo,
+          DEFAULT_LOGIN_REDIRECT
+        );
         const { data: invitedAuth, error: inviteErr } =
           await adminClient.auth.admin.inviteUserByEmail(email, {
+            redirectTo: inviteRedirectTo,
             data: { full_name: fullName, role_code: roleCode, organization_id: requestedOrgId },
           });
         if (inviteErr || !invitedAuth?.user) {
@@ -744,6 +786,14 @@ Deno.serve(async (req: Request) => {
       }
 
       let deliveredMode = mode;
+      const inviteRedirectTo = resolveSafeAuthRedirectUrl(
+        payload.redirectTo,
+        DEFAULT_LOGIN_REDIRECT
+      );
+      const recoveryRedirectTo = resolveSafeAuthRedirectUrl(
+        payload.redirectTo,
+        DEFAULT_RESET_REDIRECT
+      );
 
       if (mode === 'invite') {
         let alreadyConfirmed = false;
@@ -753,11 +803,14 @@ Deno.serve(async (req: Request) => {
         }
 
         if (!alreadyConfirmed) {
-          const { error: invErr } = await adminClient.auth.admin.inviteUserByEmail(targetProf.email);
+          const { error: invErr } = await adminClient.auth.admin.inviteUserByEmail(targetProf.email, {
+            redirectTo: inviteRedirectTo,
+          });
           if (invErr) {
             // Se já registrado, envia link de definição/redefinição de senha como alternativa segura
             const { error: recFallbackErr } = await adminClient.auth.resetPasswordForEmail(
-              targetProf.email
+              targetProf.email,
+              { redirectTo: DEFAULT_RESET_REDIRECT }
             );
             if (recFallbackErr) {
               return jsonResponse({ error: invErr.message }, 500);
@@ -765,14 +818,18 @@ Deno.serve(async (req: Request) => {
             deliveredMode = 'recovery';
           }
         } else {
-          const { error: recErr } = await adminClient.auth.resetPasswordForEmail(targetProf.email);
+          const { error: recErr } = await adminClient.auth.resetPasswordForEmail(targetProf.email, {
+            redirectTo: DEFAULT_RESET_REDIRECT,
+          });
           if (recErr) {
             return jsonResponse({ error: recErr.message }, 500);
           }
           deliveredMode = 'recovery';
         }
       } else {
-        const { error: recErr } = await adminClient.auth.resetPasswordForEmail(targetProf.email);
+        const { error: recErr } = await adminClient.auth.resetPasswordForEmail(targetProf.email, {
+          redirectTo: recoveryRedirectTo,
+        });
         if (recErr) {
           return jsonResponse({ error: recErr.message }, 500);
         }

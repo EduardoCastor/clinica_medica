@@ -17,9 +17,14 @@ import {
   AUTHORIZED_PLATFORM_SUPER_ADMIN_EMAIL,
   useAuth,
 } from '../../contexts/AuthContext';
-import { DomainResolver, PRODUCTION_DOMAINS } from '../../services/domainResolver';
 import { getSupabaseConfigError } from '../../services/supabaseClient';
-import { MedSyncBrandLogo } from '../../components/MedSyncBrandLogo';
+import { NexClinBrandLogo } from '../../components/NexClinBrandLogo';
+import {
+  APP_BRAND,
+  APP_DOMAINS,
+  getPasswordResetRedirectUrl,
+  getSaasAdminRedirectUrl,
+} from '../../config/appConfig';
 
 interface SaasAdminLoginScreenProps {
   onSuccess?: () => void;
@@ -60,12 +65,8 @@ export const SaasAdminLoginScreen: React.FC<SaasAdminLoginScreenProps> = ({ onSu
   const [activationEmailSent, setActivationEmailSent] = useState(false);
   const [isResending, setIsResending] = useState(false);
 
-  const saasAdminRedirectTo =
-    typeof window !== 'undefined'
-      ? DomainResolver.isSimulationAllowed()
-        ? window.location.origin
-        : `https://${PRODUCTION_DOMAINS.SAAS_ADMIN}`
-      : `https://${PRODUCTION_DOMAINS.SAAS_ADMIN}`;
+  const saasAdminRedirectTo = getSaasAdminRedirectUrl();
+  const saasResetRedirectTo = getPasswordResetRedirectUrl();
 
   const canShowPlatformActivation = Boolean(
     isSupabaseAuthMode &&
@@ -90,7 +91,7 @@ export const SaasAdminLoginScreen: React.FC<SaasAdminLoginScreenProps> = ({ onSu
 
     try {
       if (isResetMode) {
-        const res = await sendPasswordReset(emailInput, saasAdminRedirectTo);
+        const res = await sendPasswordReset(emailInput, saasResetRedirectTo);
         if (!res.success) {
           setErrorMessage(res.error || 'Falha ao enviar link de redefinição de senha.');
         } else {
@@ -106,7 +107,7 @@ export const SaasAdminLoginScreen: React.FC<SaasAdminLoginScreenProps> = ({ onSu
       if (!result.success) {
         setErrorMessage(
           result.error ||
-            'Credenciais inválidas. Este painel é restrito ao Super Administrador da plataforma MedSync.'
+            `Credenciais inválidas. Este painel é restrito ao Super Administrador do ${APP_BRAND.adminName}.`
         );
         return;
       }
@@ -183,16 +184,16 @@ export const SaasAdminLoginScreen: React.FC<SaasAdminLoginScreenProps> = ({ onSu
         <div className="bg-slate-900 rounded-3xl border border-purple-500/30 shadow-2xl overflow-hidden backdrop-blur-md">
           <div className="p-8 pb-6 bg-gradient-to-b from-purple-900/40 to-transparent border-b border-slate-800 text-center space-y-3">
             <div className="flex justify-center">
-              <MedSyncBrandLogo
+              <NexClinBrandLogo
                 variant="dark"
                 size="md"
                 showSubtitle
-                subtitle="Administração Geral SaaS"
+                subtitle={APP_BRAND.adminName}
               />
             </div>
 
             <p className="text-xs text-slate-400 font-mono">
-              painelclinica.beaverstraining.com.br
+              {APP_DOMAINS.adminHost}
             </p>
 
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/20 text-purple-300 text-[11px] font-semibold border border-purple-400/30">

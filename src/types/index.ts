@@ -1024,9 +1024,9 @@ export type DomainType =
   | 'booking';
 
 export type AppEnvironmentMode = 
-  | 'SAAS_LANDING'    // medsync.beaverstraining.com.br
-  | 'SAAS_ADMIN'      // painelclinica.beaverstraining.com.br
-  | 'CLINIC_APP'      // app.drnewtonmureb.com.br
+  | 'SAAS_LANDING'    // nexclin.com.br
+  | 'SAAS_ADMIN'      // admin.nexclin.com.br
+  | 'CLINIC_APP'      // app.nexclin.com.br or app.drnewtonmureb.com.br
   | 'CLINIC_WEBSITE'  // www.drnewtonmureb.com.br
   | 'CLINIC_BOOKING'; // agenda.drnewtonmureb.com.br
 

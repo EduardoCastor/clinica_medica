@@ -15,7 +15,7 @@ export const PWAInstallButton: React.FC = () => {
       <button
         onClick={install}
         className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg transition-colors whitespace-nowrap"
-        title="Instalar MedSync como Aplicativo no Computador ou Celular"
+        title="Instalar NexClin como Aplicativo no Computador ou Celular"
       >
         <Download className="w-3.5 h-3.5" />
         <span>Instalar App</span>
@@ -80,7 +80,7 @@ export const PWAInstallButton: React.FC = () => {
     <button
       onClick={() => alert('Para instalar no seu navegador, clique no ícone de instalação (computador com seta) na barra de endereços do Chrome/Edge!')}
       className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg transition-colors whitespace-nowrap"
-      title="Instalar MedSync como Aplicativo"
+      title="Instalar NexClin como Aplicativo"
     >
       <Download className="w-3.5 h-3.5" />
       <span>Instalar PWA</span>

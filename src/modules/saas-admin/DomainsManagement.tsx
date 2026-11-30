@@ -133,7 +133,7 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
       domainType: domainTypeInput,
       isVerified: false,
       isActive: true,
-      verificationToken: `medsync-verify-${Math.random().toString(36).substring(2, 10)}`,
+      verificationToken: `nexclin-verify-${Math.random().toString(36).substring(2, 10)}`,
       dnsStatus: 'pending',
       sslStatus: 'pending',
       expectedCname: 'cname.vercel-dns.com',
@@ -234,7 +234,7 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
               Arquitetura de Isolamento & Dual-Domain
             </h3>
             <p className="leading-relaxed">
-              O MedSync SaaS identifica dinamicamente o cliente através do cabeçalho <code className="bg-white/80 px-1 py-0.5 rounded font-mono text-sky-800">Host</code> da requisição HTTP. 
+              O NexClin identifica dinamicamente o cliente através do cabeçalho <code className="bg-white/80 px-1 py-0.5 rounded font-mono text-sky-800">Host</code> da requisição HTTP. 
               Ao acessar <code className="bg-white/80 px-1 py-0.5 rounded font-mono text-slate-900 font-semibold">app.drnewtonmureb.com.br</code>, a aplicação restringe o carregamento ao portal administrativo protegido por autenticação e controle de acesso por organização. 
               Ao acessar <code className="bg-white/80 px-1 py-0.5 rounded font-mono text-slate-900 font-semibold">www.drnewtonmureb.com.br</code>, o sistema renderiza apenas o site institucional e o agendamento público, sem expor prontuários, dados financeiros ou cadastros de outros pacientes.
             </p>
@@ -514,7 +514,7 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
         <div className="text-[11px] text-slate-500 flex items-center gap-2 pt-2 border-t border-slate-100">
           <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>
-            Os certificados SSL/TLS são provisionados e renovados automaticamente pela infraestrutura MedSync após a verificação do apontamento DNS.
+            Os certificados SSL/TLS são provisionados e renovados automaticamente pela infraestrutura NexClin após a verificação do apontamento DNS.
           </span>
         </div>
       </div>

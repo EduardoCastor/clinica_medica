@@ -9,6 +9,11 @@ Crie um arquivo `.env` baseado em `.env.example`:
 VITE_SUPABASE_URL=https://your-project.supabase.co
 VITE_SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
+# NexClin Brand & Public Canonical URLs
+VITE_APP_NAME=NexClin
+VITE_SITE_URL=https://nexclin.com.br
+VITE_APP_URL=https://app.nexclin.com.br
+
 # Optional Provider Integrations
 VITE_WHATSAPP_API_URL=https://graph.facebook.com/v21.0
 VITE_PAYMENT_GATEWAY_ENV=sandbox
@@ -39,31 +44,36 @@ npm run build
 
 ### 4.1. Avaliação de Provedores de Hospedagem
 
-| Provedor | Múltiplos Domínios por Tenant | Wildcard SSL Automático | Roteamento Edge Anycast | Recomendação MedSync SaaS |
+| Provedor | Múltiplos Domínios por Tenant | Wildcard SSL Automático | Roteamento Edge Anycast | Recomendação NexClin |
 | :--- | :--- | :--- | :--- | :--- |
 | **GitHub Pages** | **Não** (apenas 1 CNAME por repo) | Não nativo para múltiplos FQDNs | Básico | Ambiente de demonstração e homologação |
 | **Vercel** | **Sim** (Domains API com SSL Let's Encrypt) | Sim, automático | Sim, Vercel Edge Network | **Recomendado para Produção** |
 | **Cloudflare Pages / Workers** | **Sim** (Cloudflare for SaaS / Custom Hostnames) | Sim (Universal SSL com emissão instantânea) | Sim, CDN global Anycast | **Recomendado para Produção em Escala** |
 
-### 4.2. Configuração de DNS para Clínicas Parceiras
+### 4.2. Domínios Oficiais NexClin & DNS para Clínicas Parceiras
+
+Domínios oficiais da plataforma **NexClin** na Vercel:
+- Site institucional: `nexclin.com.br` e `www.nexclin.com.br`
+- Aplicação principal e login central: `app.nexclin.com.br`
+- Painel Administrativo da plataforma (`NexClin Administração`): `admin.nexclin.com.br`
 
 Para cada clínica contratante (exemplo: Dr. Newton Mureb):
 
 1. **Painel do Sistema Administrativo**:
    - Tipo: `CNAME`
    - Entrada: `app` (ou `app.drnewtonmureb.com.br`)
-   - Destino: `cname.medsync.io`
+   - Destino: `cname.vercel-dns.com`
    - TTL: `Auto` ou `3600`
 
 2. **Site Institucional Público**:
    - Tipo: `CNAME`
    - Entrada: `www` (ou `www.drnewtonmureb.com.br`)
-   - Destino: `cname.medsync.io`
+   - Destino: `cname.vercel-dns.com`
    - TTL: `Auto` ou `3600`
 
 3. **Validação de Propriedade (TXT)**:
-   - Entrada: `_medsync-challenge.drnewtonmureb.com.br`
-   - Valor: Token gerado pelo módulo "Domínios e Sites" no Super Admin.
+   - Entrada: `_nexclin-challenge.drnewtonmureb.com.br`
+   - Valor: Token gerado pelo módulo "Domínios e Sites" no NexClin Administração.
 
 ## 5. Migração Segura para a Vercel (Etapa A: Homologação e Coexistência)
 
@@ -103,5 +113,25 @@ Após a conclusão do build na Vercel:
 - [ ] A conexão com o Supabase é estabelecida com sucesso.
 - [ ] O simulador de domínios reconhece os ambientes `app.drnewtonmureb.com.br` e `www.drnewtonmureb.com.br`.
 - [ ] O endereço legado no GitHub Pages (`https://eduardocastor.github.io/clinica_medica/`) continua operando normalmente.
+
+## 6. Configuração do Supabase Auth & E-mails Transacionais (NexClin)
+
+No painel do Supabase (**Authentication → URL Configuration** e **Emails / SMTP**):
+
+1. **Site URL**: `https://app.nexclin.com.br`
+2. **Additional Redirect URLs**:
+   - `https://app.nexclin.com.br/**`
+   - `https://nexclin.com.br/**`
+   - `https://www.nexclin.com.br/**`
+   - `https://admin.nexclin.com.br/**`
+3. **Remetente SMTP Customizado**:
+   - Sender name: `NexClin`
+   - Sender email: `nao-responda@nexclin.com.br`
+4. **Templates de E-mail (Confirm Signup, Invite User, Reset Password, Magic Link)**:
+   - Utilizar variáveis nativas `{{ .ConfirmationURL }}` e `{{ .SiteURL }}`, sem URLs de preview hardcoded.
+5. **Edge Function Secrets**:
+   - `APP_URL=https://app.nexclin.com.br`
+   - `SITE_URL=https://nexclin.com.br`
+   - `ADMIN_URL=https://admin.nexclin.com.br`
 
 

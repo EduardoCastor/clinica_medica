@@ -248,7 +248,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Valor calculado para o plano pago é inválido.' }, 400);
     }
 
-    const referenceCode = `MED-${orgId.slice(0, 8).toUpperCase()}-${Date.now()}`;
+    const referenceCode = `NEX-${orgId.slice(0, 8).toUpperCase()}-${Date.now()}`;
     const dueDate = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
     const kiwifyBase = (Deno.env.get('KIWIFY_CHECKOUT_BASE_URL') || '').trim();
     const checkoutUrl = kiwifyBase
