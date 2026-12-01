@@ -292,3 +292,7 @@ export function getSupabase(): SupabaseClient | null {
   }
   return supabaseInstance;
 }
+
+export function hasCloudBackend(): boolean {
+  return Boolean(getSupabase());
+}

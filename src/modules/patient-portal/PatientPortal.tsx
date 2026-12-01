@@ -66,8 +66,8 @@ function formatDateBr(isoDate: string): string {
 }
 
 const StandaloneBookingPortal: React.FC = () => {
-  const { organization, clinic, branches } = useTenant();
-  const professionals = StorageService.getProfessionals();
+  const { organization, clinic, branches, tenantContext, refreshData } = useTenant();
+  const [professionals, setProfessionals] = useState(() => StorageService.getProfessionals());
   const hojeISO = formatLocalDateISO(new Date());
 
   const defaultBranch = branches.find((b) => b.isHeadquarters) || branches[0];
@@ -109,6 +109,75 @@ const StandaloneBookingPortal: React.FC = () => {
     dataBr: string;
     horaFormatada: string;
   } | null>(null);
+
+  useEffect(() => {
+    const syncCatalog = () => {
+      setProfessionals(StorageService.getProfessionals());
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'medsync_professionals' || e.key === 'medsync_clinic' || e.key === 'medsync_branches' || e.key === null) {
+        syncCatalog();
+      }
+    };
+    window.addEventListener('medsync_storage_update', syncCatalog);
+    window.addEventListener('medsync-clinic-updated', syncCatalog);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('medsync_storage_update', syncCatalog);
+      window.removeEventListener('medsync-clinic-updated', syncCatalog);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (clinic.id && branches.length > 0) return;
+    let active = true;
+    const hydrateStandalone = async () => {
+      const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+      const targetDomain =
+        tenantContext.domain?.domain ||
+        (currentHost && !currentHost.includes('localhost') ? currentHost : '');
+      await StorageService.fetchWebsiteFromCloud({
+        customDomain: targetDomain,
+        slug: organization.slug,
+        organizationId: tenantContext.organizationId || organization.id,
+      });
+      if (active) {
+        setProfessionals(StorageService.getProfessionals());
+        refreshData();
+      }
+    };
+    void hydrateStandalone();
+    return () => {
+      active = false;
+    };
+  }, [
+    clinic.id,
+    branches.length,
+    tenantContext.domain?.domain,
+    tenantContext.organizationId,
+    organization.slug,
+    organization.id,
+    refreshData,
+  ]);
+
+  useEffect(() => {
+    const hq = branches.find((b) => b.isHeadquarters) || branches[0];
+    if (hq && (!selectedBranchId || !branches.some((b) => b.id === selectedBranchId))) {
+      setSelectedBranchId(hq.id);
+      setUnidade(`${hq.name}${hq.city ? ` (${hq.city}${hq.state ? `/${hq.state}` : ''})` : ''}`);
+    } else if (!hq && (clinic.tradeName || organization.name)) {
+      setUnidade(clinic.tradeName || organization.name);
+    }
+  }, [branches, selectedBranchId, clinic.tradeName, organization.name]);
+
+  useEffect(() => {
+    const firstProf = professionals[0];
+    if (firstProf && (!selectedProfId || !professionals.some((p) => p.id === selectedProfId))) {
+      setSelectedProfId(firstProf.id);
+      setEspecialista(firstProf.fullName);
+    }
+  }, [professionals, selectedProfId]);
 
   const loadSlots = useCallback(
     async (targetDate: string) => {

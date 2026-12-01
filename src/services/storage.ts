@@ -782,10 +782,16 @@ export const StorageService = {
   updateClinic: (updates: Partial<Clinic>): Clinic => {
     const clinic = { ...StorageService.getClinic(), ...updates };
     setStored(STORAGE_KEYS.CLINIC, clinic);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('medsync_storage_update'));
+    }
     return clinic;
   },
   updateClinicCacheDirect: (clinic: Clinic): void => {
     setStored(STORAGE_KEYS.CLINIC, clinic);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('medsync_storage_update'));
+    }
   },
   fetchClinicFromCloud: async (params?: {
     clinicId?: string;
@@ -803,6 +809,70 @@ export const StorageService = {
       Boolean(
         val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
       );
+
+    const mapDbClinicRow = (clinicRow: Record<string, unknown>, fallbackOrgId?: string): Clinic => {
+      const rowOrgId = String(clinicRow.organization_id || fallbackOrgId || '');
+      const baseClinic =
+        localClinic.organizationId && localClinic.organizationId === rowOrgId
+          ? localClinic
+          : NEUTRAL_CLINIC;
+
+      return {
+        ...baseClinic,
+        id: String(clinicRow.id || baseClinic.id),
+        organizationId: rowOrgId,
+        legalName: clinicRow.legal_name ? String(clinicRow.legal_name) : '',
+        tradeName: clinicRow.trade_name ? String(clinicRow.trade_name) : '',
+        documentNumber: clinicRow.document_number ? String(clinicRow.document_number) : '',
+        municipalRegistration:
+          clinicRow.municipal_registration != null
+            ? String(clinicRow.municipal_registration)
+            : '',
+        email: clinicRow.email ? String(clinicRow.email) : '',
+        phone: clinicRow.phone ? String(clinicRow.phone) : '',
+        whatsapp: clinicRow.whatsapp != null ? String(clinicRow.whatsapp) : '',
+        logoUrl: clinicRow.logo_url ? String(clinicRow.logo_url) : '',
+        primaryColor: clinicRow.primary_color
+          ? String(clinicRow.primary_color)
+          : NEUTRAL_CLINIC.primaryColor,
+        institutionalBio:
+          clinicRow.institutional_bio != null
+            ? String(clinicRow.institutional_bio)
+            : '',
+        n8nWebhookDisponibilidade: clinicRow.n8n_webhook_disponibilidade
+          ? String(clinicRow.n8n_webhook_disponibilidade)
+          : baseClinic.n8nWebhookDisponibilidade || '',
+        n8nWebhookAgendamento: clinicRow.n8n_webhook_agendamento
+          ? String(clinicRow.n8n_webhook_agendamento)
+          : baseClinic.n8nWebhookAgendamento || '',
+        n8nWebhookMegaapiInbound: clinicRow.n8n_webhook_megaapi_inbound
+          ? String(clinicRow.n8n_webhook_megaapi_inbound)
+          : baseClinic.n8nWebhookMegaapiInbound || '',
+        automationTriggers:
+          clinicRow.automation_triggers && typeof clinicRow.automation_triggers === 'object'
+            ? {
+                ...(NEUTRAL_CLINIC.automationTriggers || {
+                  immediateConfirmation: true,
+                  confirmation48h: true,
+                  reminder24h: true,
+                  autoReplyConfirm: true,
+                  postCare: true,
+                }),
+                ...(clinicRow.automation_triggers as Partial<Clinic['automationTriggers']>),
+              }
+            : baseClinic.automationTriggers || NEUTRAL_CLINIC.automationTriggers,
+        megaapiInstanceUrl: clinicRow.megaapi_instance_url
+          ? String(clinicRow.megaapi_instance_url)
+          : baseClinic.megaapiInstanceUrl || '',
+        megaapiInstanceKey: clinicRow.megaapi_instance_key
+          ? String(clinicRow.megaapi_instance_key)
+          : baseClinic.megaapiInstanceKey || '',
+        megaapiToken: clinicRow.megaapi_token
+          ? String(clinicRow.megaapi_token)
+          : baseClinic.megaapiToken || '',
+        createdAt: clinicRow.created_at ? String(clinicRow.created_at) : '',
+      };
+    };
 
     try {
       let resolvedClinicId = isUuid(params?.clinicId) ? params?.clinicId : undefined;
@@ -834,10 +904,6 @@ export const StorageService = {
         if (orgRow?.id) resolvedOrgId = String(orgRow.id);
       }
 
-      if (!resolvedClinicId && !resolvedOrgId) {
-        return { clinic: localClinic, source: 'local' };
-      }
-
       let clinicRow: Record<string, unknown> | null = null;
       if (resolvedClinicId) {
         const { data } = await supabase
@@ -859,74 +925,110 @@ export const StorageService = {
         if (data) clinicRow = data as Record<string, unknown>;
       }
 
-      if (!clinicRow) {
-        return { clinic: localClinic, source: 'local' };
+      if (clinicRow) {
+        const mapped = mapDbClinicRow(clinicRow, resolvedOrgId);
+        setStored(STORAGE_KEYS.CLINIC, mapped);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('medsync_storage_update'));
+        }
+        return { clinic: mapped, source: 'cloud' };
       }
 
-      const rowOrgId = String(clinicRow.organization_id || resolvedOrgId || '');
-      const baseClinic =
-        localClinic.organizationId && localClinic.organizationId === rowOrgId
-          ? localClinic
-          : NEUTRAL_CLINIC;
+      // Visitantes anônimos (site institucional / agendamento) usam RPC pública segura sem credenciais privadas
+      if (targetDomain || params?.slug || resolvedOrgId) {
+        const { data: rpcPayload } = await supabase.rpc('medsync_get_public_clinic_identity', {
+          p_domain: targetDomain || null,
+          p_slug: params?.slug ? params.slug.trim().toLowerCase() : null,
+          p_organization_id: resolvedOrgId || null,
+        });
 
-      const mapped: Clinic = {
-        ...baseClinic,
-        id: String(clinicRow.id || baseClinic.id),
-        organizationId: rowOrgId,
-        legalName: clinicRow.legal_name ? String(clinicRow.legal_name) : '',
-        tradeName: clinicRow.trade_name ? String(clinicRow.trade_name) : '',
-        documentNumber: clinicRow.document_number ? String(clinicRow.document_number) : '',
-        municipalRegistration:
-          clinicRow.municipal_registration != null
-            ? String(clinicRow.municipal_registration)
-            : '',
-        email: clinicRow.email ? String(clinicRow.email) : '',
-        phone: clinicRow.phone ? String(clinicRow.phone) : '',
-        whatsapp: clinicRow.whatsapp != null ? String(clinicRow.whatsapp) : '',
-        logoUrl: clinicRow.logo_url ? String(clinicRow.logo_url) : '',
-        primaryColor: clinicRow.primary_color
-          ? String(clinicRow.primary_color)
-          : NEUTRAL_CLINIC.primaryColor,
-        institutionalBio:
-          clinicRow.institutional_bio != null
-            ? String(clinicRow.institutional_bio)
-            : '',
-        n8nWebhookDisponibilidade: clinicRow.n8n_webhook_disponibilidade
-          ? String(clinicRow.n8n_webhook_disponibilidade)
-          : '',
-        n8nWebhookAgendamento: clinicRow.n8n_webhook_agendamento
-          ? String(clinicRow.n8n_webhook_agendamento)
-          : '',
-        n8nWebhookMegaapiInbound: clinicRow.n8n_webhook_megaapi_inbound
-          ? String(clinicRow.n8n_webhook_megaapi_inbound)
-          : '',
-        automationTriggers:
-          clinicRow.automation_triggers && typeof clinicRow.automation_triggers === 'object'
-            ? {
-                ...(NEUTRAL_CLINIC.automationTriggers || {
-                  immediateConfirmation: true,
-                  confirmation48h: true,
-                  reminder24h: true,
-                  autoReplyConfirm: true,
-                  postCare: true,
-                }),
-                ...(clinicRow.automation_triggers as Partial<Clinic['automationTriggers']>),
-              }
-            : NEUTRAL_CLINIC.automationTriggers,
-        megaapiInstanceUrl: clinicRow.megaapi_instance_url
-          ? String(clinicRow.megaapi_instance_url)
-          : '',
-        megaapiInstanceKey: clinicRow.megaapi_instance_key
-          ? String(clinicRow.megaapi_instance_key)
-          : '',
-        megaapiToken: clinicRow.megaapi_token
-          ? String(clinicRow.megaapi_token)
-          : '',
-        createdAt: clinicRow.created_at ? String(clinicRow.created_at) : '',
-      };
+        const payload = rpcPayload as Record<string, unknown> | null;
+        if (payload && payload.found === true && payload.clinic && typeof payload.clinic === 'object') {
+          const pubClinicRow = payload.clinic as Record<string, unknown>;
+          const mappedPubClinic = mapDbClinicRow(pubClinicRow, resolvedOrgId);
+          setStored(STORAGE_KEYS.CLINIC, mappedPubClinic);
 
-      setStored(STORAGE_KEYS.CLINIC, mapped);
-      return { clinic: mapped, source: 'cloud' };
+          if (payload.organization && typeof payload.organization === 'object') {
+            const pubOrg = payload.organization as Record<string, unknown>;
+            const currentOrg = StorageService.getOrganization();
+            setStored(STORAGE_KEYS.ORGANIZATION, {
+              ...currentOrg,
+              id: String(pubOrg.id || mappedPubClinic.organizationId),
+              name: String(pubOrg.name || mappedPubClinic.tradeName || ''),
+              slug: String(pubOrg.slug || ''),
+              status: (pubOrg.status as Organization['status']) || currentOrg.status || 'active',
+            });
+          }
+
+          if (Array.isArray(payload.branches)) {
+            const mappedBranches: Branch[] = (payload.branches as Array<Record<string, unknown>>).map((b) => ({
+              id: String(b.id),
+              organizationId: String(b.organization_id || mappedPubClinic.organizationId),
+              clinicId: String(b.clinic_id || mappedPubClinic.id),
+              name: String(b.name || 'Filial'),
+              code: String(b.code || 'FILIAL'),
+              isHeadquarters: Boolean(b.is_headquarters),
+              documentNumber: String(b.document_number || ''),
+              phone: String(b.phone || ''),
+              whatsapp: String(b.whatsapp || b.phone || ''),
+              email: String(b.email || ''),
+              postalCode: String(b.postal_code || ''),
+              street: String(b.street || ''),
+              number: String(b.number || ''),
+              complement: b.complement ? String(b.complement) : undefined,
+              neighborhood: String(b.neighborhood || ''),
+              city: String(b.city || ''),
+              state: String(b.state || ''),
+              openingHours:
+                b.opening_hours && typeof b.opening_hours === 'object'
+                  ? (b.opening_hours as Branch['openingHours'])
+                  : { weekday: '08:00 - 18:00' },
+              patientSharingMode: b.patient_sharing_mode === 'model_a' ? 'model_a' : 'model_b',
+              isActive: b.is_active !== false,
+            }));
+            setStored(STORAGE_KEYS.BRANCHES, mappedBranches);
+          }
+
+          if (Array.isArray(payload.professionals)) {
+            const mappedProfs: Professional[] = (payload.professionals as Array<Record<string, unknown>>).map((p) => ({
+              id: String(p.id),
+              organizationId: String(p.organization_id || mappedPubClinic.organizationId),
+              fullName: String(p.full_name || ''),
+              councilNumber: String(p.council_number || ''),
+              specialtyId: String(p.specialty_id || ''),
+              branchIds: [],
+              phone: '',
+              email: '',
+              bio: String(p.bio || ''),
+              color: String(p.color || '#0284c7'),
+              avatarUrl: p.avatar_url ? String(p.avatar_url) : undefined,
+              isActive: p.is_active !== false,
+            }));
+            setStored(STORAGE_KEYS.PROFESSIONALS, mappedProfs);
+          }
+
+          if (Array.isArray(payload.services)) {
+            const mappedSrvs: Service[] = (payload.services as Array<Record<string, unknown>>).map((s) => ({
+              id: String(s.id),
+              organizationId: String(s.organization_id || mappedPubClinic.organizationId),
+              name: String(s.name || ''),
+              durationMinutes: Number(s.duration_minutes || 50),
+              price: Number(s.price || 0),
+              description: s.description ? String(s.description) : undefined,
+              specialtyId: s.specialty_id ? String(s.specialty_id) : undefined,
+              isActive: s.is_active !== false,
+            }));
+            setStored(STORAGE_KEYS.SERVICES, mappedSrvs);
+          }
+
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('medsync_storage_update'));
+          }
+          return { clinic: mappedPubClinic, source: 'cloud' };
+        }
+      }
+
+      return { clinic: localClinic, source: 'local' };
     } catch (err) {
       console.warn('Aviso ao carregar dados da clínica na nuvem:', err);
       return { clinic: localClinic, source: 'local' };
@@ -935,17 +1037,34 @@ export const StorageService = {
   saveClinicToCloud: async (
     updates: Partial<Clinic>
   ): Promise<{ success: boolean; clinic: Clinic; syncedCloud: boolean; error?: string }> => {
-    const merged = StorageService.updateClinic(updates);
+    const previousClinic = StorageService.getClinic();
+    const merged: Clinic = { ...previousClinic, ...updates };
 
-    StorageService.addAuditLog({
-      action: 'Atualizou Configurações da Clínica',
-      entity: 'Clínica',
-      entityId: merged.id,
-      details: `Configurações atualizadas para ${merged.tradeName}`,
-    });
+    const rawLogo = (merged.logoUrl || '').trim();
+    if (/^data:image\/(?!svg\+xml)/i.test(rawLogo) || (/^data:/i.test(rawLogo) && rawLogo.length > 4000)) {
+      return {
+        success: false,
+        clinic: previousClinic,
+        syncedCloud: false,
+        error:
+          'Logotipo em Base64 não pode ser gravado diretamente no banco de dados. Envie o arquivo pelo seletor para armazenamento seguro no Supabase Storage.',
+      };
+    }
 
     const supabase = getSupabase();
-    if (!supabase) {
+    const cloudEnabled = hasCloudBackend() && Boolean(supabase);
+
+    if (!cloudEnabled) {
+      setStored(STORAGE_KEYS.CLINIC, merged);
+      StorageService.addAuditLog({
+        action: 'Atualizou Configurações da Clínica',
+        entity: 'Clínica',
+        entityId: merged.id,
+        details: `Configurações atualizadas para ${merged.tradeName}`,
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('medsync_storage_update'));
+      }
       return { success: true, clinic: merged, syncedCloud: false };
     }
 
@@ -963,7 +1082,7 @@ export const StorageService = {
         if (isUuid(localOrg.id)) {
           targetOrgId = localOrg.id;
         } else if (localOrg.slug) {
-          const { data: orgRow } = await supabase
+          const { data: orgRow } = await supabase!
             .from('organizations')
             .select('id')
             .eq('slug', localOrg.slug.trim().toLowerCase())
@@ -974,7 +1093,7 @@ export const StorageService = {
       }
 
       if (!targetClinicId && targetOrgId) {
-        const { data: clinicRow } = await supabase
+        const { data: clinicRow } = await supabase!
           .from('clinics')
           .select('id')
           .eq('organization_id', targetOrgId)
@@ -984,9 +1103,15 @@ export const StorageService = {
       }
 
       if (!targetClinicId) {
-        return { success: true, clinic: merged, syncedCloud: false };
+        return {
+          success: false,
+          clinic: previousClinic,
+          syncedCloud: false,
+          error: 'Registro da clínica não encontrado no Supabase para esta organização.',
+        };
       }
 
+      const nowIso = new Date().toISOString();
       const basePayload: Record<string, unknown> = {
         legal_name: merged.legalName,
         trade_name: merged.tradeName,
@@ -995,9 +1120,10 @@ export const StorageService = {
         email: merged.email,
         phone: merged.phone,
         whatsapp: merged.whatsapp || null,
+        logo_url: rawLogo || null,
         primary_color: merged.primaryColor || '#1E2024',
         institutional_bio: merged.institutionalBio || null,
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
       };
 
       const integrationWithoutKeyPayload: Record<string, unknown> = {
@@ -1019,76 +1145,166 @@ export const StorageService = {
         automation_triggers: merged.automationTriggers || INITIAL_CLINIC.automationTriggers,
       };
 
-      const { data: updatedExtended, error: extErr } = await supabase
-        .from('clinics')
-        .update(extendedPayload)
-        .eq('id', targetClinicId)
-        .select('id, organization_id')
-        .maybeSingle();
-
-      if (extErr) {
-        // Retry without inbound/triggers columns if 20261116020000 isn't migrated yet
-        const { error: withKeyErr } = await supabase
+      const tryUpdate = async (payloadToSave: Record<string, unknown>) =>
+        supabase!
           .from('clinics')
-          .update(integrationWithKeyPayload)
-          .eq('id', targetClinicId);
+          .update(payloadToSave)
+          .eq('id', targetClinicId!)
+          .select('*')
+          .maybeSingle();
 
-        if (!withKeyErr) {
+      let persistedRow: Record<string, unknown> | null = null;
+      let warningMsg: string | undefined;
+
+      const { data: updatedExtended, error: extErr } = await tryUpdate(extendedPayload);
+
+      if (!extErr) {
+        if (!updatedExtended) {
           return {
-            success: true,
-            clinic: merged,
-            syncedCloud: true,
-            error: extErr.message,
+            success: false,
+            clinic: previousClinic,
+            syncedCloud: false,
+            error:
+              'Nenhuma linha foi atualizada no Supabase (verifique suas permissões RLS de edição da clínica).',
+          };
+        }
+        persistedRow = updatedExtended as Record<string, unknown>;
+      } else {
+        const isSchemaColumnMissing =
+          extErr.code === 'PGRST204' ||
+          extErr.code === '42703' ||
+          /column .* does not exist/i.test(extErr.message || '');
+
+        if (!isSchemaColumnMissing) {
+          return {
+            success: false,
+            clinic: previousClinic,
+            syncedCloud: false,
+            error:
+              extErr.code === '42501'
+                ? 'Sem permissão para atualizar os dados desta clínica (RLS).'
+                : extErr.message,
           };
         }
 
-        // Retry without megaapi_instance_key if that column wasn't migrated yet
-        const { error: partialExtErr } = await supabase
-          .from('clinics')
-          .update(integrationWithoutKeyPayload)
-          .eq('id', targetClinicId);
-
-        if (!partialExtErr) {
-          return {
-            success: true,
-            clinic: merged,
-            syncedCloud: true,
-            error: extErr.message,
-          };
+        const { data: withKeyRow, error: withKeyErr } = await tryUpdate(integrationWithKeyPayload);
+        if (!withKeyErr && withKeyRow) {
+          persistedRow = withKeyRow as Record<string, unknown>;
+          warningMsg = extErr.message;
+        } else {
+          const { data: partialRow, error: partialErr } = await tryUpdate(
+            integrationWithoutKeyPayload
+          );
+          if (!partialErr && partialRow) {
+            persistedRow = partialRow as Record<string, unknown>;
+            warningMsg = extErr.message;
+          } else {
+            const { data: baseRow, error: baseErr } = await tryUpdate(basePayload);
+            if (baseErr || !baseRow) {
+              return {
+                success: false,
+                clinic: previousClinic,
+                syncedCloud: false,
+                error:
+                  baseErr?.message ||
+                  partialErr?.message ||
+                  withKeyErr?.message ||
+                  extErr.message,
+              };
+            }
+            persistedRow = baseRow as Record<string, unknown>;
+            warningMsg = extErr.message;
+          }
         }
-
-        // Retry base fields if optional integration columns are not migrated yet
-        const { error: baseErr } = await supabase
-          .from('clinics')
-          .update(basePayload)
-          .eq('id', targetClinicId);
-
-        if (baseErr) {
-          return { success: true, clinic: merged, syncedCloud: false, error: baseErr.message };
-        }
-        return {
-          success: true,
-          clinic: merged,
-          syncedCloud: true,
-          error: extErr.message,
-        };
       }
 
-      if (updatedExtended?.id) {
-        const syncedClinic: Clinic = {
-          ...merged,
-          id: String(updatedExtended.id),
-          organizationId: String(updatedExtended.organization_id || targetOrgId || merged.organizationId),
-        };
-        setStored(STORAGE_KEYS.CLINIC, syncedClinic);
-        return { success: true, clinic: syncedClinic, syncedCloud: true };
+      const syncedClinic: Clinic = {
+        ...merged,
+        id: String(persistedRow.id || targetClinicId),
+        organizationId: String(
+          persistedRow.organization_id || targetOrgId || merged.organizationId
+        ),
+        legalName: persistedRow.legal_name != null ? String(persistedRow.legal_name) : merged.legalName,
+        tradeName: persistedRow.trade_name != null ? String(persistedRow.trade_name) : merged.tradeName,
+        documentNumber:
+          persistedRow.document_number != null
+            ? String(persistedRow.document_number)
+            : merged.documentNumber,
+        municipalRegistration:
+          persistedRow.municipal_registration != null
+            ? String(persistedRow.municipal_registration)
+            : '',
+        email: persistedRow.email != null ? String(persistedRow.email) : merged.email,
+        phone: persistedRow.phone != null ? String(persistedRow.phone) : merged.phone,
+        whatsapp: persistedRow.whatsapp != null ? String(persistedRow.whatsapp) : '',
+        logoUrl: persistedRow.logo_url != null ? String(persistedRow.logo_url) : '',
+        primaryColor:
+          persistedRow.primary_color != null
+            ? String(persistedRow.primary_color)
+            : merged.primaryColor,
+        institutionalBio:
+          persistedRow.institutional_bio != null
+            ? String(persistedRow.institutional_bio)
+            : '',
+      };
+
+      setStored(STORAGE_KEYS.CLINIC, syncedClinic);
+
+      // Mantém organização sincronizada caso o nome fantasia ou comercial tenha mudado
+      const currentOrg = StorageService.getOrganization();
+      if (currentOrg.id === syncedClinic.organizationId) {
+        const nextWebsite = StorageService.getWebsite();
+        if (nextWebsite.clinicId === syncedClinic.id) {
+          setStored(STORAGE_KEYS.WEBSITE, {
+            ...nextWebsite,
+            title: nextWebsite.title || syncedClinic.tradeName || syncedClinic.legalName,
+          });
+        }
       }
 
-      return { success: true, clinic: merged, syncedCloud: true };
+      StorageService.addAuditLog({
+        action: 'Atualizou Configurações da Clínica',
+        entity: 'Clínica',
+        entityId: syncedClinic.id,
+        details: `Configurações atualizadas para ${syncedClinic.tradeName}`,
+      });
+
+      if (typeof window !== 'undefined') {
+        const detail = {
+          type: 'clinic_identity_updated',
+          organizationId: syncedClinic.organizationId,
+          clinicId: syncedClinic.id,
+          logoUrl: syncedClinic.logoUrl,
+          updatedAt: nowIso,
+        };
+        window.dispatchEvent(new CustomEvent('medsync-clinic-updated', { detail }));
+        window.dispatchEvent(new Event('medsync_storage_update'));
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const channel = new BroadcastChannel('nexclin-tenant-sync');
+            channel.postMessage(detail);
+            channel.close();
+          }
+        } catch {
+          // Ignora indisponibilidade de BroadcastChannel
+        }
+      }
+
+      return {
+        success: true,
+        clinic: syncedClinic,
+        syncedCloud: true,
+        error: warningMsg,
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.warn('Aviso ao sincronizar clínica na nuvem:', msg);
-      return { success: true, clinic: merged, syncedCloud: false, error: msg };
+      console.warn('Erro ao sincronizar clínica na nuvem:', msg);
+      return {
+        success: false,
+        clinic: previousClinic,
+        syncedCloud: false,
+        error: msg,
+      };
     }
   },
 
@@ -1328,12 +1544,17 @@ export const StorageService = {
           contactEmail: hydratedClinic?.email || '',
         } satisfies WebsiteConfig);
       }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('medsync-website-updated', { detail: StorageService.getWebsite() }));
+        window.dispatchEvent(new Event('medsync_storage_update'));
+      }
     } catch (err) {
       console.warn('Aviso ao hidratar catálogos da clínica:', err);
     }
   },
 
-  // Branches
+  // Branches (localStorage + Supabase public.branches)
   getBranches: (): Branch[] =>
     getStored<Branch[]>(STORAGE_KEYS.BRANCHES, hasCloudBackend() ? [] : INITIAL_BRANCHES),
   saveBranch: (branch: Branch): void => {
@@ -1345,9 +1566,198 @@ export const StorageService = {
       list.push(branch);
     }
     setStored(STORAGE_KEYS.BRANCHES, list);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('medsync_storage_update'));
+    }
   },
   replaceBranchesCache: (branches: Branch[]): void => {
     setStored(STORAGE_KEYS.BRANCHES, branches);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('medsync_storage_update'));
+    }
+  },
+  saveBranchToCloud: async (
+    branch: Branch
+  ): Promise<{ success: boolean; branch: Branch; syncedCloud: boolean; error?: string }> => {
+    const isUuid = (val?: string) =>
+      Boolean(
+        val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
+      );
+
+    const supabase = getSupabase();
+    if (!supabase || !hasCloudBackend()) {
+      StorageService.saveBranch(branch);
+      return { success: true, branch, syncedCloud: false };
+    }
+
+    try {
+      const localOrg = StorageService.getOrganization();
+      const localClinic = StorageService.getClinic();
+
+      let targetOrgId = isUuid(branch.organizationId)
+        ? branch.organizationId
+        : isUuid(localClinic.organizationId)
+          ? localClinic.organizationId
+          : isUuid(localOrg.id)
+            ? localOrg.id
+            : undefined;
+
+      if (!targetOrgId && localOrg.slug) {
+        const { data: orgRow } = await supabase
+          .from('organizations')
+          .select('id')
+          .eq('slug', localOrg.slug.trim().toLowerCase())
+          .limit(1)
+          .maybeSingle();
+        if (orgRow?.id) targetOrgId = String(orgRow.id);
+      }
+
+      if (!targetOrgId) {
+        return {
+          success: false,
+          branch,
+          syncedCloud: false,
+          error: 'Organização ativa não identificada para salvar a unidade no Supabase.',
+        };
+      }
+
+      let targetClinicId = isUuid(branch.clinicId)
+        ? branch.clinicId
+        : isUuid(localClinic.id)
+          ? localClinic.id
+          : undefined;
+
+      if (!targetClinicId) {
+        const { data: clinicRow } = await supabase
+          .from('clinics')
+          .select('id')
+          .eq('organization_id', targetOrgId)
+          .limit(1)
+          .maybeSingle();
+        if (clinicRow?.id) targetClinicId = String(clinicRow.id);
+      }
+
+      if (!targetClinicId) {
+        return {
+          success: false,
+          branch,
+          syncedCloud: false,
+          error: 'Clínica vinculada não localizada no Supabase para registrar a unidade.',
+        };
+      }
+
+      const payload: Record<string, unknown> = {
+        organization_id: targetOrgId,
+        clinic_id: targetClinicId,
+        name: branch.name.trim(),
+        code: (branch.code || branch.name.substring(0, 10).toUpperCase()).trim(),
+        is_headquarters: Boolean(branch.isHeadquarters),
+        document_number: branch.documentNumber?.trim() || null,
+        phone: branch.phone?.trim() || localClinic.phone || '',
+        whatsapp: branch.whatsapp?.trim() || null,
+        email: branch.email?.trim() || null,
+        postal_code: branch.postalCode?.trim() || null,
+        street: branch.street?.trim() || null,
+        number: branch.number?.trim() || null,
+        complement: branch.complement?.trim() || null,
+        neighborhood: branch.neighborhood?.trim() || null,
+        city: branch.city.trim(),
+        state: branch.state.trim().toUpperCase(),
+        opening_hours: branch.openingHours || { weekday: '08:00 - 18:00' },
+        patient_sharing_mode: branch.patientSharingMode === 'model_a' ? 'model_a' : 'model_b',
+        is_active: branch.isActive !== false,
+        updated_at: new Date().toISOString(),
+      };
+
+      const isExistingUuid = isUuid(branch.id);
+      const query = isExistingUuid
+        ? supabase.from('branches').update(payload).eq('id', branch.id).select('*').maybeSingle()
+        : supabase.from('branches').insert(payload).select('*').maybeSingle();
+
+      const { data, error } = await query;
+
+      if (error || !data) {
+        return {
+          success: false,
+          branch,
+          syncedCloud: false,
+          error:
+            error?.code === '42501'
+              ? 'Sem permissão para cadastrar ou alterar unidades (RLS).'
+              : error?.message || 'Não foi possível salvar a unidade no Supabase.',
+        };
+      }
+
+      const savedBranch: Branch = {
+        id: String(data.id),
+        organizationId: String(data.organization_id || targetOrgId),
+        clinicId: String(data.clinic_id || targetClinicId),
+        name: String(data.name || branch.name),
+        code: String(data.code || branch.code || ''),
+        isHeadquarters: Boolean(data.is_headquarters),
+        documentNumber: String(data.document_number || ''),
+        phone: String(data.phone || ''),
+        whatsapp: String(data.whatsapp || data.phone || ''),
+        email: String(data.email || ''),
+        postalCode: String(data.postal_code || ''),
+        street: String(data.street || ''),
+        number: String(data.number || ''),
+        complement: data.complement ? String(data.complement) : undefined,
+        neighborhood: String(data.neighborhood || ''),
+        city: String(data.city || ''),
+        state: String(data.state || ''),
+        openingHours:
+          data.opening_hours && typeof data.opening_hours === 'object'
+            ? (data.opening_hours as Branch['openingHours'])
+            : { weekday: '08:00 - 18:00' },
+        patientSharingMode: data.patient_sharing_mode === 'model_a' ? 'model_a' : 'model_b',
+        isActive: data.is_active !== false,
+      };
+
+      const currentBranches = StorageService.getBranches().filter(
+        (b) => b.id !== branch.id && b.id !== savedBranch.id
+      );
+      const nextBranches = [...currentBranches, savedBranch].sort(
+        (a, b) => Number(b.isHeadquarters) - Number(a.isHeadquarters) || a.name.localeCompare(b.name)
+      );
+      setStored(STORAGE_KEYS.BRANCHES, nextBranches);
+
+      StorageService.addAuditLog({
+        action: isExistingUuid ? 'Atualizou Unidade / Filial' : 'Cadastrou Nova Unidade / Filial',
+        entity: 'Filial',
+        entityId: savedBranch.id,
+        details: `${savedBranch.name} (${savedBranch.city}/${savedBranch.state})`,
+      });
+
+      if (typeof window !== 'undefined') {
+        const detail = {
+          type: 'clinic_identity_updated',
+          organizationId: savedBranch.organizationId,
+          clinicId: savedBranch.clinicId,
+          updatedAt: new Date().toISOString(),
+        };
+        window.dispatchEvent(new CustomEvent('medsync-clinic-updated', { detail }));
+        window.dispatchEvent(new Event('medsync_storage_update'));
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const channel = new BroadcastChannel('nexclin-tenant-sync');
+            channel.postMessage(detail);
+            channel.close();
+          }
+        } catch {
+          // Ignora indisponibilidade de BroadcastChannel
+        }
+      }
+
+      return { success: true, branch: savedBranch, syncedCloud: true };
+    } catch (err) {
+      return {
+        success: false,
+        branch,
+        syncedCloud: false,
+        error: err instanceof Error ? err.message : 'Erro ao salvar unidade no Supabase.',
+      };
+    }
   },
 
   // Rooms
@@ -3367,65 +3777,6 @@ export const StorageService = {
         val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
       );
 
-    const mapRow = (row: Record<string, unknown>): WebsiteConfig => {
-      const validPalettes: ColorPalette[] = [
-        'azul-clinico',
-        'verde-saude',
-        'elegancia',
-        'minimalista',
-        'natural',
-      ];
-      const rawPalette = String(row.palette_name || localSite.paletteName) as ColorPalette;
-      const paletteName = validPalettes.includes(rawPalette)
-        ? rawPalette
-        : localSite.paletteName;
-
-      return {
-        id: String(row.id || localSite.id),
-        organizationId: String(row.organization_id || localSite.organizationId),
-        clinicId: String(row.clinic_id || localSite.clinicId),
-        slug: String(row.slug || localSite.slug),
-        customDomain: row.custom_domain ? String(row.custom_domain) : localSite.customDomain,
-        title: row.title ? String(row.title) : localSite.title,
-        tagline: row.tagline != null && String(row.tagline).trim() !== '' ? String(row.tagline) : localSite.tagline,
-        paletteName,
-        heroHeadline:
-          row.hero_headline != null && String(row.hero_headline).trim() !== ''
-            ? String(row.hero_headline)
-            : localSite.heroHeadline,
-        heroSubheadline:
-          row.hero_subheadline != null && String(row.hero_subheadline).trim() !== ''
-            ? String(row.hero_subheadline)
-            : localSite.heroSubheadline,
-        aboutText:
-          row.about_text != null && String(row.about_text).trim() !== ''
-            ? String(row.about_text)
-            : localSite.aboutText,
-        medicalApproach:
-          row.medical_approach != null && String(row.medical_approach).trim() !== ''
-            ? String(row.medical_approach)
-            : localSite.medicalApproach,
-        onlineBookingEnabled:
-          typeof row.online_booking_enabled === 'boolean'
-            ? row.online_booking_enabled
-            : localSite.onlineBookingEnabled,
-        contactPhone:
-          row.contact_phone != null && String(row.contact_phone).trim() !== ''
-            ? String(row.contact_phone)
-            : localSite.contactPhone,
-        contactWhatsapp:
-          row.contact_whatsapp != null && String(row.contact_whatsapp).trim() !== ''
-            ? String(row.contact_whatsapp)
-            : localSite.contactWhatsapp,
-        contactEmail:
-          row.contact_email != null && String(row.contact_email).trim() !== ''
-            ? String(row.contact_email)
-            : localSite.contactEmail,
-        isPublished:
-          typeof row.is_published === 'boolean' ? row.is_published : localSite.isPublished,
-      };
-    };
-
     try {
       let row: Record<string, unknown> | null = null;
       const targetDomain = (params?.customDomain || localSite.customDomain || '')
@@ -3516,8 +3867,80 @@ export const StorageService = {
         slug: targetSlug,
       });
 
+      // Caso o select direto em public.websites falhe ou venha vazio para anon, usa a RPC pública segura
+      if (!row && (targetDomain || targetSlug || targetOrgId)) {
+        const { data: rpcPayload } = await supabase.rpc('medsync_get_public_clinic_identity', {
+          p_domain: targetDomain || null,
+          p_slug: targetSlug || null,
+          p_organization_id: targetOrgId || null,
+        });
+        const pubPayload = rpcPayload as Record<string, unknown> | null;
+        if (pubPayload && pubPayload.found === true && pubPayload.website && typeof pubPayload.website === 'object') {
+          row = pubPayload.website as Record<string, unknown>;
+        }
+      }
+
       if (row) {
-        const mapped = mapRow(row);
+        const rowOrg = String(row.organization_id || '');
+        const scopedLocalSite =
+          localSite.organizationId && localSite.organizationId === rowOrg
+            ? localSite
+            : NEUTRAL_WEBSITE;
+        const validPalettes: ColorPalette[] = [
+          'azul-clinico',
+          'verde-saude',
+          'elegancia',
+          'minimalista',
+          'natural',
+        ];
+        const rawPal = String(row.palette_name || scopedLocalSite.paletteName) as ColorPalette;
+        const mapped: WebsiteConfig = {
+          id: String(row.id || scopedLocalSite.id),
+          organizationId: String(row.organization_id || scopedLocalSite.organizationId),
+          clinicId: String(row.clinic_id || clinicLookup.clinic.id || scopedLocalSite.clinicId),
+          slug: String(row.slug || scopedLocalSite.slug),
+          customDomain: row.custom_domain ? String(row.custom_domain) : scopedLocalSite.customDomain,
+          title: row.title ? String(row.title) : clinicLookup.clinic.tradeName || scopedLocalSite.title,
+          tagline:
+            row.tagline != null && String(row.tagline).trim() !== ''
+              ? String(row.tagline)
+              : scopedLocalSite.tagline,
+          paletteName: validPalettes.includes(rawPal) ? rawPal : scopedLocalSite.paletteName,
+          heroHeadline:
+            row.hero_headline != null && String(row.hero_headline).trim() !== ''
+              ? String(row.hero_headline)
+              : scopedLocalSite.heroHeadline,
+          heroSubheadline:
+            row.hero_subheadline != null && String(row.hero_subheadline).trim() !== ''
+              ? String(row.hero_subheadline)
+              : scopedLocalSite.heroSubheadline,
+          aboutText:
+            row.about_text != null && String(row.about_text).trim() !== ''
+              ? String(row.about_text)
+              : clinicLookup.clinic.institutionalBio || scopedLocalSite.aboutText,
+          medicalApproach:
+            row.medical_approach != null && String(row.medical_approach).trim() !== ''
+              ? String(row.medical_approach)
+              : scopedLocalSite.medicalApproach,
+          onlineBookingEnabled:
+            typeof row.online_booking_enabled === 'boolean'
+              ? row.online_booking_enabled
+              : scopedLocalSite.onlineBookingEnabled,
+          contactPhone:
+            row.contact_phone != null && String(row.contact_phone).trim() !== ''
+              ? String(row.contact_phone)
+              : clinicLookup.clinic.phone || scopedLocalSite.contactPhone,
+          contactWhatsapp:
+            row.contact_whatsapp != null && String(row.contact_whatsapp).trim() !== ''
+              ? String(row.contact_whatsapp)
+              : clinicLookup.clinic.whatsapp || scopedLocalSite.contactWhatsapp,
+          contactEmail:
+            row.contact_email != null && String(row.contact_email).trim() !== ''
+              ? String(row.contact_email)
+              : clinicLookup.clinic.email || scopedLocalSite.contactEmail,
+          isPublished:
+            typeof row.is_published === 'boolean' ? row.is_published : scopedLocalSite.isPublished,
+        };
         setStored(STORAGE_KEYS.WEBSITE, mapped);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('medsync-website-updated', { detail: mapped }));
@@ -3528,7 +3951,7 @@ export const StorageService = {
       return {
         website: {
           ...NEUTRAL_WEBSITE,
-          organizationId: targetOrgId || localSite.organizationId,
+          organizationId: targetOrgId || clinicLookup.clinic.organizationId || localSite.organizationId,
           clinicId: clinicLookup.clinic.id || localSite.clinicId,
           slug: targetSlug || localSite.slug,
           title: clinicLookup.clinic.tradeName || clinicLookup.clinic.legalName || localSite.title,

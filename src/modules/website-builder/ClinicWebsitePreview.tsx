@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { StorageService } from '../../services/storage';
 import { getSupabase } from '../../services/supabaseClient';
-import { WebsiteConfig, ColorPalette, Clinic } from '../../types';
+import { WebsiteConfig, ColorPalette, Clinic, Branch, Professional, Service } from '../../types';
 import { PatientPortal } from '../patient-portal/PatientPortal';
 import { ClinicBrandLogo, CLINIC_OFFICIAL_DATA, isNewtonMurebTenant } from '../../components/ClinicBrandLogo';
 import { DomainResolver, PRODUCTION_DOMAINS } from '../../services/domainResolver';
@@ -27,16 +27,39 @@ interface ClinicWebsitePreviewProps {
 }
 
 export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBackToPanel, isProduction = false }) => {
-  const { tenantContext, organization } = useTenant();
+  const { tenantContext, organization, branches: tenantBranches } = useTenant();
   const [config, setConfig] = useState<WebsiteConfig>(() => StorageService.getWebsite());
   const [liveClinic, setLiveClinic] = useState<Clinic>(() => StorageService.getClinic());
+  const [branches, setBranches] = useState<Branch[]>(() =>
+    tenantBranches.length > 0 ? tenantBranches : StorageService.getBranches()
+  );
+  const [professionals, setProfessionals] = useState<Professional[]>(() =>
+    StorageService.getProfessionals()
+  );
+  const [services, setServices] = useState<Service[]>(() => StorageService.getServices());
   const [isPatientPortalOpen, setIsPatientPortalOpen] = useState(false);
-  const branches = StorageService.getBranches();
-  const professionals = StorageService.getProfessionals();
-  const services = StorageService.getServices();
+
+  useEffect(() => {
+    if (tenantBranches.length > 0) {
+      setBranches(tenantBranches);
+    }
+  }, [tenantBranches]);
 
   useEffect(() => {
     let mounted = true;
+
+    const syncLocalSnapshots = (customWebsite?: WebsiteConfig, fetchedClinic?: Clinic) => {
+      if (!mounted) return;
+      if (customWebsite && customWebsite.paletteName) {
+        setConfig(customWebsite);
+      } else {
+        setConfig(StorageService.getWebsite());
+      }
+      setLiveClinic(fetchedClinic || StorageService.getClinic());
+      setBranches(StorageService.getBranches());
+      setProfessionals(StorageService.getProfessionals());
+      setServices(StorageService.getServices());
+    };
 
     const loadWebsiteConfig = async () => {
       const currentHostname =
@@ -52,38 +75,31 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
         organizationId: tenantContext.organizationId || organization.id,
       });
 
-      if (mounted) {
-        setConfig(website);
-        if (fetchedClinic) {
-          setLiveClinic(fetchedClinic);
-        } else {
-          setLiveClinic(StorageService.getClinic());
-        }
-      }
+      syncLocalSnapshots(website, fetchedClinic || undefined);
     };
 
     void loadWebsiteConfig();
 
     const handleWebsiteUpdated = (event?: Event) => {
-      if (!mounted) return;
       const customEvt = event as CustomEvent<WebsiteConfig> | undefined;
-      if (customEvt?.detail && customEvt.detail.paletteName) {
-        setConfig(customEvt.detail);
-      } else {
-        setConfig(StorageService.getWebsite());
-      }
-      setLiveClinic(StorageService.getClinic());
+      syncLocalSnapshots(customEvt?.detail);
     };
 
     const handleCrossTabStorage = (e: StorageEvent) => {
-      if (!mounted) return;
-      if (e.key === 'medsync_website' || e.key === 'medsync_clinic' || e.key === null) {
-        setConfig(StorageService.getWebsite());
-        setLiveClinic(StorageService.getClinic());
+      if (
+        e.key === 'medsync_website' ||
+        e.key === 'medsync_clinic' ||
+        e.key === 'medsync_branches' ||
+        e.key === 'medsync_professionals' ||
+        e.key === 'medsync_services' ||
+        e.key === null
+      ) {
+        syncLocalSnapshots();
       }
     };
 
     window.addEventListener('medsync-website-updated', handleWebsiteUpdated);
+    window.addEventListener('medsync-clinic-updated', handleWebsiteUpdated);
     window.addEventListener('medsync_storage_update', handleWebsiteUpdated);
     window.addEventListener('storage', handleCrossTabStorage);
 
@@ -106,12 +122,20 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
             void loadWebsiteConfig();
           }
         )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'branches' },
+          () => {
+            void loadWebsiteConfig();
+          }
+        )
         .subscribe();
     }
 
     return () => {
       mounted = false;
       window.removeEventListener('medsync-website-updated', handleWebsiteUpdated);
+      window.removeEventListener('medsync-clinic-updated', handleWebsiteUpdated);
       window.removeEventListener('medsync_storage_update', handleWebsiteUpdated);
       window.removeEventListener('storage', handleCrossTabStorage);
       if (supabase && channel) {
@@ -361,8 +385,14 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
       <section className={`relative text-white py-24 sm:py-32 px-6 bg-gradient-to-b ${theme.heroGradient} overflow-hidden`}>
         <div className="max-w-5xl mx-auto space-y-6 relative z-10 text-center sm:text-left">
           
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-white/10 text-[#E5C158] backdrop-blur-xs border border-[#D4AF37]/30">
-            <Sparkles className="w-3.5 h-3.5 text-[#E5C158]" />
+          <div
+            className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-white/10 backdrop-blur-xs border ${
+              isMureb
+                ? 'text-[#E5C158] border-[#D4AF37]/30'
+                : 'text-sky-200 border-white/20'
+            }`}
+          >
+            <Sparkles className={`w-3.5 h-3.5 ${isMureb ? 'text-[#E5C158]' : 'text-sky-300'}`} />
             <span>
               {cityStateLabel}
               {displayWhatsapp ? ` · WhatsApp: ${displayWhatsapp}` : ''}
@@ -475,7 +505,7 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
       <section id="tratamentos" className="py-20 px-6 bg-white border-t border-slate-200">
         <div className="max-w-5xl mx-auto space-y-10">
           <div className="text-center max-w-2xl mx-auto space-y-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#9A7B2C]">
+            <span className={`text-xs font-bold uppercase tracking-wider ${isMureb ? 'text-[#9A7B2C]' : theme.primaryText}`}>
               Áreas de Atuação Médica
             </span>
             <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">
@@ -490,7 +520,9 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
             {services.filter(s => s.isActive).map((srv) => (
               <div
                 key={srv.id}
-                className="p-5 bg-slate-50 rounded-2xl border border-slate-200 hover:border-[#D4AF37]/60 transition flex flex-col justify-between space-y-4"
+                className={`p-5 bg-slate-50 rounded-2xl border border-slate-200 transition flex flex-col justify-between space-y-4 ${
+                  isMureb ? 'hover:border-[#D4AF37]/60' : 'hover:border-slate-300'
+                }`}
               >
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
@@ -527,7 +559,9 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
         <div className="max-w-4xl mx-auto space-y-10">
           
           <div className="text-center space-y-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#9A7B2C]">Responsável Técnico & Corpo Clínico</span>
+            <span className={`text-xs font-bold uppercase tracking-wider ${isMureb ? 'text-[#9A7B2C]' : theme.primaryText}`}>
+              Responsável Técnico & Corpo Clínico
+            </span>
             <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">Atendimento Médico Direto</h2>
           </div>
 
@@ -544,15 +578,24 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
                       {isMureb ? (
                         <ClinicBrandLogo variant="dark" layout="horizontal" size="md" clinic={clinic} organization={organization} />
                       ) : (
-                        <div>
-                          <h3 className="text-lg font-extrabold text-slate-900">{p.fullName}</h3>
-                          <p className="text-xs text-slate-500">{clinicDisplayName}</p>
+                        <div className="flex items-center gap-3">
+                          <ClinicBrandLogo variant="light" layout="horizontal" size="sm" hideText clinic={clinic} organization={organization} />
+                          <div>
+                            <h3 className="text-lg font-extrabold text-slate-900">{p.fullName}</h3>
+                            <p className="text-xs text-slate-500">{clinicDisplayName}</p>
+                          </div>
                         </div>
                       )}
                     </div>
                     <div className="text-left sm:text-right">
                       {p.councilNumber && (
-                        <span className="inline-block px-3 py-1 rounded-full bg-[#1E2024] text-[#E5C158] text-xs font-bold border border-[#D4AF37]/40">
+                        <span
+                          className={`inline-block px-3 py-1 rounded-full text-xs font-bold border ${
+                            isMureb
+                              ? 'bg-[#1E2024] text-[#E5C158] border-[#D4AF37]/40'
+                              : `${theme.badge} ${theme.cardBorder}`
+                          }`}
+                        >
                           {p.councilNumber}
                         </span>
                       )}
@@ -568,7 +611,7 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
 
                   <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
                     <span className="flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-[#9A7B2C]" />
+                      <MapPin className={`w-3.5 h-3.5 ${isMureb ? 'text-[#9A7B2C]' : theme.primaryText}`} />
                       <span>
                         {cityStateLabel}
                         {displayWhatsapp ? ` · WhatsApp: ${displayWhatsapp}` : ''}
@@ -615,7 +658,7 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
 
               <div className="text-xs text-slate-600 space-y-2">
                 <p className="flex items-start gap-2">
-                  <MapPin className="w-4 h-4 text-[#9A7B2C] mt-0.5 shrink-0" />
+                  <MapPin className={`w-4 h-4 mt-0.5 shrink-0 ${isMureb ? 'text-[#9A7B2C]' : theme.primaryText}`} />
                   <span>
                     {[b.street, b.number].filter(Boolean).join(', ')} {b.complement ? `(${b.complement})` : ''}
                     {b.neighborhood ? ` · ${b.neighborhood}` : ''}
@@ -625,7 +668,7 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
                 </p>
                 {(displayPhone || b.phone || displayWhatsapp || b.whatsapp) && (
                   <p className="flex items-center gap-2">
-                    <Phone className="w-4 h-4 text-[#9A7B2C] shrink-0" />
+                    <Phone className={`w-4 h-4 shrink-0 ${isMureb ? 'text-[#9A7B2C]' : theme.primaryText}`} />
                     <span>
                       {(displayPhone || b.phone) ? `Telefone: ${displayPhone || b.phone}` : ''}
                       {(displayPhone || b.phone) && (displayWhatsapp || b.whatsapp) ? ' · ' : ''}
@@ -635,12 +678,12 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
                 )}
                 {(displayEmail || b.email) && (
                   <p className="flex items-center gap-2">
-                    <Mail className="w-4 h-4 text-[#9A7B2C] shrink-0" />
+                    <Mail className={`w-4 h-4 shrink-0 ${isMureb ? 'text-[#9A7B2C]' : theme.primaryText}`} />
                     <span>{displayEmail || b.email}</span>
                   </p>
                 )}
                 <p className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-[#9A7B2C] shrink-0" />
+                  <Clock className={`w-4 h-4 shrink-0 ${isMureb ? 'text-[#9A7B2C]' : theme.primaryText}`} />
                   <span>{b.openingHours.weekday}{b.openingHours.saturday ? ` | ${b.openingHours.saturday}` : ''}</span>
                 </p>
               </div>
@@ -661,10 +704,14 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({ onBa
       </section>
 
       {/* Footer */}
-      <footer className="bg-[#17191C] text-white py-12 px-6 border-t border-[#D4AF37]/30 text-xs">
+      <footer
+        className={`bg-[#17191C] text-white py-12 px-6 border-t text-xs ${
+          isMureb ? 'border-[#D4AF37]/30' : 'border-slate-800'
+        }`}
+      >
         <div className="max-w-5xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 text-slate-400">
           <div className="space-y-1.5">
-            <strong className="text-[#E5C158] block text-sm">
+            <strong className={`block text-sm ${isMureb ? 'text-[#E5C158]' : 'text-white'}`}>
               {clinic.legalName || clinic.tradeName || organization.name || (isMureb ? CLINIC_OFFICIAL_DATA.legalName : 'Clínica Médica')}
             </strong>
             <p className="text-[11px] text-slate-300">

@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ShieldCheck, Lock } from 'lucide-react';
 import type { Clinic, Branch, Organization } from '../types';
+import { useOptionalTenant } from '../contexts/TenantContext';
 
 export const CLINIC_OFFICIAL_DATA = {
   legalName: 'NEWTON MUREB CLINICA MEDICA LTDA',
@@ -57,6 +58,7 @@ export interface ClinicBrandLogoProps {
   layout?: 'stacked' | 'horizontal';
   showSubtitle?: boolean;
   subtitle?: string;
+  hideText?: boolean;
   className?: string;
 }
 
@@ -83,40 +85,120 @@ export function isNewtonMurebTenant(
   );
 }
 
-export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic | null; organization?: Organization | null }> = ({
+export const ClinicBrandLogo: React.FC<
+  ClinicBrandLogoProps & { clinic?: Clinic | null; organization?: Organization | null }
+> = ({
   variant = 'dark',
   size = 'md',
   layout = 'stacked',
   showSubtitle = false,
   subtitle,
-  clinic,
-  organization,
+  hideText = false,
+  clinic: clinicProp,
+  organization: organizationProp,
   className = '',
 }) => {
+  const tenant = useOptionalTenant();
+  const clinic = clinicProp !== undefined ? clinicProp : tenant?.clinic;
+  const organization = organizationProp !== undefined ? organizationProp : tenant?.organization;
+
   const isNewtonMureb = isNewtonMurebTenant(organization, clinic);
+  const customLogo = clinic?.logoUrl?.trim() || '';
+  const [imgFailed, setImgFailed] = useState(false);
 
-  const customLogo = clinic?.logoUrl?.trim();
+  useEffect(() => {
+    setImgFailed(false);
+  }, [customLogo]);
 
-  if (customLogo) {
+  const clinicName =
+    clinic?.tradeName?.trim() ||
+    clinic?.legalName?.trim() ||
+    organization?.name?.trim() ||
+    (isNewtonMureb ? CLINIC_OFFICIAL_DATA.displayTitle : 'Clínica Médica');
+
+  const isDarkNeutral = variant === 'dark';
+
+  if (customLogo && !imgFailed) {
+    const imgSizeClasses =
+      hideText
+        ? size === 'lg'
+          ? 'w-12 h-12'
+          : size === 'sm'
+            ? 'w-9 h-9'
+            : 'w-10 h-10'
+        : layout === 'stacked'
+          ? size === 'lg'
+            ? 'h-16 max-w-[200px]'
+            : size === 'sm'
+              ? 'h-10 max-w-[140px]'
+              : 'h-12 max-w-[170px]'
+          : size === 'lg'
+            ? 'h-12 w-12'
+            : size === 'sm'
+              ? 'h-9 w-9'
+              : 'h-11 w-11';
+
+    if (layout === 'horizontal' && !hideText) {
+      return (
+        <div className={`inline-flex items-center gap-3 min-w-0 ${className}`}>
+          <div
+            className={`${imgSizeClasses} shrink-0 rounded-xl overflow-hidden flex items-center justify-center border ${
+              isDarkNeutral
+                ? 'border-white/15 bg-white/95'
+                : 'border-slate-200 bg-white'
+            } shadow-2xs`}
+          >
+            <img
+              src={customLogo}
+              alt={clinicName}
+              onError={() => setImgFailed(true)}
+              className="w-full h-full object-contain p-0.5"
+            />
+          </div>
+          <div className="min-w-0 text-left">
+            <span
+              className={`block font-bold truncate leading-tight ${
+                size === 'lg' ? 'text-base' : size === 'sm' ? 'text-sm' : 'text-base'
+              } ${isDarkNeutral ? 'text-white' : 'text-slate-900'}`}
+            >
+              {clinicName}
+            </span>
+            {showSubtitle && subtitle && (
+              <span
+                className={`block text-[10px] uppercase tracking-wider truncate mt-0.5 ${
+                  isDarkNeutral ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
+                {subtitle}
+              </span>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     return (
-      <div className={`inline-flex items-center ${className}`}>
+      <div className={`inline-flex flex-col items-center justify-center ${className}`}>
         <img
           src={customLogo}
-          alt={clinic?.tradeName || 'Logotipo da Clínica'}
-          className={`object-contain rounded-xl ${
-            size === 'lg' ? 'h-16 max-w-[180px]' : size === 'sm' ? 'h-8 max-w-[100px]' : 'h-12 max-w-[140px]'
-          }`}
+          alt={clinicName}
+          onError={() => setImgFailed(true)}
+          className={`object-contain rounded-xl ${imgSizeClasses}`}
         />
+        {!hideText && showSubtitle && subtitle && (
+          <span
+            className={`block text-[10px] uppercase tracking-wider truncate mt-1 ${
+              isDarkNeutral ? 'text-slate-300' : 'text-slate-500'
+            }`}
+          >
+            {subtitle}
+          </span>
+        )}
       </div>
     );
   }
 
   if (!isNewtonMureb) {
-    const clinicName =
-      clinic?.tradeName?.trim() ||
-      clinic?.legalName?.trim() ||
-      organization?.name?.trim() ||
-      'Clínica Médica';
     const initials =
       clinicName
         .split(/\s+/)
@@ -127,15 +209,13 @@ export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic 
         .toUpperCase() || 'CM';
 
     const dimensions = {
-      sm: { badgeW: 'w-10 h-10', badgeText: 'text-sm', title: 'text-sm' },
+      sm: { badgeW: 'w-9 h-9', badgeText: 'text-xs', title: 'text-sm' },
       md: { badgeW: 'w-12 h-12', badgeText: 'text-base', title: 'text-base' },
       lg: { badgeW: 'w-14 h-14', badgeText: 'text-lg', title: 'text-lg' },
     }[size];
 
-    const isDarkNeutral = variant === 'dark';
-
     return (
-      <div className={`inline-flex items-center gap-3 ${className}`}>
+      <div className={`inline-flex items-center gap-3 min-w-0 ${className}`}>
         <div
           className={`${dimensions.badgeW} ${dimensions.badgeText} shrink-0 rounded-xl flex items-center justify-center font-extrabold tracking-wider shadow-xs ${
             isDarkNeutral
@@ -145,24 +225,26 @@ export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic 
         >
           {initials}
         </div>
-        <div className="min-w-0 text-left">
-          <span
-            className={`block font-bold truncate leading-tight ${dimensions.title} ${
-              isDarkNeutral ? 'text-white' : 'text-slate-900'
-            }`}
-          >
-            {clinicName}
-          </span>
-          {showSubtitle && subtitle && (
+        {!hideText && (
+          <div className="min-w-0 text-left">
             <span
-              className={`block text-[10px] uppercase tracking-wider truncate mt-0.5 ${
-                isDarkNeutral ? 'text-slate-400' : 'text-slate-500'
+              className={`block font-bold truncate leading-tight ${dimensions.title} ${
+                isDarkNeutral ? 'text-white' : 'text-slate-900'
               }`}
             >
-              {subtitle}
+              {clinicName}
             </span>
-          )}
-        </div>
+            {showSubtitle && subtitle && (
+              <span
+                className={`block text-[10px] uppercase tracking-wider truncate mt-0.5 ${
+                  isDarkNeutral ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
+                {subtitle}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -170,7 +252,7 @@ export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic 
   const isDark = variant === 'dark';
 
   const dimensions = {
-    sm: { box: 'px-3 py-2', monogram: 'text-xl', lineW: 'w-14', title: 'text-xs', badgeW: 'w-11 h-11', badgeText: 'text-base' },
+    sm: { box: 'px-3 py-2', monogram: 'text-xl', lineW: 'w-14', title: 'text-xs', badgeW: 'w-10 h-10', badgeText: 'text-base' },
     md: { box: 'px-5 py-3.5', monogram: 'text-3xl', lineW: 'w-24', title: 'text-sm', badgeW: 'w-12 h-12', badgeText: 'text-lg' },
     lg: { box: 'px-7 py-5', monogram: 'text-4xl', lineW: 'w-32', title: 'text-lg', badgeW: 'w-16 h-16', badgeText: 'text-2xl' },
   }[size];
@@ -181,7 +263,7 @@ export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic 
 
   if (layout === 'horizontal') {
     return (
-      <div className={`inline-flex items-center gap-3 ${className}`}>
+      <div className={`inline-flex items-center gap-3 min-w-0 ${className}`}>
         {/* Marbled Graphite & Gold Monogram Emblem */}
         <div
           className={`${dimensions.badgeW} rounded-xl relative overflow-hidden shrink-0 flex flex-col items-center justify-center border shadow-xs ${
@@ -200,28 +282,30 @@ export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic 
           >
             NM
           </span>
-          <span className="w-7 h-[1px] bg-[#D4AF37]/80 mt-1" />
+          <span className="w-6 h-[1px] bg-[#D4AF37]/80 mt-1" />
         </div>
 
-        <div className="min-w-0">
-          <span
-            style={serifStyle}
-            className={`block font-semibold tracking-wide leading-tight truncate ${
-              size === 'lg' ? 'text-xl' : size === 'sm' ? 'text-base' : 'text-lg'
-            } ${isDark ? 'text-[#E5C158]' : 'text-[#1E2024]'}`}
-          >
-            Dr. Newton Mureb
-          </span>
-          {showSubtitle && (
+        {!hideText && (
+          <div className="min-w-0">
             <span
-              className={`block text-[10px] tracking-wider uppercase truncate mt-0.5 ${
-                isDark ? 'text-slate-300' : 'text-[#9A7B2C] font-semibold'
-              }`}
+              style={serifStyle}
+              className={`block font-semibold tracking-wide leading-tight truncate ${
+                size === 'lg' ? 'text-xl' : size === 'sm' ? 'text-base' : 'text-lg'
+              } ${isDark ? 'text-[#E5C158]' : 'text-[#1E2024]'}`}
             >
-              {subtitle}
+              Dr. Newton Mureb
             </span>
-          )}
-        </div>
+            {showSubtitle && (
+              <span
+                className={`block text-[10px] tracking-wider uppercase truncate mt-0.5 ${
+                  isDark ? 'text-slate-300' : 'text-[#9A7B2C] font-semibold'
+                }`}
+              >
+                {subtitle}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -242,12 +326,10 @@ export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic 
           : undefined
       }
     >
-      {/* Subtle inner frame */}
       {isDark && (
         <div className="absolute inset-1.5 rounded-xl border border-[#D4AF37]/20 pointer-events-none" />
       )}
 
-      {/* Centered Monogram NM */}
       <div
         style={serifStyle}
         className={`${dimensions.monogram} font-semibold tracking-[-0.10em] leading-none select-none relative z-10 ${
@@ -257,14 +339,12 @@ export const ClinicBrandLogo: React.FC<ClinicBrandLogoProps & { clinic?: Clinic 
         NM
       </div>
 
-      {/* Straight Horizontal Rule */}
       <div
         className={`${dimensions.lineW} h-[1.5px] my-1.5 relative z-10 ${
           isDark ? 'bg-[#D4AF37]/85' : 'bg-[#9A7B2C]'
         }`}
       />
 
-      {/* Dr. Newton Mureb Serif Title */}
       <div
         style={serifStyle}
         className={`${dimensions.title} font-semibold tracking-[0.06em] leading-tight relative z-10 ${
@@ -300,22 +380,37 @@ export const MedicalDocumentHeader: React.FC<MedicalDocumentHeaderProps> = ({
   badgeTitle,
   badgeSubtitle,
   badgeTone = 'dark',
-  clinic,
+  clinic: clinicProp,
   branch,
-  organization,
+  organization: organizationProp,
 }) => {
-  const badgeClasses =
-    badgeTone === 'sky'
-      ? 'bg-sky-800 text-white'
-      : badgeTone === 'gold'
-      ? 'bg-[#23262A] text-[#E5C158] border border-[#D4AF37]/50'
-      : 'bg-[#1E2024] text-[#E5C158]';
+  const tenant = useOptionalTenant();
+  const clinic = clinicProp !== undefined ? clinicProp : tenant?.clinic;
+  const organization = organizationProp !== undefined ? organizationProp : tenant?.organization;
 
   const isNewtonMureb = isNewtonMurebTenant(organization, clinic);
 
-  const legalName = clinic?.legalName || clinic?.tradeName || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.legalName : 'Clínica Médica');
-  const cnpj = branch?.documentNumber || clinic?.documentNumber || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.cnpj : 'CNPJ a informar');
-  const specialtyText = isNewtonMureb ? CLINIC_OFFICIAL_DATA.specialty : 'Atendimento Médico Ambulatorial';
+  const badgeClasses =
+    badgeTone === 'sky'
+      ? 'bg-sky-800 text-white'
+      : badgeTone === 'gold' && isNewtonMureb
+        ? 'bg-[#23262A] text-[#E5C158] border border-[#D4AF37]/50'
+        : isNewtonMureb
+          ? 'bg-[#1E2024] text-[#E5C158]'
+          : 'bg-slate-900 text-white';
+
+  const legalName =
+    clinic?.legalName ||
+    clinic?.tradeName ||
+    organization?.name ||
+    (isNewtonMureb ? CLINIC_OFFICIAL_DATA.legalName : 'Clínica Médica');
+  const cnpj =
+    branch?.documentNumber ||
+    clinic?.documentNumber ||
+    (isNewtonMureb ? CLINIC_OFFICIAL_DATA.cnpj : 'CNPJ a informar');
+  const specialtyText = isNewtonMureb
+    ? CLINIC_OFFICIAL_DATA.specialty
+    : 'Atendimento Médico Ambulatorial';
 
   const addressText = branch?.street
     ? [
@@ -327,20 +422,31 @@ export const MedicalDocumentHeader: React.FC<MedicalDocumentHeaderProps> = ({
         .filter(Boolean)
         .join(' · ')
     : isNewtonMureb
-    ? `${CLINIC_OFFICIAL_DATA.street}, ${CLINIC_OFFICIAL_DATA.number}, ${CLINIC_OFFICIAL_DATA.complement} · ${CLINIC_OFFICIAL_DATA.neighborhood}, ${CLINIC_OFFICIAL_DATA.city} - ${CLINIC_OFFICIAL_DATA.state} · CEP: ${CLINIC_OFFICIAL_DATA.cep}`
-    : [
-        clinic?.phone ? `Tel: ${clinic.phone}` : '',
-        clinic?.email ? `E-mail: ${clinic.email}` : '',
-      ].filter(Boolean).join(' · ') || 'Clínica especializada';
+      ? `${CLINIC_OFFICIAL_DATA.street}, ${CLINIC_OFFICIAL_DATA.number}, ${CLINIC_OFFICIAL_DATA.complement} · ${CLINIC_OFFICIAL_DATA.neighborhood}, ${CLINIC_OFFICIAL_DATA.city} - ${CLINIC_OFFICIAL_DATA.state} · CEP: ${CLINIC_OFFICIAL_DATA.cep}`
+      : [
+          clinic?.phone ? `Tel: ${clinic.phone}` : '',
+          clinic?.email ? `E-mail: ${clinic.email}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || 'Clínica especializada';
 
   const phone = branch?.phone || clinic?.phone || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.phone : '');
-  const whatsapp = branch?.whatsapp || clinic?.whatsapp || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.whatsapp : '');
+  const whatsapp =
+    branch?.whatsapp || clinic?.whatsapp || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.whatsapp : '');
   const email = branch?.email || clinic?.email || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.email : '');
 
   return (
     <div className="medsync-break-avoid flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-slate-800 pb-4">
       <div className="flex items-start gap-3.5">
-        <ClinicBrandLogo variant="print" layout="horizontal" size="sm" clinic={clinic} organization={organization} className="shrink-0" />
+        <ClinicBrandLogo
+          variant="print"
+          layout="horizontal"
+          size="sm"
+          hideText={Boolean(clinic?.logoUrl?.trim())}
+          clinic={clinic}
+          organization={organization}
+          className="shrink-0"
+        />
         <div className="border-l border-slate-200 pl-3.5 space-y-0.5">
           <h1 className="text-xs font-extrabold tracking-tight text-slate-900 uppercase">
             {legalName}
@@ -351,7 +457,8 @@ export const MedicalDocumentHeader: React.FC<MedicalDocumentHeaderProps> = ({
           <p className="text-[10px] text-slate-600 leading-snug">{addressText}</p>
           {(phone || email) && (
             <p className="text-[10px] text-slate-500">
-              {phone ? `Tel: ${phone}` : ''} {whatsapp ? `· WhatsApp: ${whatsapp}` : ''} {email ? `· E-mail: ${email}` : ''}
+              {phone ? `Tel: ${phone}` : ''} {whatsapp ? `· WhatsApp: ${whatsapp}` : ''}{' '}
+              {email ? `· E-mail: ${email}` : ''}
             </p>
           )}
         </div>
@@ -397,15 +504,29 @@ export const MedicalDocumentFooter: React.FC<MedicalDocumentFooterProps> = ({
   professionalCouncil,
   cityState,
   clinicLegalName,
-  clinic,
-  organization,
+  clinic: clinicProp,
+  organization: organizationProp,
 }) => {
+  const tenant = useOptionalTenant();
+  const clinic = clinicProp !== undefined ? clinicProp : tenant?.clinic;
+  const organization = organizationProp !== undefined ? organizationProp : tenant?.organization;
+
   const isNewtonMureb = isNewtonMurebTenant(organization, clinic);
 
-  const displayPhysician = professionalName?.trim() || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.physicianName : 'Profissional Responsável');
-  const displayCouncil = professionalCouncil?.trim() || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.crm : 'CRM a informar');
-  const displayCityState = cityState?.trim() || (isNewtonMureb ? `${CLINIC_OFFICIAL_DATA.city} - ${CLINIC_OFFICIAL_DATA.state}` : 'Localidade');
-  const displayLegalName = clinicLegalName?.trim() || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.legalName : (clinic?.legalName || clinic?.tradeName || 'Clínica Médica'));
+  const displayPhysician =
+    professionalName?.trim() ||
+    (isNewtonMureb ? CLINIC_OFFICIAL_DATA.physicianName : 'Profissional Responsável');
+  const displayCouncil =
+    professionalCouncil?.trim() ||
+    (isNewtonMureb ? CLINIC_OFFICIAL_DATA.crm : 'CRM a informar');
+  const displayCityState =
+    cityState?.trim() ||
+    (isNewtonMureb ? `${CLINIC_OFFICIAL_DATA.city} - ${CLINIC_OFFICIAL_DATA.state}` : 'Localidade');
+  const displayLegalName =
+    clinicLegalName?.trim() ||
+    (isNewtonMureb
+      ? CLINIC_OFFICIAL_DATA.legalName
+      : clinic?.legalName || clinic?.tradeName || organization?.name || 'Clínica Médica');
 
   return (
     <div className="medsync-break-avoid pt-6 mt-6 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end justify-between gap-4 text-xs">
@@ -436,7 +557,11 @@ export const MedicalDocumentFooter: React.FC<MedicalDocumentFooterProps> = ({
         <span className="block text-xs font-semibold text-slate-800">
           Médico · {displayCouncil}
         </span>
-        <span className="block text-[10px] text-[#9A7B2C] font-medium">
+        <span
+          className={`block text-[10px] font-medium ${
+            isNewtonMureb ? 'text-[#9A7B2C]' : 'text-slate-600'
+          }`}
+        >
           {roleSubtitle} · {displayLegalName}
         </span>
       </div>

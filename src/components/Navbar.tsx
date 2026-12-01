@@ -12,6 +12,7 @@ import {
   User,
   LogOut,
   ExternalLink,
+  Menu,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTenant } from '../contexts/TenantContext';
@@ -22,11 +23,13 @@ import { UserRole } from '../types';
 interface NavbarProps {
   onOpenSupabaseConfig: () => void;
   onOpenWebsitePreview?: () => void;
+  onToggleMobileSidebar?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   onOpenSupabaseConfig,
   onOpenWebsitePreview,
+  onToggleMobileSidebar,
 }) => {
   const {
     currentUser,
@@ -42,7 +45,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     authorizedOrganizations,
     selectOrganization,
   } = useAuth();
-  const { organization, clinic, branches, activeBranchId, setActiveBranchId } = useTenant();
+  const { organization, clinic, branches, activeBranchId, setActiveBranchId, activeBranch } = useTenant();
   const [showRoleDropdown, setShowRoleDropdown] = useState(false);
   const [showBranchDropdown, setShowBranchDropdown] = useState(false);
   const [showClinicDropdown, setShowClinicDropdown] = useState(false);
@@ -108,14 +111,15 @@ export const Navbar: React.FC<NavbarProps> = ({
         visibleBranches[0]?.name ||
         'Unidade Matriz';
 
-  const hqBranch = branches.find((b) => b.isHeadquarters) || branches[0];
+  const hqBranch = activeBranch || branches.find((b) => b.isHeadquarters) || branches[0];
   const cityState =
     hqBranch?.city && hqBranch?.state
       ? `${hqBranch.city} - ${hqBranch.state}`
       : hqBranch?.city || '';
+  const unitDocNumber = hqBranch?.documentNumber || clinic.documentNumber;
   const navbarSubtitle = [
     cityState,
-    clinic.documentNumber ? `CNPJ ${clinic.documentNumber}` : '',
+    unitDocNumber ? `CNPJ ${unitDocNumber}` : '',
   ]
     .filter(Boolean)
     .join(' · ') || clinic.legalName || organization.name || 'Gestão Clínica';
@@ -146,15 +150,28 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
       )}
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-6 h-16">
-        {/* Zone 1: Clinic Brand Wordmark (White-Label) */}
-        <div className="flex items-center gap-3 shrink-0">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-6 h-16">
+        {/* Zone 1: Mobile Menu Toggle + Clinic Brand Wordmark (White-Label) */}
+        <div className="flex items-center gap-2.5 min-w-0">
+          {onToggleMobileSidebar && (
+            <button
+              type="button"
+              onClick={onToggleMobileSidebar}
+              aria-label="Abrir menu lateral"
+              className="md:hidden p-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 border border-slate-200 shrink-0"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          )}
           <ClinicBrandLogo
             variant="light"
             layout="horizontal"
             size="sm"
             showSubtitle
             subtitle={navbarSubtitle}
+            clinic={clinic}
+            organization={organization}
+            className="min-w-0 max-w-[260px] sm:max-w-sm"
           />
         </div>
 

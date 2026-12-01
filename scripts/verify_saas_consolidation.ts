@@ -39,6 +39,15 @@ import {
   translatePasswordResetError,
   validatePasswordPolicy,
 } from '../src/services/passwordRecoveryUtils';
+import {
+  CLINIC_BRANDING_BUCKET,
+  MAX_CLINIC_LOGO_BYTES,
+  appendCacheBuster,
+  extractClinicBrandingStoragePath,
+  isPathScopedToOrganization,
+  isValidExternalLogoUrl,
+  validateClinicLogoFile,
+} from '../src/services/clinicBrandingService';
 
 function makeJwt(payload: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -1441,6 +1450,187 @@ async function runTests() {
         clinicLoginCode.includes('clearResetQueryParam'),
       true,
       'ClinicLoginScreen deve abrir modo de recuperação quando acionado via /login?reset=1'
+    );
+  }
+
+  // 18. Persistência e Sincronização Global da Identidade Visual, Logotipo, Storage & Filiais
+  {
+    const brandingMigrationPath = path.join(
+      root,
+      'supabase/migrations/20261201000000_clinic_branding_storage_and_identity_sync.sql'
+    );
+    assert.equal(
+      fs.existsSync(brandingMigrationPath),
+      true,
+      'Migration 20261201000000_clinic_branding_storage_and_identity_sync.sql must exist'
+    );
+    const brandingSql = fs.readFileSync(brandingMigrationPath, 'utf8');
+
+    // 18.1 Bucket & RLS + RPC pública segura
+    assert.equal(
+      brandingSql.includes(`'${CLINIC_BRANDING_BUCKET}'`) &&
+        brandingSql.includes('5242880') &&
+        brandingSql.includes("'image/png', 'image/jpeg', 'image/webp'") &&
+        brandingSql.includes('NexClin public clinic-branding select') &&
+        brandingSql.includes('NexClin tenant clinic-branding insert') &&
+        brandingSql.includes('NexClin tenant clinic-branding update') &&
+        brandingSql.includes('NexClin tenant clinic-branding delete') &&
+        brandingSql.includes('medsync_get_public_clinic_identity'),
+      true,
+      'Migration 20261201000000 deve provisionar bucket clinic-branding, políticas Storage isoladas por organização e RPC pública sem segredos'
+    );
+    assert.equal(
+      brandingSql.includes('Websites tenant or published read') &&
+        brandingSql.includes('Websites tenant write access') &&
+        brandingSql.includes('"Branches write access"') &&
+        brandingSql.includes('Clinics tenant read') &&
+        brandingSql.includes('Clinics tenant write'),
+      true,
+      'Migration 20261201000000 deve garantir RLS de websites, branches e clinics para o tenant autenticado'
+    );
+    assert.equal(
+      /megaapi_token|megaapi_instance_key|megaapi_instance_url/i.test(
+        brandingSql.slice(brandingSql.indexOf('medsync_get_public_clinic_identity'))
+      ),
+      false,
+      'RPC pública medsync_get_public_clinic_identity não pode retornar credenciais megaapi'
+    );
+
+    // 18.2 Validação unitária do serviço clinicBrandingService
+    assert.equal(
+      validateClinicLogoFile({ name: 'logo.png', type: 'image/png', size: 120_000 }).valid,
+      true
+    );
+    assert.equal(
+      validateClinicLogoFile({ name: 'logo.jpg', type: 'image/jpeg', size: 250_000 }).valid,
+      true
+    );
+    assert.equal(
+      validateClinicLogoFile({ name: 'logo.webp', type: 'image/webp', size: 300_000 }).valid,
+      true
+    );
+    assert.equal(
+      validateClinicLogoFile({ name: 'malicious.svg', type: 'image/svg+xml', size: 1024 }).valid,
+      false,
+      'SVG/script não deve ser permitido no upload de logotipo'
+    );
+    assert.equal(
+      validateClinicLogoFile({ name: 'huge.png', type: 'image/png', size: MAX_CLINIC_LOGO_BYTES + 1 }).valid,
+      false,
+      'Logotipo acima de 5 MB deve ser bloqueado'
+    );
+    assert.equal(isValidExternalLogoUrl('data:image/png;base64,AAAA'), false);
+    assert.equal(isValidExternalLogoUrl('https://cdn.example.com/logo.png'), true);
+
+    const busted = appendCacheBuster('https://xyz.supabase.co/storage/v1/object/public/clinic-branding/org/logo.png', 1733000000);
+    assert.equal(busted.includes('v=1733000000'), true, 'appendCacheBuster deve anexar ?v= para invalidar cache');
+
+    const extractedPath = extractClinicBrandingStoragePath(
+      'https://xyz.supabase.co/storage/v1/object/public/clinic-branding/22222222-2222-2222-2222-222222222222/logo_123.png?v=123'
+    );
+    assert.equal(
+      extractedPath,
+      '22222222-2222-2222-2222-222222222222/logo_123.png',
+      'extractClinicBrandingStoragePath deve extrair o path relativo limpo sem query string'
+    );
+    assert.equal(
+      isPathScopedToOrganization(extractedPath, '22222222-2222-2222-2222-222222222222'),
+      true
+    );
+    assert.equal(
+      isPathScopedToOrganization(extractedPath, NEWTON_MUREB_ORG_UUID),
+      false,
+      'isPathScopedToOrganization deve bloquear remoção de arquivos de outra clínica'
+    );
+
+    // 18.3 Verificação estrutural de persistência real, remoção segura e sincronização global
+    const clinicBrandingCode = fs.readFileSync(
+      path.join(root, 'src/services/clinicBrandingService.ts'),
+      'utf8'
+    );
+    const storageCode = fs.readFileSync(path.join(root, 'src/services/storage.ts'), 'utf8');
+    const tenantContextCode = fs.readFileSync(path.join(root, 'src/contexts/TenantContext.tsx'), 'utf8');
+    const clinicBrandLogoCode = fs.readFileSync(
+      path.join(root, 'src/components/ClinicBrandLogo.tsx'),
+      'utf8'
+    );
+    const clinicSettingsCode = fs.readFileSync(
+      path.join(root, 'src/modules/clinic/ClinicSettings.tsx'),
+      'utf8'
+    );
+    const navbarCode = fs.readFileSync(path.join(root, 'src/components/Navbar.tsx'), 'utf8');
+    const sidebarCode = fs.readFileSync(path.join(root, 'src/components/Sidebar.tsx'), 'utf8');
+    const appCode = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+    const docPrintCode = fs.readFileSync(
+      path.join(root, 'src/components/medical-documents/DocumentPrintModal.tsx'),
+      'utf8'
+    );
+    const websitePreviewCode = fs.readFileSync(
+      path.join(root, 'src/modules/website-builder/ClinicWebsitePreview.tsx'),
+      'utf8'
+    );
+    const patientPortalCode = fs.readFileSync(
+      path.join(root, 'src/modules/patient-portal/PatientPortal.tsx'),
+      'utf8'
+    );
+    const callDisplayCode = fs.readFileSync(
+      path.join(root, 'src/modules/call-panel/PublicAttendanceDisplayPage.tsx'),
+      'utf8'
+    );
+
+    // Upload seguro remove antigo somente após saveClinicToCloud ter sucesso
+    const savePos = clinicBrandingCode.indexOf('const saveRes = await StorageService.saveClinicToCloud');
+    const removePrevPos = clinicBrandingCode.indexOf('const previousPath = extractClinicBrandingStoragePath');
+    assert.equal(savePos > 0 && removePrevPos > savePos, true, 'Logo antigo só deve ser removido após persistência confirmada no DB');
+
+    assert.equal(
+      storageCode.includes('Logotipo em Base64 não pode ser gravado diretamente no banco de dados') &&
+        storageCode.includes('saveBranchToCloud') &&
+        storageCode.includes('medsync_get_public_clinic_identity') &&
+        storageCode.includes("new BroadcastChannel('nexclin-tenant-sync')"),
+      true,
+      'storage.ts deve rejeitar base64 binário no DB, persistir branches em public.branches e sincronizar via BroadcastChannel'
+    );
+
+    assert.equal(
+      clinicSettingsCode.includes('uploadClinicLogoToStorage') &&
+        clinicSettingsCode.includes('removeClinicLogo') &&
+        clinicSettingsCode.includes('saveBranchToCloud') &&
+        clinicSettingsCode.includes('openEditBranchModal') &&
+        !clinicSettingsCode.includes('readAsDataURL'),
+      true,
+      'ClinicSettings deve usar Supabase Storage (sem FileReader.readAsDataURL), exibir erros reais e persistir criação/edição de filiais'
+    );
+
+    assert.equal(
+      tenantContextCode.includes('refreshClinicFromCloud') &&
+        tenantContextCode.includes('BroadcastChannel') &&
+        tenantContextCode.includes("table: 'clinics'") &&
+        tenantContextCode.includes("table: 'branches'"),
+      true,
+      'TenantContext deve sincronizar alterações de clinics e branches via Realtime, storage e BroadcastChannel'
+    );
+
+    assert.equal(
+      clinicBrandLogoCode.includes('useOptionalTenant') &&
+        clinicBrandLogoCode.includes('setImgFailed(true)') &&
+        navbarCode.includes('clinic={clinic}') &&
+        sidebarCode.includes('clinic={clinic}') &&
+        sidebarCode.includes('isCollapsed') &&
+        appCode.includes('nexclin_sidebar_collapsed'),
+      true,
+      'Navbar, Sidebar (retrátil com persistência local) e ClinicBrandLogo devem consumir e reagir ao tenant ativo'
+    );
+
+    assert.equal(
+      docPrintCode.includes('window.print()') &&
+        docPrintCode.includes('isPreparingPrint') &&
+        docPrintCode.includes("img.addEventListener('load'") &&
+        websitePreviewCode.includes("table: 'branches'") &&
+        patientPortalCode.includes('hydrateStandalone') &&
+        callDisplayCode.includes('<ClinicBrandLogo'),
+      true,
+      'Impressão de documentos deve aguardar carregamento de imagens e Website, Portal e Painel de Chamada devem sincronizar marca e catálogo'
     );
   }
 

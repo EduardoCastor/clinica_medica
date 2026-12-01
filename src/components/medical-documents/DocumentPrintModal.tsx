@@ -68,6 +68,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
 }) => {
   const { organization, clinic, branches, activeBranch } = useTenant();
   const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
+  const [isPreparingPrint, setIsPreparingPrint] = useState(false);
 
   useEffect(() => {
     if (!isOpen || !document || typeof window === 'undefined') {
@@ -100,8 +101,36 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
     branches.find((b) => b.isHeadquarters) ||
     branches[0];
 
-  const handlePrint = () => {
-    window.print();
+  const handlePrint = async () => {
+    if (isPreparingPrint) return;
+    setIsPreparingPrint(true);
+    try {
+      const targetRoot = portalContainer || window.document;
+      const images = Array.from(targetRoot.querySelectorAll('img'));
+      if (images.length > 0) {
+        await Promise.race([
+          Promise.all(
+            images.map((img) => {
+              if (img.complete) return Promise.resolve();
+              return new Promise<void>((resolve) => {
+                const done = () => {
+                  img.removeEventListener('load', done);
+                  img.removeEventListener('error', done);
+                  resolve();
+                };
+                img.addEventListener('load', done);
+                img.addEventListener('error', done);
+              });
+            })
+          ),
+          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      }
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      window.print();
+    } finally {
+      setIsPreparingPrint(false);
+    }
   };
 
   const renderPrintableBody = () => (
@@ -212,15 +241,33 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
       <div className="print:hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4 overflow-y-auto">
         <div className="w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col my-6 max-h-[90vh]">
           {/* Modal Toolbar */}
-          <div className="bg-[#1E2024] text-white px-6 py-4 flex items-center justify-between border-b border-[#D4AF37]/30 shrink-0">
+          <div
+            className={`px-6 py-4 flex items-center justify-between border-b shrink-0 text-white ${
+              isMureb
+                ? 'bg-[#1E2024] border-[#D4AF37]/30'
+                : 'bg-slate-900 border-slate-700'
+            }`}
+          >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="p-2 bg-[#D4AF37]/15 text-[#E5C158] rounded-lg border border-[#D4AF37]/30 shrink-0">
+              <div
+                className={`p-2 rounded-lg border shrink-0 ${
+                  isMureb
+                    ? 'bg-[#D4AF37]/15 text-[#E5C158] border-[#D4AF37]/30'
+                    : 'bg-sky-500/15 text-sky-300 border-sky-400/30'
+                }`}
+              >
                 <Printer className="w-5 h-5" />
               </div>
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-white flex items-center gap-2 flex-wrap">
                   <span>Visualização de Impressão Oficial</span>
-                  <span className="text-[10px] font-semibold px-2 py-0.5 bg-[#D4AF37]/20 text-[#E5C158] rounded border border-[#D4AF37]/40">
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                      isMureb
+                        ? 'bg-[#D4AF37]/20 text-[#E5C158] border-[#D4AF37]/40'
+                        : 'bg-sky-500/20 text-sky-200 border-sky-400/40'
+                    }`}
+                  >
                     Padrão CFM & ANVISA
                   </span>
                 </h3>
@@ -234,11 +281,16 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={handlePrint}
-                className="px-4 py-2 text-xs font-semibold text-[#1E2024] bg-[#E5C158] hover:bg-[#D4AF37] rounded-xl shadow-xs transition flex items-center gap-1.5"
+                disabled={isPreparingPrint}
+                onClick={() => void handlePrint()}
+                className={`px-4 py-2 text-xs font-semibold rounded-xl shadow-xs transition flex items-center gap-1.5 disabled:opacity-60 ${
+                  isMureb
+                    ? 'text-[#1E2024] bg-[#E5C158] hover:bg-[#D4AF37]'
+                    : 'text-white bg-sky-600 hover:bg-sky-700'
+                }`}
               >
                 <Printer className="w-4 h-4" />
-                <span>Imprimir / Gerar PDF</span>
+                <span>{isPreparingPrint ? 'Preparando...' : 'Imprimir / Gerar PDF'}</span>
               </button>
               <button
                 type="button"
@@ -335,7 +387,9 @@ const PrescriptionCanvas: React.FC<{ prescription: Prescription } & CanvasProps>
           {prescription.items.map((item, index) => (
             <div
               key={item.id}
-              className="medsync-break-avoid pl-3 border-l-2 border-[#9A7B2C] space-y-1"
+              className={`medsync-break-avoid pl-3 border-l-2 space-y-1 ${
+                isNewtonMurebTenant(organization, clinic) ? 'border-[#9A7B2C]' : 'border-slate-400'
+              }`}
             >
               <div className="flex items-baseline justify-between font-bold text-slate-900 text-sm">
                 <span>
@@ -474,7 +528,11 @@ const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasPr
 
       {/* Title */}
       <div className="text-center py-4">
-        <h2 className="text-2xl font-black text-slate-900 uppercase tracking-wide border-b-2 border-[#D4AF37]/60 inline-block pb-1">
+        <h2
+          className={`text-2xl font-black text-slate-900 uppercase tracking-wide border-b-2 inline-block pb-1 ${
+            isNewtonMurebTenant(organization, clinic) ? 'border-[#D4AF37]/60' : 'border-slate-300'
+          }`}
+        >
           {getCertificateTitle()}
         </h2>
       </div>

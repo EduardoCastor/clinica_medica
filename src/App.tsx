@@ -65,6 +65,21 @@ const MainAppContent: React.FC = () => {
   const [isOnboardingWizardOpen, setIsOnboardingWizardOpen] = useState(false);
   const [isSubscriptionModalOpen, setIsSubscriptionModalOpen] = useState(false);
   const [onboardingAutoOpenedOrgId, setOnboardingAutoOpenedOrgId] = useState<string | null>(null);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem('nexclin_sidebar_collapsed') === 'true';
+  });
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+
+  const handleToggleSidebarCollapse = () => {
+    setIsSidebarCollapsed((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('nexclin_sidebar_collapsed', String(next));
+      }
+      return next;
+    });
+  };
 
   const firstAllowedTab = useMemo<ClinicTab>(() => {
     const first = MENU_DEFINITIONS.find((m) => canViewMenu(m.key));
@@ -276,6 +291,7 @@ const MainAppContent: React.FC = () => {
               <Navbar
                 onOpenSupabaseConfig={() => setIsSupabaseModalOpen(true)}
                 onOpenWebsitePreview={() => setIsWebsitePreviewModalOpen(true)}
+                onToggleMobileSidebar={() => setIsMobileSidebarOpen((v) => !v)}
               />
 
               <TrialStatusBanner
@@ -289,6 +305,10 @@ const MainAppContent: React.FC = () => {
                 <Sidebar
                   activeTab={activeClinicTab}
                   onTabChange={handleTabChange}
+                  isCollapsed={isSidebarCollapsed}
+                  onToggleCollapse={handleToggleSidebarCollapse}
+                  isMobileOpen={isMobileSidebarOpen}
+                  onCloseMobile={() => setIsMobileSidebarOpen(false)}
                 />
 
                 <section

@@ -423,7 +423,7 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
     setActionError('');
     setIsExporting(true);
     try {
-      const clinicTitle = clinic.tradeName || clinic.legalName || 'NexClin';
+      const clinicTitle = clinic.tradeName || clinic.legalName || organization.name || 'NexClin';
       if (activeTab === 'receivable') {
         await exportReceivablesToXlsx(visibleTransactions, clinicTitle);
       } else {
@@ -441,7 +441,7 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
     setActionError('');
     setIsExporting(true);
     try {
-      const clinicTitle = clinic.tradeName || clinic.legalName || 'NexClin';
+      const clinicTitle = clinic.tradeName || clinic.legalName || organization.name || 'NexClin';
       await exportConsolidatedFinancialToXlsx(
         filteredReceivablesForConsolidated,
         filteredPayablesForConsolidated,

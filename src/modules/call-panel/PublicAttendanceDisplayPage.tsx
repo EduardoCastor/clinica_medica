@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
+import { ClinicBrandLogo } from '../../components/ClinicBrandLogo';
 import { ClinicLoginScreen } from '../clinic/ClinicLoginScreen';
 import { StorageService } from '../../services/storage';
 import { getSupabase } from '../../services/supabaseClient';
@@ -978,15 +979,18 @@ export const PublicAttendanceDisplayPage: React.FC = () => {
           callHighlightActive ? 'bg-emerald-50/90' : 'bg-white'
         }`}
       >
-        {/* Identificação discreta da clínica + status de conexão + ATIVAR SOM + Tela Cheia */}
+        {/* Identificação da clínica com logotipo sincronizado + status de conexão + ATIVAR SOM + Tela Cheia */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 min-w-0">
-            <span className="text-sm sm:text-base font-extrabold tracking-tight text-slate-800 truncate">
-              {clinic.tradeName || organization.name}
-            </span>
-            <span className="text-xs sm:text-sm font-semibold text-slate-400">
-              {scopeDescription}
-            </span>
+          <div className="flex items-center gap-3 min-w-0">
+            <ClinicBrandLogo
+              variant="light"
+              layout="horizontal"
+              size="sm"
+              showSubtitle
+              subtitle={scopeDescription}
+              clinic={clinic}
+              organization={organization}
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
