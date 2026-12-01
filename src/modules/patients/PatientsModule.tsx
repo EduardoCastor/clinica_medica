@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   Plus,
@@ -11,23 +11,31 @@ import {
   Loader2,
   AlertTriangle,
   RefreshCw,
+  UserX,
+  UserCheck,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ArrowUpDown,
 } from 'lucide-react';
 import { Patient } from '../../types';
-import { StorageService } from '../../services/storage';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { PatientFormModal } from './PatientFormModal';
 import { PatientDetailsModal } from './PatientDetailsModal';
+import { PatientStatusModal } from './PatientStatusModal';
 
 interface PatientsModuleProps {
   onNavigateToSchedule?: (patient: Patient) => void;
   onNavigateToRecord?: (patient: Patient) => void;
 }
 
+const PAGE_SIZE = 20;
+
 const isInteractiveTarget = (target: EventTarget | null): boolean => {
   if (!(target instanceof HTMLElement)) return false;
-  return Boolean(target.closest('button, a, input, select, textarea, [role="button"]'));
+  return Boolean(target.closest('button, a, input, select, textarea, [role="button"], [role="switch"]'));
 };
 
 export const PatientsModule: React.FC<PatientsModuleProps> = ({
@@ -41,11 +49,13 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
     currentRole,
     canCreateInMenu,
     canEditInMenu,
+    canAdminMenu,
     canViewMenu,
     canConsultMenu,
   } = useAuth();
   const canCreatePatient = canCreateInMenu('patients');
   const canEditPatient = canEditInMenu('patients');
+  const canManagePatientStatus = canAdminMenu('patients');
   const canOpenMedicalRecords = canViewMenu('medical_records') || canConsultMenu('medical_records');
   const canOpenAppointments = canViewMenu('appointments');
 
@@ -54,17 +64,37 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
   const [syncError, setSyncError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [sharingFilter, setSharingFilter] = useState<string>('all');
+  const [showInactive, setShowInactive] = useState(false);
+  const [sortBy, setSortBy] = useState<'recent' | 'name_asc' | 'name_desc'>('recent');
+  const [currentPage, setCurrentPage] = useState(1);
 
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [selectedPatientForEdit, setSelectedPatientForEdit] = useState<Patient | null>(null);
   const [selectedPatientForDetails, setSelectedPatientForDetails] = useState<Patient | null>(null);
 
-  const loadPatients = async () => {
+  const [statusModalState, setStatusModalState] = useState<{
+    isOpen: boolean;
+    mode: 'inactivate' | 'reactivate';
+    patient: Patient | null;
+  }>({
+    isOpen: false,
+    mode: 'inactivate',
+    patient: null,
+  });
+
+  const [statusFeedback, setStatusFeedback] = useState<{
+    type: 'success' | 'info';
+    message: string;
+  } | null>(null);
+
+  const loadPatients = async (includeInactiveFlag = showInactive) => {
     setIsLoadingPatients(true);
     setSyncError('');
     try {
-      const res = await ClinicalCloudService.fetchPatientsFromCloud(activeBranchId);
+      const res = await ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, {
+        includeInactive: includeInactiveFlag,
+      });
       setPatients(res.patients);
       if (res.error) {
         setSyncError(res.error);
@@ -80,7 +110,9 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
     let cancelled = false;
     setIsLoadingPatients(true);
     setSyncError('');
-    ClinicalCloudService.fetchPatientsFromCloud(activeBranchId)
+    ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, {
+      includeInactive: showInactive,
+    })
       .then((res) => {
         if (cancelled) return;
         setPatients(res.patients);
@@ -92,13 +124,17 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeBranchId]);
+  }, [activeBranchId, showInactive]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, sharingFilter, showInactive, sortBy, activeBranchId]);
 
   const refreshList = (savedPatient?: Patient) => {
     if (savedPatient) {
       setSelectedPatientId(savedPatient.id);
     }
-    void loadPatients();
+    void loadPatients(showInactive);
   };
 
   const openEditModal = (patient: Patient) => {
@@ -106,6 +142,45 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
     setSelectedPatientId(patient.id);
     setSelectedPatientForEdit(patient);
     setIsFormOpen(true);
+  };
+
+  const openStatusModal = (patient: Patient, mode: 'inactivate' | 'reactivate') => {
+    if (!canManagePatientStatus) return;
+    setSelectedPatientId(patient.id);
+    setStatusModalState({
+      isOpen: true,
+      mode,
+      patient,
+    });
+  };
+
+  const handlePatientStatusChanged = (
+    updatedPatient: Patient,
+    action: 'inactivated' | 'reactivated'
+  ) => {
+    setPatients((prev) => {
+      if (action === 'inactivated' && !showInactive) {
+        return prev.filter((item) => item.id !== updatedPatient.id);
+      }
+      return prev.map((item) => (item.id === updatedPatient.id ? updatedPatient : item));
+    });
+
+    if (selectedPatientForDetails?.id === updatedPatient.id) {
+      setSelectedPatientForDetails(updatedPatient);
+    }
+    if (action === 'inactivated' && !showInactive && selectedPatientId === updatedPatient.id) {
+      setSelectedPatientId(null);
+    }
+
+    setStatusFeedback({
+      type: action === 'inactivated' ? 'info' : 'success',
+      message:
+        action === 'inactivated'
+          ? `Paciente "${updatedPatient.fullName}" inativado com sucesso. Todos os dados e histórico clínico permanecem preservados.`
+          : `Paciente "${updatedPatient.fullName}" reativado com sucesso e disponível novamente para novos atendimentos.`,
+    });
+
+    void loadPatients(showInactive);
   };
 
   const handleRowClick = (e: React.MouseEvent, patient: Patient) => {
@@ -130,42 +205,72 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
     }
   };
 
-  const filteredPatients = patients.filter(p => {
-    if (
-      currentRole !== 'super_admin' &&
-      currentRole !== 'clinic_admin' &&
-      currentUser.authorizedBranchIds &&
-      currentUser.authorizedBranchIds.length > 0 &&
-      p.sharingMode !== 'model_b_shared'
-    ) {
-      const allowedSet = new Set(currentUser.authorizedBranchIds);
-      const hasBranchMatch =
-        allowedSet.has(p.originBranchId) ||
-        (p.authorizedBranchIds || []).some((bid) => allowedSet.has(bid));
-      if (!hasBranchMatch) return false;
+  const filteredPatients = useMemo(() => {
+    const base = patients.filter((p) => {
+      if (!showInactive && p.isActive === false) return false;
+
+      if (
+        currentRole !== 'super_admin' &&
+        currentRole !== 'clinic_admin' &&
+        currentUser.authorizedBranchIds &&
+        currentUser.authorizedBranchIds.length > 0 &&
+        p.sharingMode !== 'model_b_shared'
+      ) {
+        const allowedSet = new Set(currentUser.authorizedBranchIds);
+        const hasBranchMatch =
+          allowedSet.has(p.originBranchId) ||
+          (p.authorizedBranchIds || []).some((bid) => allowedSet.has(bid));
+        if (!hasBranchMatch) return false;
+      }
+
+      if (sharingFilter !== 'all' && p.sharingMode !== sharingFilter) return false;
+
+      if (searchQuery) {
+        const q = searchQuery.toLowerCase().replace(/\D/g, '');
+        const qText = searchQuery.toLowerCase();
+        const matchName = p.fullName.toLowerCase().includes(qText);
+        const matchSocial = (p.socialName || '').toLowerCase().includes(qText);
+        const matchCpf = q.length > 0 && p.documentCpf.replace(/\D/g, '').includes(q);
+        const matchPhone = q.length > 0 && p.phone.replace(/\D/g, '').includes(q);
+        if (!matchName && !matchSocial && !matchCpf && !matchPhone) return false;
+      }
+      return true;
+    });
+
+    if (sortBy === 'name_asc') {
+      return [...base].sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-BR'));
     }
-    if (sharingFilter !== 'all' && p.sharingMode !== sharingFilter) return false;
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase().replace(/\D/g, '');
-      const qText = searchQuery.toLowerCase();
-      const matchName = p.fullName.toLowerCase().includes(qText);
-      const matchCpf = q.length > 0 && p.documentCpf.replace(/\D/g, '').includes(q);
-      const matchPhone = q.length > 0 && p.phone.replace(/\D/g, '').includes(q);
-      if (!matchName && !matchCpf && !matchPhone) return false;
+    if (sortBy === 'name_desc') {
+      return [...base].sort((a, b) => b.fullName.localeCompare(a.fullName, 'pt-BR'));
     }
-    return true;
-  });
+    return base;
+  }, [patients, showInactive, currentRole, currentUser.authorizedBranchIds, sharingFilter, searchQuery, sortBy]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredPatients.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedPatients = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredPatients.slice(start, start + PAGE_SIZE);
+  }, [filteredPatients, safePage]);
+
+  const activeCount = useMemo(
+    () => patients.filter((p) => p.isActive !== false).length,
+    [patients]
+  );
+  const inactiveCount = useMemo(
+    () => patients.filter((p) => p.isActive === false).length,
+    [patients]
+  );
 
   const selectedPatient =
-    filteredPatients.find(p => p.id === selectedPatientId) ||
-    patients.find(p => p.id === selectedPatientId) ||
+    filteredPatients.find((p) => p.id === selectedPatientId) ||
+    patients.find((p) => p.id === selectedPatientId) ||
     null;
 
   const stickyOffsetClass = isImpersonating ? 'top-[6.25rem]' : 'top-[4.25rem]';
 
   return (
     <div className="space-y-5">
-
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200">
         <div>
@@ -175,18 +280,22 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
             </h1>
             <span className="text-xs font-semibold text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-full border border-sky-200 inline-flex items-center gap-1.5">
               {isLoadingPatients && <Loader2 className="w-3 h-3 animate-spin" />}
-              <span>{patients.length} Pacientes Cadastrados</span>
+              <span>
+                {showInactive
+                  ? `${activeCount} Ativos · ${inactiveCount} Inativos`
+                  : `${activeCount} Pacientes Ativos`}
+              </span>
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Cadastro completo, controle de duplicidades por CPF e regras de compartilhamento entre filiais.
+            Cadastro completo, controle de duplicidades por CPF, compartilhamento entre filiais e gestão de ciclo de vida sem perda de histórico.
           </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => void loadPatients()}
+            onClick={() => void loadPatients(showInactive)}
             disabled={isLoadingPatients}
             title="Atualizar lista de pacientes"
             className="p-2 text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl transition disabled:opacity-50"
@@ -210,6 +319,34 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
         </div>
       </div>
 
+      {statusFeedback && (
+        <div
+          role="status"
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+            statusFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-slate-100 border-slate-300 text-slate-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {statusFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <UserX className="w-4 h-4 text-slate-700 shrink-0" />
+            )}
+            <span className="font-medium">{statusFeedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusFeedback(null)}
+            aria-label="Fechar aviso"
+            className="p-1 text-slate-500 hover:text-slate-800 rounded-lg"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {syncError && (
         <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -218,7 +355,7 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => void loadPatients()}
+            onClick={() => void loadPatients(showInactive)}
             className="px-2.5 py-1 text-[11px] font-semibold bg-white border border-rose-300 text-rose-700 rounded-lg hover:bg-rose-100 shrink-0"
           >
             Tentar novamente
@@ -226,9 +363,8 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
         </div>
       )}
 
-      {/* Filter and Search Bar */}
-      <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-
+      {/* Filter, Search and Show Inactive Switch */}
+      <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
         <div className="relative flex-1 max-w-md">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
           <input
@@ -241,7 +377,29 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
           />
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Switch Exibir pacientes inativos (Padrão: DESLIGADA) */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showInactive}
+            onClick={() => setShowInactive((prev) => !prev)}
+            className={`inline-flex items-center gap-2.5 px-3 py-2 rounded-xl border text-xs font-semibold transition ${
+              showInactive
+                ? 'bg-slate-800 text-white border-slate-800 shadow-xs'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            <span
+              className={`w-8 h-4.5 rounded-full p-0.5 transition-colors flex items-center ${
+                showInactive ? 'bg-sky-500 justify-end' : 'bg-slate-300 justify-start'
+              }`}
+            >
+              <span className="w-3.5 h-3.5 rounded-full bg-white shadow-xs" />
+            </span>
+            <span>Exibir pacientes inativos</span>
+          </button>
+
           <select
             aria-label="Filtrar por modelo de compartilhamento"
             value={sharingFilter}
@@ -252,8 +410,21 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
             <option value="model_b_shared">Modelo B: Compartilhado entre Filiais</option>
             <option value="model_a_exclusive">Modelo A: Exclusivo da Filial</option>
           </select>
-        </div>
 
+          <div className="relative flex items-center">
+            <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+            <select
+              aria-label="Ordenar pacientes"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'recent' | 'name_asc' | 'name_desc')}
+              className="pl-8 pr-3 py-2 text-xs border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-sky-500 font-medium text-slate-700"
+            >
+              <option value="recent">Mais recentes</option>
+              <option value="name_asc">Nome (A-Z)</option>
+              <option value="name_desc">Nome (Z-A)</option>
+            </select>
+          </div>
+        </div>
       </div>
 
       {/* Sticky Selected Patient Actions Bar (Always visible without scrolling) */}
@@ -261,18 +432,36 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
         <div
           role="region"
           aria-label={`Ações para o paciente selecionado ${selectedPatient.fullName}`}
-          className={`sticky ${stickyOffsetClass} z-30 p-3 sm:px-4 bg-white/95 backdrop-blur-md rounded-2xl border border-sky-300 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3`}
+          className={`sticky ${stickyOffsetClass} z-30 p-3 sm:px-4 backdrop-blur-md rounded-2xl border shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            selectedPatient.isActive === false
+              ? 'bg-slate-100/95 border-slate-400'
+              : 'bg-white/95 border-sky-300'
+          }`}
         >
           <div className="min-w-0 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-sky-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
-              {selectedPatient.fullName.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase()}
+            <div
+              className={`w-9 h-9 rounded-xl text-white font-bold text-xs flex items-center justify-center shrink-0 ${
+                selectedPatient.isActive === false ? 'bg-slate-600' : 'bg-sky-600'
+              }`}
+            >
+              {selectedPatient.fullName.split(' ').map((n) => n[0]).slice(0, 2).join('').toUpperCase()}
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded">
                   Selecionado
                 </span>
-                <span className="text-sm font-bold text-slate-900 truncate">
+                {selectedPatient.isActive === false && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-700 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                    <UserX className="w-3 h-3" />
+                    <span>INATIVO</span>
+                  </span>
+                )}
+                <span
+                  className={`text-sm font-bold truncate ${
+                    selectedPatient.isActive === false ? 'text-slate-600' : 'text-slate-900'
+                  }`}
+                >
                   {selectedPatient.fullName}
                 </span>
                 {selectedPatient.allergies && selectedPatient.allergies.length > 0 && (
@@ -322,6 +511,28 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                 <FileText className="w-3.5 h-3.5" />
                 <span>Prontuário (PEP)</span>
               </button>
+            )}
+
+            {canManagePatientStatus && (
+              selectedPatient.isActive === false ? (
+                <button
+                  type="button"
+                  onClick={() => openStatusModal(selectedPatient, 'reactivate')}
+                  className="px-3 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-xs transition flex items-center gap-1.5"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>Reativar Paciente</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => openStatusModal(selectedPatient, 'inactivate')}
+                  className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-200 hover:bg-slate-300 border border-slate-300 rounded-xl transition flex items-center gap-1.5"
+                >
+                  <UserX className="w-3.5 h-3.5" />
+                  <span>Inativar Paciente</span>
+                </button>
+              )
             )}
 
             <button
@@ -382,42 +593,63 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                     </span>
                   </td>
                 </tr>
-              ) : filteredPatients.length === 0 ? (
+              ) : paginatedPatients.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-slate-400">
                     {patients.length === 0
-                      ? 'Nenhum paciente cadastrado nesta unidade ainda.'
+                      ? 'Nenhum paciente ativo cadastrado nesta unidade ainda.'
                       : 'Nenhum paciente localizado com os filtros selecionados.'}
                   </td>
                 </tr>
               ) : (
-                filteredPatients.map((p) => {
-                  const branch = branches.find(b => b.id === p.originBranchId);
+                paginatedPatients.map((p) => {
+                  const branch = branches.find((b) => b.id === p.originBranchId);
                   const isSelected = selectedPatientId === p.id;
+                  const isInactive = p.isActive === false;
                   return (
                     <tr
                       key={p.id}
                       tabIndex={0}
                       aria-selected={isSelected}
-                      aria-label={`Paciente ${p.fullName}, CPF ${p.documentCpf}. Pressione Enter para selecionar ou F2 para editar.`}
+                      aria-label={`Paciente ${p.fullName}${isInactive ? ' (INATIVO)' : ''}, CPF ${p.documentCpf}. Pressione Enter para selecionar ou F2 para editar.`}
                       title="Clique para selecionar · Duplo clique ou F2 para editar"
                       onClick={(e) => handleRowClick(e, p)}
                       onDoubleClick={(e) => handleRowDoubleClick(e, p)}
                       onKeyDown={(e) => handleRowKeyDown(e, p)}
                       className={`group cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 ${
-                        isSelected
-                          ? 'bg-sky-50/90'
-                          : 'bg-white hover:bg-slate-50/80'
+                        isInactive
+                          ? isSelected
+                            ? 'bg-slate-200/90'
+                            : 'bg-slate-100/90 hover:bg-slate-200/60'
+                          : isSelected
+                            ? 'bg-sky-50/90'
+                            : 'bg-white hover:bg-slate-50/80'
                       }`}
                     >
-
                       {/* Name & Clinical Tags */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <span className={`font-bold ${isSelected ? 'text-sky-950' : 'text-slate-900'}`}>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`font-bold ${
+                              isInactive
+                                ? 'text-slate-600'
+                                : isSelected
+                                  ? 'text-sky-950'
+                                  : 'text-slate-900'
+                            }`}
+                          >
                             {p.fullName}
                           </span>
-                          {canEditPatient && (
+                          {isInactive && (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-slate-700 text-white border border-slate-800"
+                              title={p.deactivationReason || 'Paciente inativo'}
+                            >
+                              <UserX className="w-3 h-3" />
+                              <span>INATIVO</span>
+                            </span>
+                          )}
+                          {canEditPatient && !isInactive && (
                             <span
                               className={`inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded transition-opacity ${
                                 isSelected
@@ -430,23 +662,38 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                             </span>
                           )}
                           {p.allergies && p.allergies.length > 0 && (
-                            <span className="text-[10px] bg-rose-100 text-rose-700 font-bold px-1.5 py-0.5 rounded border border-rose-200" title={`Alergias: ${p.allergies.join(', ')}`}>
+                            <span
+                              className="text-[10px] bg-rose-100 text-rose-700 font-bold px-1.5 py-0.5 rounded border border-rose-200"
+                              title={`Alergias: ${p.allergies.join(', ')}`}
+                            >
                               ⚠️ {p.allergies.length} Alergia(s)
                             </span>
                           )}
                         </div>
                         {p.socialName && (
-                          <div className="text-[11px] text-sky-700 italic">Nome Social: {p.socialName}</div>
+                          <div className={`text-[11px] italic ${isInactive ? 'text-slate-500' : 'text-sky-700'}`}>
+                            Nome Social: {p.socialName}
+                          </div>
                         )}
-                        <span className="text-[11px] text-slate-500">
-                          {p.birthDate ? `${new Date(p.birthDate + 'T00:00:00').toLocaleDateString('pt-BR')} · ${p.gender}` : p.gender}
+                        <span className="text-[11px] text-slate-500 block">
+                          {p.birthDate
+                            ? `${new Date(p.birthDate + 'T00:00:00').toLocaleDateString('pt-BR')} · ${p.gender}`
+                            : p.gender}
                           {p.bloodType && p.bloodType !== 'desconhecido' && ` · Tipo ${p.bloodType}`}
                         </span>
+                        {isInactive && p.deactivatedAt && (
+                          <span className="text-[10px] text-slate-500 block mt-0.5">
+                            Inativado em {new Date(p.deactivatedAt).toLocaleDateString('pt-BR')}
+                            {p.deactivatedByName ? ` por ${p.deactivatedByName}` : ''}
+                          </span>
+                        )}
                       </td>
 
                       {/* CPF & Convênio */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="font-mono text-slate-700 font-medium">{p.documentCpf}</div>
+                        <div className={`font-mono font-medium ${isInactive ? 'text-slate-500' : 'text-slate-700'}`}>
+                          {p.documentCpf}
+                        </div>
                         <span className="text-[10px] text-slate-500">
                           {p.healthPlanType === 'convenio' ? `${p.healthPlanOperator || 'Convênio'}` : 'Particular'}
                         </span>
@@ -454,14 +701,16 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
 
                       {/* Contact */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span className="text-slate-800 font-medium block">{p.phone}</span>
+                        <span className={`font-medium block ${isInactive ? 'text-slate-600' : 'text-slate-800'}`}>
+                          {p.phone}
+                        </span>
                         <span className="text-[11px] text-slate-400 block">{p.email || 'Sem e-mail'}</span>
                       </td>
 
                       {/* Branch */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5 text-slate-800 font-medium">
-                          <MapPin className="w-3.5 h-3.5 text-sky-600" />
+                        <div className={`flex items-center gap-1.5 font-medium ${isInactive ? 'text-slate-600' : 'text-slate-800'}`}>
+                          <MapPin className={`w-3.5 h-3.5 ${isInactive ? 'text-slate-500' : 'text-sky-600'}`} />
                           <span>{branch?.name || 'Matriz'}</span>
                         </div>
                       </td>
@@ -469,7 +718,13 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                       {/* Sharing Mode */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         {p.sharingMode === 'model_b_shared' ? (
-                          <span className="text-xs font-semibold text-teal-700 bg-teal-50 px-2.5 py-0.5 rounded-full border border-teal-200">
+                          <span
+                            className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${
+                              isInactive
+                                ? 'text-slate-600 bg-slate-200/80 border-slate-300'
+                                : 'text-teal-700 bg-teal-50 border-teal-200'
+                            }`}
+                          >
                             Modelo B: Compartilhado
                           </span>
                         ) : (
@@ -482,9 +737,13 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                       {/* Actions (Sticky Right so Editar never scrolls off-screen horizontally) */}
                       <td
                         className={`py-3.5 px-4 text-right whitespace-nowrap sticky right-0 border-l transition-colors ${
-                          isSelected
-                            ? 'bg-sky-50 border-sky-200'
-                            : 'bg-white group-hover:bg-slate-50 border-slate-100'
+                          isInactive
+                            ? isSelected
+                              ? 'bg-slate-200 border-slate-300'
+                              : 'bg-slate-100 group-hover:bg-slate-200/70 border-slate-200'
+                            : isSelected
+                              ? 'bg-sky-50 border-sky-200'
+                              : 'bg-white group-hover:bg-slate-50 border-slate-100'
                         }`}
                       >
                         <div className="flex items-center justify-end gap-1.5">
@@ -539,9 +798,41 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                               <span>Editar</span>
                             </button>
                           )}
+
+                          {canManagePatientStatus && (
+                            isInactive ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openStatusModal(p, 'reactivate');
+                                }}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                aria-label={`Reativar paciente ${p.fullName}`}
+                                className="px-2.5 py-1 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition flex items-center gap-1"
+                              >
+                                <UserCheck className="w-3 h-3" />
+                                <span>Reativar</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openStatusModal(p, 'inactivate');
+                                }}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                aria-label={`Inativar paciente ${p.fullName}`}
+                                title="Inativar Paciente"
+                                className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition flex items-center gap-1"
+                              >
+                                <UserX className="w-3 h-3" />
+                                <span>Inativar</span>
+                              </button>
+                            )
+                          )}
                         </div>
                       </td>
-
                     </tr>
                   );
                 })
@@ -558,35 +849,52 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
             <Loader2 className="w-4 h-4 animate-spin text-sky-600" />
             <span>Carregando pacientes...</span>
           </div>
-        ) : filteredPatients.length === 0 ? (
+        ) : paginatedPatients.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400">
             {patients.length === 0
-              ? 'Nenhum paciente cadastrado nesta unidade ainda.'
+              ? 'Nenhum paciente ativo cadastrado nesta unidade ainda.'
               : 'Nenhum paciente localizado com os filtros selecionados.'}
           </div>
         ) : (
-          filteredPatients.map((p) => {
-            const branch = branches.find(b => b.id === p.originBranchId);
+          paginatedPatients.map((p) => {
+            const branch = branches.find((b) => b.id === p.originBranchId);
             const isSelected = selectedPatientId === p.id;
+            const isInactive = p.isActive === false;
             return (
               <div
                 key={p.id}
                 tabIndex={0}
                 aria-selected={isSelected}
-                aria-label={`Paciente ${p.fullName}, CPF ${p.documentCpf}. Pressione Enter para selecionar ou F2 para editar.`}
+                aria-label={`Paciente ${p.fullName}${isInactive ? ' (INATIVO)' : ''}, CPF ${p.documentCpf}. Pressione Enter para selecionar ou F2 para editar.`}
                 onClick={(e) => handleRowClick(e, p)}
                 onDoubleClick={(e) => handleRowDoubleClick(e, p)}
                 onKeyDown={(e) => handleRowKeyDown(e, p)}
                 className={`rounded-2xl border p-4 shadow-xs transition-colors cursor-pointer space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
-                  isSelected
-                    ? 'bg-sky-50/70 border-sky-300'
-                    : 'bg-white border-slate-200 hover:bg-slate-50/60'
+                  isInactive
+                    ? isSelected
+                      ? 'bg-slate-200/90 border-slate-400'
+                      : 'bg-slate-100/95 border-slate-300 hover:bg-slate-200/70'
+                    : isSelected
+                      ? 'bg-sky-50/70 border-sky-300'
+                      : 'bg-white border-slate-200 hover:bg-slate-50/60'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-bold text-sm text-slate-900">{p.fullName}</span>
+                      <span
+                        className={`font-bold text-sm ${
+                          isInactive ? 'text-slate-600' : 'text-slate-900'
+                        }`}
+                      >
+                        {p.fullName}
+                      </span>
+                      {isInactive && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-slate-700 text-white border border-slate-800">
+                          <UserX className="w-3 h-3" />
+                          <span>INATIVO</span>
+                        </span>
+                      )}
                       {p.allergies && p.allergies.length > 0 && (
                         <span className="text-[10px] bg-rose-100 text-rose-700 font-bold px-1.5 py-0.5 rounded border border-rose-200">
                           ⚠️ {p.allergies.length} Alergia(s)
@@ -594,16 +902,26 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                       )}
                     </div>
                     {p.socialName && (
-                      <div className="text-[11px] text-sky-700 italic">Nome Social: {p.socialName}</div>
+                      <div className={`text-[11px] italic ${isInactive ? 'text-slate-500' : 'text-sky-700'}`}>
+                        Nome Social: {p.socialName}
+                      </div>
                     )}
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      {p.birthDate ? `${new Date(p.birthDate + 'T00:00:00').toLocaleDateString('pt-BR')} · ${p.gender}` : p.gender}
+                      {p.birthDate
+                        ? `${new Date(p.birthDate + 'T00:00:00').toLocaleDateString('pt-BR')} · ${p.gender}`
+                        : p.gender}
                       {p.bloodType && p.bloodType !== 'desconhecido' && ` · Tipo ${p.bloodType}`}
                     </p>
                   </div>
 
                   {p.sharingMode === 'model_b_shared' ? (
-                    <span className="text-[10px] font-semibold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-200 shrink-0">
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ${
+                        isInactive
+                          ? 'text-slate-600 bg-slate-200 border-slate-300'
+                          : 'text-teal-700 bg-teal-50 border-teal-200'
+                      }`}
+                    >
                       Compartilhado
                     </span>
                   ) : (
@@ -613,11 +931,13 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 pt-2 border-t border-slate-100">
+                <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 pt-2 border-t border-slate-200/70">
                   <div>
                     <span className="text-slate-400 block">CPF / Modalidade</span>
                     <span className="font-mono font-medium text-slate-800 block">{p.documentCpf}</span>
-                    <span>{p.healthPlanType === 'convenio' ? `${p.healthPlanOperator || 'Convênio'}` : 'Particular'}</span>
+                    <span>
+                      {p.healthPlanType === 'convenio' ? `${p.healthPlanOperator || 'Convênio'}` : 'Particular'}
+                    </span>
                   </div>
                   <div>
                     <span className="text-slate-400 block">Contato / Filial</span>
@@ -629,7 +949,7 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 pt-2 border-t border-slate-100 flex-wrap">
+                <div className="flex items-center gap-2 pt-2 border-t border-slate-200/70 flex-wrap">
                   {canEditPatient && (
                     <button
                       type="button"
@@ -639,7 +959,7 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                       }}
                       onDoubleClick={(e) => e.stopPropagation()}
                       aria-label={`Editar cadastro de ${p.fullName}`}
-                      className="flex-1 min-w-[110px] px-3 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl transition flex items-center justify-center gap-1.5"
+                      className="flex-1 min-w-[100px] px-3 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl transition flex items-center justify-center gap-1.5"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                       <span>Editar</span>
@@ -655,7 +975,7 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                     }}
                     onDoubleClick={(e) => e.stopPropagation()}
                     aria-label={`Ver cadastro completo de ${p.fullName}`}
-                    className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition flex items-center justify-center gap-1"
+                    className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-200/70 hover:bg-slate-200 rounded-xl transition flex items-center justify-center gap-1"
                   >
                     <Eye className="w-3.5 h-3.5" />
                     <span>Cadastro</span>
@@ -676,12 +996,71 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                       <span>PEP</span>
                     </button>
                   )}
+
+                  {canManagePatientStatus && (
+                    isInactive ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openStatusModal(p, 'reactivate');
+                        }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        className="px-3 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition flex items-center justify-center gap-1"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>Reativar</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openStatusModal(p, 'inactivate');
+                        }}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-200 hover:bg-slate-300 rounded-xl transition flex items-center justify-center gap-1"
+                      >
+                        <UserX className="w-3.5 h-3.5" />
+                        <span>Inativar</span>
+                      </button>
+                    )
+                  )}
                 </div>
               </div>
             );
           })
         )}
       </div>
+
+      {/* Pagination Bar (when needed) */}
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between px-4 py-3 bg-white rounded-2xl border border-slate-200 text-xs text-slate-600">
+          <span>
+            Página <strong>{safePage}</strong> de <strong>{totalPages}</strong> ({filteredPatients.length} pacientes)
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>Anterior</span>
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 inline-flex items-center gap-1"
+            >
+              <span>Próxima</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Patient Form Modal */}
       <PatientFormModal
@@ -707,8 +1086,18 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
             ? (p) => onNavigateToRecord(p)
             : undefined
         }
+        onStatusChanged={handlePatientStatusChanged}
       />
 
+      {/* Patient Inactivation / Reactivation Confirmation Modal */}
+      <PatientStatusModal
+        isOpen={statusModalState.isOpen}
+        mode={statusModalState.mode}
+        patient={statusModalState.patient}
+        onClose={() => setStatusModalState((prev) => ({ ...prev, isOpen: false }))}
+        onSuccess={handlePatientStatusChanged}
+      />
     </div>
   );
 };
+

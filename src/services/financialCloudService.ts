@@ -695,6 +695,20 @@ export const FinancialCloudService = {
 
       const isUpdate = isUuid(tx.id);
 
+      if (!isUpdate && tx.type === 'receivable' && isUuid(tx.patientId)) {
+        const { data: patRow } = await supabase
+          .from('patients')
+          .select('id, is_active, full_name')
+          .eq('id', tx.patientId)
+          .maybeSingle();
+        if (patRow && patRow.is_active === false) {
+          return {
+            success: false,
+            error: `O paciente ${String(patRow.full_name || tx.patientName || '')} está INATIVO e não pode receber novas cobranças ou faturamentos.`,
+          };
+        }
+      }
+
       // Idempotência para cobranças automáticas / vinculadas (evitar duplicidade)
       if (!isUpdate && tx.idempotencyKey) {
         const { data: existingByKey } = await supabase
@@ -786,6 +800,13 @@ export const FinancialCloudService = {
             .single();
 
       if (error || !savedRow) {
+        const msg = error?.message || '';
+        if (msg.includes('PATIENT_INACTIVE:')) {
+          return {
+            success: false,
+            error: msg.replace(/^.*PATIENT_INACTIVE:\s*/i, ''),
+          };
+        }
         if (error?.code === '23505') {
           return {
             success: false,
@@ -799,7 +820,7 @@ export const FinancialCloudService = {
           error:
             error?.code === '42501'
               ? 'Sem permissão para gravar lançamento financeiro nesta filial (RLS).'
-              : error?.message || 'Não foi possível salvar o lançamento financeiro no Supabase.',
+              : msg || 'Não foi possível salvar o lançamento financeiro no Supabase.',
         };
       }
 
@@ -1073,7 +1094,7 @@ export const FinancialCloudService = {
         .select(
           `
           *,
-          patient:patients (id, full_name, phone, whatsapp),
+          patient:patients (id, full_name, phone, whatsapp, is_active),
           professional:professionals (id, full_name),
           branch:branches (id, name),
           service:services (id, name, price)
@@ -1141,7 +1162,12 @@ export const FinancialCloudService = {
 
       const items: BillableAppointmentItem[] = (
         (aptRows || []) as Array<Record<string, unknown>>
-      ).map((row) => {
+      )
+        .filter((row) => {
+          const pat = extractJoin(row.patient);
+          return pat?.is_active !== false;
+        })
+        .map((row) => {
         const pat = extractJoin(row.patient);
         const prof = extractJoin(row.professional);
         const branch = extractJoin(row.branch);

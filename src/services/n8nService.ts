@@ -247,6 +247,52 @@ export async function submitBookingToN8nAndSupabase(
   const formattedCpf = formatCpf(cleanCpf);
   const nowIso = new Date().toISOString();
 
+  const existingLocalPatient = StorageService.findPatientByCpf(formattedCpf, {
+    includeInactive: true,
+  });
+  if (existingLocalPatient && existingLocalPatient.isActive === false) {
+    return {
+      success: false,
+      error:
+        'Cadastro de paciente inativo nesta clínica. Entre em contato com a recepção para reativar seu cadastro.',
+      syncedSupabase: false,
+    };
+  }
+
+  const supabase = getSupabase();
+  let publicRpcResult: Record<string, unknown> | null = null;
+  if (supabase) {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData?.session) {
+        const { data: orgRow } = await supabase
+          .from('organizations')
+          .select('id')
+          .limit(1)
+          .maybeSingle();
+        if (orgRow?.id) {
+          const { data: existingCloudPatient } = await supabase
+            .from('patients')
+            .select('id, is_active')
+            .eq('organization_id', orgRow.id)
+            .or(`document_cpf.eq.${formattedCpf},document_cpf.eq.${cleanCpf}`)
+            .limit(1)
+            .maybeSingle();
+          if (existingCloudPatient && existingCloudPatient.is_active === false) {
+            return {
+              success: false,
+              error:
+                'Cadastro de paciente inativo nesta clínica. Reative o paciente na Gestão de Pacientes antes de realizar novos agendamentos.',
+              syncedSupabase: false,
+            };
+          }
+        }
+      }
+    } catch (preCheckErr) {
+      console.warn('Aviso ao verificar status do paciente no Supabase:', preCheckErr);
+    }
+  }
+
   const newPatientRecord: Patient = {
     id: `pat_agenda_${Date.now()}`,
     organizationId,
@@ -267,14 +313,59 @@ export async function submitBookingToN8nAndSupabase(
     createdAt: nowIso,
   };
 
-  const savedPatient = StorageService.upsertPatientByCpf(newPatientRecord);
-
   const { startIso, endIso } = buildStartEndIso(
     input.data,
     input.horaFormatada,
     input.inicio,
     duration
   );
+
+  // 3. Synchronize gracefully with Supabase (if VITE_SUPABASE_URL & KEY are active)
+  let syncedSupabase = false;
+  if (supabase) {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData?.session) {
+        // Portal público anônimo: utiliza RPC SECURITY DEFINER sem expor SELECT público em patients/appointments
+        const { data: rpcRes, error: rpcErr } = await supabase.rpc('medsync_public_book_appointment', {
+          p_org_slug: tenantSlug,
+          p_full_name: newPatientRecord.fullName,
+          p_document_cpf: cleanCpf,
+          p_phone: input.celularFormatted,
+          p_email: input.email || '',
+          p_start_time: startIso,
+          p_end_time: endIso,
+          p_notes: `Agendamento online confirmado. Horário selecionado: ${input.data} às ${input.horaFormatada}.`,
+        });
+        publicRpcResult = (rpcRes as Record<string, unknown> | null) || null;
+        if (!rpcErr && publicRpcResult?.code === 'PATIENT_INACTIVE') {
+          return {
+            success: false,
+            error: String(
+              publicRpcResult.error ||
+                'Cadastro de paciente inativo nesta clínica. Entre em contato com a recepção para reativar seu cadastro.'
+            ),
+            syncedSupabase: false,
+          };
+        }
+        if (!rpcErr && publicRpcResult?.success) {
+          syncedSupabase = true;
+        }
+      }
+    } catch (supaErr) {
+      console.warn('Aviso ao validar agendamento público com Supabase:', supaErr);
+    }
+  }
+
+  const savedPatient = StorageService.upsertPatientByCpf(newPatientRecord);
+  if (savedPatient.isActive === false) {
+    return {
+      success: false,
+      error:
+        'Cadastro de paciente inativo nesta clínica. Reative o paciente antes de realizar novos agendamentos.',
+      syncedSupabase: false,
+    };
+  }
 
   const newAppointment: Appointment = {
     id: `apt_n8n_${Date.now()}`,
@@ -323,29 +414,11 @@ export async function submitBookingToN8nAndSupabase(
     });
   }
 
-  // 3. Synchronize gracefully with Supabase (if VITE_SUPABASE_URL & KEY are active)
-  let syncedSupabase = false;
-  const supabase = getSupabase();
-  if (supabase) {
+  // Sessão autenticada no Supabase: sincroniza registro na base mantendo bloqueio de inativos
+  if (supabase && !syncedSupabase) {
     try {
       const { data: sessionData } = await supabase.auth.getSession();
-      if (!sessionData?.session) {
-        // Portal público anônimo: utiliza RPC SECURITY DEFINER sem expor SELECT público em patients/appointments
-        const { data: rpcRes, error: rpcErr } = await supabase.rpc('medsync_public_book_appointment', {
-          p_org_slug: tenantSlug,
-          p_full_name: savedPatient.fullName,
-          p_document_cpf: cleanCpf,
-          p_phone: input.celularFormatted,
-          p_email: input.email || '',
-          p_start_time: startIso,
-          p_end_time: endIso,
-          p_notes: newAppointment.notes || '',
-        });
-        if (!rpcErr && (rpcRes as Record<string, unknown> | null)?.success) {
-          syncedSupabase = true;
-        }
-      } else {
-        // Sessão autenticada: look up real UUIDs in Supabase so FK constraints succeed cleanly
+      if (sessionData?.session) {
         const { data: orgRow } = await supabase
           .from('organizations')
           .select('id')
@@ -375,14 +448,22 @@ export async function submitBookingToN8nAndSupabase(
             .limit(1)
             .maybeSingle();
 
-          // Upsert or find patient by formatted or clean CPF
           const { data: existingPatient } = await supabase
             .from('patients')
-            .select('id')
+            .select('id, is_active')
             .eq('organization_id', supaOrgId)
             .or(`document_cpf.eq.${formattedCpf},document_cpf.eq.${cleanCpf}`)
             .limit(1)
             .maybeSingle();
+
+          if (existingPatient && existingPatient.is_active === false) {
+            return {
+              success: false,
+              error:
+                'Cadastro de paciente inativo nesta clínica. Reative o paciente antes de agendar.',
+              syncedSupabase: false,
+            };
+          }
 
           let supaPatientId = existingPatient?.id as string | undefined;
 

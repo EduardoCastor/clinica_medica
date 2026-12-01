@@ -14,6 +14,7 @@ import {
   Patient,
   PatientAnamnesisEntry,
   PatientSharingMode,
+  PatientStatusHistoryEntry,
   Prescription,
   PrescriptionItem,
   StructuredAnamnesis,
@@ -80,6 +81,9 @@ const sanitizeFileName = (name: string): string => {
 const formatPgError = (err: unknown, fallback: string): string => {
   if (!err || typeof err !== 'object') return fallback;
   const e = err as { code?: string; message?: string; details?: string; hint?: string };
+  if (e.message && e.message.includes('PATIENT_INACTIVE:')) {
+    return e.message.replace(/^.*PATIENT_INACTIVE:\s*/i, '');
+  }
   if (e.code === '23505') {
     return 'Já existe um registro cadastrado com este CPF nesta clínica (unicidade garantida pelo banco de dados).';
   }
@@ -332,6 +336,34 @@ async function resolveCloudPatientUuid(
   };
 }
 
+async function assertCloudPatientIsActive(
+  supabase: SupabaseClient,
+  patientUuid: string,
+  operationLabel: string
+): Promise<{ active: boolean; error?: string }> {
+  const { data, error } = await supabase
+    .from('patients')
+    .select('id, is_active, full_name')
+    .eq('id', patientUuid)
+    .maybeSingle();
+
+  if (error) {
+    return {
+      active: false,
+      error: formatPgError(error, 'Erro ao verificar status cadastral do paciente.'),
+    };
+  }
+
+  if (data && data.is_active === false) {
+    return {
+      active: false,
+      error: `O paciente ${String(data.full_name || '')} está INATIVO e não pode receber ${operationLabel}. Reative o cadastro para continuar.`,
+    };
+  }
+
+  return { active: true };
+}
+
 function mapPatientRow(row: Record<string, unknown>, branchIdsFallback?: string[]): Patient {
   const accessRows = Array.isArray(row.patient_branch_access)
     ? (row.patient_branch_access as Array<{ branch_id?: string }>)
@@ -407,6 +439,31 @@ function mapPatientRow(row: Record<string, unknown>, branchIdsFallback?: string[
     createdAt: String(row.created_at || new Date().toISOString()),
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
     isActive: row.is_active !== false,
+    deactivatedAt: row.deactivated_at ? String(row.deactivated_at) : undefined,
+    deactivatedBy: row.deactivated_by ? String(row.deactivated_by) : undefined,
+    deactivatedByName: row.deactivated_by_name ? String(row.deactivated_by_name) : undefined,
+    deactivationReason: row.deactivation_reason ? String(row.deactivation_reason) : undefined,
+    reactivatedAt: row.reactivated_at ? String(row.reactivated_at) : undefined,
+    reactivatedBy: row.reactivated_by ? String(row.reactivated_by) : undefined,
+    reactivatedByName: row.reactivated_by_name ? String(row.reactivated_by_name) : undefined,
+  };
+}
+
+function mapPatientStatusHistoryRow(row: Record<string, unknown>): PatientStatusHistoryEntry {
+  return {
+    id: String(row.id),
+    organizationId: String(row.organization_id),
+    branchId: row.branch_id ? String(row.branch_id) : undefined,
+    patientId: String(row.patient_id),
+    action: row.action === 'reactivated' ? 'reactivated' : 'inactivated',
+    previousIsActive: row.previous_is_active !== false,
+    newIsActive: row.new_is_active !== false,
+    reason: row.reason ? String(row.reason) : undefined,
+    actorUserId: row.actor_user_id ? String(row.actor_user_id) : undefined,
+    actorProfileId: row.actor_profile_id ? String(row.actor_profile_id) : undefined,
+    actorName: String(row.actor_name || 'Usuário do Sistema'),
+    actorRole: row.actor_role ? String(row.actor_role) : undefined,
+    createdAt: String(row.created_at || new Date().toISOString()),
   };
 }
 
@@ -552,8 +609,10 @@ export const ClinicalCloudService = {
   // =========================================================================
 
   fetchPatientsFromCloud: async (
-    branchFilterId?: string
+    branchFilterId?: string,
+    options?: { includeInactive?: boolean }
   ): Promise<{ patients: Patient[]; source: 'supabase' | 'local'; error?: string }> => {
+    const includeInactive = options?.includeInactive === true;
     const supabase = getSupabase();
     if (!supabase) {
       return {
@@ -570,12 +629,17 @@ export const ClinicalCloudService = {
       }
 
       const { organizationId } = ctxRes.context;
-      const { data, error } = await supabase
+      let query = supabase
         .from('patients')
         .select('*, patient_branch_access (branch_id)')
         .eq('organization_id', organizationId)
-        .eq('is_active', true)
         .order('created_at', { ascending: false });
+
+      if (!includeInactive) {
+        query = query.eq('is_active', true);
+      }
+
+      const { data, error } = await query;
 
       if (error) {
         return {
@@ -589,7 +653,20 @@ export const ClinicalCloudService = {
         mapPatientRow(row)
       );
 
-      StorageService.replacePatientsCache(mapped);
+      // Mantém cache local sincronizado; StorageService.getPatients() filtra ativos por padrão
+      if (includeInactive) {
+        StorageService.replacePatientsCache(mapped);
+      } else {
+        const existingInactive = StorageService.getPatients(undefined, {
+          includeInactive: true,
+        }).filter((p) => p.isActive === false);
+        const mappedIds = new Set(mapped.map((p) => p.id));
+        const mergedCache = [
+          ...mapped,
+          ...existingInactive.filter((p) => !mappedIds.has(p.id)),
+        ];
+        StorageService.replacePatientsCache(mergedCache);
+      }
 
       if (!branchFilterId || branchFilterId === 'all') {
         return { patients: mapped, source: 'supabase' };
@@ -644,6 +721,121 @@ export const ClinicalCloudService = {
     } catch (err) {
       return {
         error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+
+  setPatientActiveStatusInCloud: async (params: {
+    patientId: string;
+    isActive: boolean;
+    reason?: string;
+  }): Promise<{
+    success: boolean;
+    patient?: Patient;
+    action?: 'inactivated' | 'reactivated';
+    error?: string;
+  }> => {
+    const cleanReason = (params.reason || '').trim();
+    if (!params.isActive && cleanReason.length < 5) {
+      return {
+        success: false,
+        error: 'Informe uma justificativa obrigatória (mínimo 5 caracteres) para inativar o paciente.',
+      };
+    }
+
+    const supabase = getSupabase();
+    if (!supabase) {
+      return {
+        success: false,
+        error: 'Conexão com o Supabase não configurada. Não é possível alterar status cadastral offline.',
+      };
+    }
+
+    if (!isUuid(params.patientId)) {
+      return {
+        success: false,
+        error: 'Este paciente ainda não possui ID persistido no Supabase.',
+      };
+    }
+
+    try {
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('medsync_set_patient_active_status', {
+        p_patient_id: params.patientId,
+        p_is_active: params.isActive,
+        p_reason: cleanReason || null,
+      });
+
+      if (rpcErr) {
+        return {
+          success: false,
+          error: formatPgError(rpcErr, 'Erro ao atualizar status do paciente no banco de dados.'),
+        };
+      }
+
+      const resObj = (rpcRes || {}) as {
+        success?: boolean;
+        error?: string;
+        action?: 'inactivated' | 'reactivated';
+        patient?: Record<string, unknown>;
+      };
+
+      if (!resObj.success) {
+        return {
+          success: false,
+          error: resObj.error || 'Não foi possível alterar o status do paciente.',
+        };
+      }
+
+      const refreshed = await ClinicalCloudService.fetchPatientByIdFromCloud(params.patientId);
+      const updatedPatient =
+        refreshed.patient || (resObj.patient ? mapPatientRow(resObj.patient) : undefined);
+
+      if (updatedPatient) {
+        StorageService.upsertPatientCacheById(updatedPatient);
+      }
+
+      return {
+        success: true,
+        patient: updatedPatient,
+        action: resObj.action || (params.isActive ? 'reactivated' : 'inactivated'),
+      };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Erro inesperado ao alterar status do paciente.',
+      };
+    }
+  },
+
+  fetchPatientStatusHistoryFromCloud: async (
+    patientId: string
+  ): Promise<{ history: PatientStatusHistoryEntry[]; error?: string }> => {
+    const supabase = getSupabase();
+    if (!supabase || !isUuid(patientId)) {
+      return { history: [] };
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('patient_status_history')
+        .select('*')
+        .eq('patient_id', patientId)
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        return {
+          history: [],
+          error: formatPgError(error, 'Erro ao carregar histórico de status do paciente.'),
+        };
+      }
+
+      return {
+        history: ((data || []) as Array<Record<string, unknown>>).map(mapPatientStatusHistoryRow),
+      };
+    } catch (err) {
+      return {
+        history: [],
+        error: err instanceof Error ? err.message : 'Erro ao consultar histórico de status.',
       };
     }
   },
@@ -760,10 +952,12 @@ export const ClinicalCloudService = {
           : null,
         administrative_notes: nullableText(patient.administrativeNotes),
         sharing_mode: patient.sharingMode || 'model_b_shared',
-        is_active: patient.isActive !== false,
       };
 
       const isUpdate = isUuid(patient.id);
+      if (!isUpdate) {
+        dbPayload.is_active = patient.isActive !== false;
+      }
       let savedRow: Record<string, unknown> | null = null;
 
       if (isUpdate) {
@@ -1319,6 +1513,15 @@ export const ClinicalCloudService = {
         return { success: false, source: 'supabase', message: patRes.error };
       }
 
+      const activeCheck = await assertCloudPatientIsActive(
+        supabase,
+        patRes.patientUuid,
+        'novas evoluções clínicas'
+      );
+      if (!activeCheck.active) {
+        return { success: false, source: 'supabase', message: activeCheck.error };
+      }
+
       const payload: Record<string, unknown> = {
         organization_id: ctxRes.context.organizationId,
         patient_id: patRes.patientUuid,
@@ -1502,6 +1705,15 @@ export const ClinicalCloudService = {
         return { success: false, source: 'supabase', message: patRes.error };
       }
 
+      const activeCheck = await assertCloudPatientIsActive(
+        supabase,
+        patRes.patientUuid,
+        'registros ou edições de anamnese'
+      );
+      if (!activeCheck.active) {
+        return { success: false, source: 'supabase', message: activeCheck.error };
+      }
+
       const normalizedData = normalizeStructuredAnamnesis(entry.structuredData);
       const isSigned = entry.status === 'signed';
 
@@ -1651,6 +1863,15 @@ export const ClinicalCloudService = {
       const patRes = await resolveCloudPatientUuid(supabase, ctxRes.context.organizationId, patient);
       if (!patRes.patientUuid) {
         return { success: false, source: 'supabase', message: patRes.error };
+      }
+
+      const activeCheck = await assertCloudPatientIsActive(
+        supabase,
+        patRes.patientUuid,
+        'novas aferições antropométricas e bioimpedância'
+      );
+      if (!activeCheck.active) {
+        return { success: false, source: 'supabase', message: activeCheck.error };
       }
 
       if (measurement.sourceType === 'soap_evolution') {
@@ -1860,6 +2081,15 @@ export const ClinicalCloudService = {
         return { success: false, source: 'supabase', message: patRes.error };
       }
 
+      const activeCheck = await assertCloudPatientIsActive(
+        supabase,
+        patRes.patientUuid,
+        'novas prescrições e receitas'
+      );
+      if (!activeCheck.active) {
+        return { success: false, source: 'supabase', message: activeCheck.error };
+      }
+
       const { data: headerRow, error: headerErr } = await supabase
         .from('prescriptions')
         .insert({
@@ -1989,6 +2219,15 @@ export const ClinicalCloudService = {
         return { success: false, source: 'supabase', message: patRes.error };
       }
 
+      const activeCheck = await assertCloudPatientIsActive(
+        supabase,
+        patRes.patientUuid,
+        'novos atestados médicos'
+      );
+      if (!activeCheck.active) {
+        return { success: false, source: 'supabase', message: activeCheck.error };
+      }
+
       const { data, error } = await supabase
         .from('medical_certificates')
         .insert({
@@ -2081,6 +2320,15 @@ export const ClinicalCloudService = {
       const patRes = await resolveCloudPatientUuid(supabase, ctxRes.context.organizationId, patient);
       if (!patRes.patientUuid) {
         return { success: false, source: 'supabase', message: patRes.error };
+      }
+
+      const activeCheck = await assertCloudPatientIsActive(
+        supabase,
+        patRes.patientUuid,
+        'novas solicitações de exames'
+      );
+      if (!activeCheck.active) {
+        return { success: false, source: 'supabase', message: activeCheck.error };
       }
 
       const { data: orderRow, error: orderErr } = await supabase
@@ -2214,6 +2462,15 @@ export const ClinicalCloudService = {
       const patRes = await resolveCloudPatientUuid(supabase, ctxRes.context.organizationId, patient);
       if (!patRes.patientUuid) {
         return { success: false, source: 'supabase', message: patRes.error };
+      }
+
+      const activeCheck = await assertCloudPatientIsActive(
+        supabase,
+        patRes.patientUuid,
+        'novos resultados de exames'
+      );
+      if (!activeCheck.active) {
+        return { success: false, source: 'supabase', message: activeCheck.error };
       }
 
       let storageBucket: string | null = result.storageBucket || null;
@@ -2377,6 +2634,15 @@ export const ClinicalCloudService = {
       const patRes = await resolveCloudPatientUuid(supabase, ctxRes.context.organizationId, patient);
       if (!patRes.patientUuid) {
         return { success: false, source: 'supabase', message: patRes.error };
+      }
+
+      const activeCheck = await assertCloudPatientIsActive(
+        supabase,
+        patRes.patientUuid,
+        'envio de novos documentos médicos'
+      );
+      if (!activeCheck.active) {
+        return { success: false, source: 'supabase', message: activeCheck.error };
       }
 
       const safeName = sanitizeFileName(file.name);

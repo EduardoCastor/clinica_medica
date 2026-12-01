@@ -46,12 +46,16 @@ export const WaitlistModal: React.FC<WaitlistModalProps> = ({ isOpen, onClose, o
       setErrorMessage('');
       setProfessionalId((prev) => prev || professionals[0]?.id || '');
       const [patRes] = await Promise.all([
-        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId),
+        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, { includeInactive: false }),
         refreshWaitlist(),
       ]);
       if (cancelled) return;
-      setPatients(patRes.patients);
-      setPatientId((prev) => prev || patRes.patients[0]?.id || '');
+      const activeList = patRes.patients.filter((p) => p.isActive !== false);
+      setPatients(activeList);
+      setPatientId((prev) => {
+        if (prev && activeList.some((p) => p.id === prev)) return prev;
+        return activeList[0]?.id || '';
+      });
     };
 
     void loadInitial();
@@ -65,9 +69,9 @@ export const WaitlistModal: React.FC<WaitlistModalProps> = ({ isOpen, onClose, o
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
-    const patient = patients.find((p) => p.id === patientId);
+    const patient = patients.find((p) => p.id === patientId && p.isActive !== false);
     if (!patient) {
-      setErrorMessage('Selecione um paciente cadastrado antes de adicionar à lista.');
+      setErrorMessage('Selecione um paciente ativo antes de adicionar à lista de espera.');
       return;
     }
 
@@ -196,13 +200,18 @@ export const WaitlistModal: React.FC<WaitlistModalProps> = ({ isOpen, onClose, o
                   <select
                     value={patientId}
                     onChange={(e) => setPatientId(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    disabled={patients.length === 0}
+                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
                   >
-                    {patients.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.fullName} ({p.phone})
-                      </option>
-                    ))}
+                    {patients.length === 0 ? (
+                      <option value="">Nenhum paciente ativo disponível</option>
+                    ) : (
+                      patients.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.fullName} ({p.phone})
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
 

@@ -156,6 +156,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
   const [financialCategories, setFinancialCategories] = useState<FinancialCategory[]>([]);
   const [clinicServices, setClinicServices] = useState<Service[]>([]);
   const [clinicPatients, setClinicPatients] = useState<Patient[]>([]);
+  const [inactivePatientIds, setInactivePatientIds] = useState<Set<string>>(new Set());
 
   const clinicDomains = StorageService.getDomainsByClinic(clinic.id);
   const bookingUrl =
@@ -197,8 +198,25 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
   const loadAppointments = useCallback(
     async (silent = false) => {
       if (!silent) setIsSyncing(true);
-      const res = await StorageService.fetchAppointmentsFromCloudDetailed();
+      const [res, patRes] = await Promise.all([
+        StorageService.fetchAppointmentsFromCloudDetailed(),
+        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, { includeInactive: true }).catch(
+          () => ({ patients: [] as Patient[] })
+        ),
+      ]);
       setSyncError(res.error || null);
+
+      const inactiveSet = new Set<string>();
+      const activeList: Patient[] = [];
+      for (const pat of patRes.patients) {
+        if (pat.isActive === false) {
+          inactiveSet.add(pat.id);
+        } else {
+          activeList.push(pat);
+        }
+      }
+      setInactivePatientIds(inactiveSet);
+      setClinicPatients(activeList);
 
       const filteredByBranch = shouldFilterByBranch
         ? res.appointments.filter((a) => a.branchId === activeBranchId)
@@ -344,7 +362,9 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
         }
       }
 
-      const cloudPatients = await ClinicalCloudService.fetchPatientsFromCloud(apt.branchId);
+      const cloudPatients = await ClinicalCloudService.fetchPatientsFromCloud(apt.branchId, {
+        includeInactive: true,
+      });
       if (cloudPatients.error) {
         setSyncError(cloudPatients.error);
         return;
@@ -819,9 +839,17 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                     ? buildWhatsappUrl(apt.patientPhone, apt, branchAddr)
                     : '';
                   const isBusy = updatingId === apt.id;
+                  const isPatientInactive = inactivePatientIds.has(apt.patientId);
 
                   return (
-                    <tr key={apt.id} className="hover:bg-slate-50/70 transition">
+                    <tr
+                      key={apt.id}
+                      className={
+                        isPatientInactive
+                          ? 'bg-slate-50/90 hover:bg-slate-100/80 transition'
+                          : 'hover:bg-slate-50/70 transition'
+                      }
+                    >
                       {/* Time */}
                       <td className="py-3 px-3.5 whitespace-nowrap">
                         <div className="font-bold text-slate-900 tabular-nums font-mono">
@@ -840,7 +868,12 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                       {/* Patient */}
                       <td className="py-3 px-3.5 max-w-[230px]">
                         <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                          <span>{apt.patientName}</span>
+                          <span className={isPatientInactive ? 'text-slate-600' : ''}>{apt.patientName}</span>
+                          {isPatientInactive && (
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-700 bg-slate-200 border border-slate-300 px-1.5 py-0.5 rounded">
+                              INATIVO
+                            </span>
+                          )}
                           {apt.appointmentType === 'telemedicina' && (
                             <span className="text-[10px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded font-semibold">
                               Telemedicina
@@ -897,7 +930,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                           {/* scheduled -> Confirmar + WhatsApp + Faltou + Cancelar */}
                           {apt.status === 'scheduled' && (
                             <>
-                              {canEditAppointment && (
+                              {canEditAppointment && !isPatientInactive && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -907,7 +940,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                                   Confirmar
                                 </button>
                               )}
-                              {waHref && (canEditAppointment || canCreateCommunication) && (
+                              {waHref && !isPatientInactive && (canEditAppointment || canCreateCommunication) && (
                                 resolveMegaapiCredentials(clinic).isConfigured ? (
                                   <button
                                     type="button"
@@ -959,7 +992,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                           {/* confirmed -> Chegou + WhatsApp + Faltou + Cancelar */}
                           {apt.status === 'confirmed' && (
                             <>
-                              {canEditAppointment && (
+                              {canEditAppointment && !isPatientInactive && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -970,7 +1003,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                                   <span>Chegou</span>
                                 </button>
                               )}
-                              {waHref && (canEditAppointment || canCreateCommunication) && (
+                              {waHref && !isPatientInactive && (canEditAppointment || canCreateCommunication) && (
                                 resolveMegaapiCredentials(clinic).isConfigured ? (
                                   <button
                                     type="button"
@@ -1022,7 +1055,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                           {/* waiting_room -> Chamar / Iniciar + Faltou + Cancelar */}
                           {apt.status === 'waiting_room' && (
                             <>
-                              {canEditAppointment && (
+                              {canEditAppointment && !isPatientInactive && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -1083,11 +1116,25 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                             </>
                           )}
 
-                          {/* completed / no_show / cancelled -> Reabrir / Reagendar */}
+                          {/* completed -> allow historical PEP consultation even if patient is inactive */}
+                          {apt.status === 'completed' && onNavigateToRecord && canOpenMedicalRecords && (
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenMedicalRecord(apt)}
+                              className="px-2.5 py-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition inline-flex items-center gap-1"
+                              title="Consultar prontuário histórico do atendimento"
+                            >
+                              <FileText className="w-3 h-3" />
+                              <span>Prontuário</span>
+                            </button>
+                          )}
+
+                          {/* completed / no_show / cancelled -> Reabrir / Reagendar (somente paciente ativo) */}
                           {(apt.status === 'completed' ||
                             apt.status === 'no_show' ||
                             apt.status === 'cancelled') &&
-                            canEditAppointment && (
+                            canEditAppointment &&
+                            !isPatientInactive && (
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1111,13 +1158,14 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                                 <span>Faturado</span>
                               </span>
                             ) : (
-                              canBillAppointment && (
+                              canBillAppointment && !isPatientInactive && (
                                 <button
                                   type="button"
                                   onClick={async () => {
                                     if (clinicPatients.length === 0) {
                                       const patRes = await ClinicalCloudService.fetchPatientsFromCloud(
-                                        activeBranchId
+                                        activeBranchId,
+                                        { includeInactive: false }
                                       ).catch(() => ({ patients: [] as Patient[] }));
                                       setClinicPatients(patRes.patients);
                                     }
@@ -1134,7 +1182,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                           )}
 
                           {/* Edit button */}
-                          {canEditAppointment && (
+                          {canEditAppointment && !isPatientInactive && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1218,6 +1266,12 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
         onClose={() => setIsWaitlistOpen(false)}
         onBookPatient={(patientId, profId, notes) => {
           if (!canCreateAppointment) return;
+          if (inactivePatientIds.has(patientId)) {
+            setSyncError(
+              'Este paciente encontra-se INATIVO e não pode receber novos agendamentos pela fila de espera. Reative-o na Gestão de Pacientes.'
+            );
+            return;
+          }
           setEditingAppointment(null);
           setPreselectedPatientId(patientId);
           setPreselectedProfessionalId(profId);

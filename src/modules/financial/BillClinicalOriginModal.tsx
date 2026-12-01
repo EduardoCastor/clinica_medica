@@ -75,6 +75,7 @@ export const BillClinicalOriginModal: React.FC<BillClinicalOriginModalProps> = (
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const activePatients = patients.filter((p) => p.isActive !== false);
   const receivableCats = categories.filter(
     (c) => c.categoryType === 'receivable' && c.isActive
   );
@@ -126,7 +127,7 @@ export const BillClinicalOriginModal: React.FC<BillClinicalOriginModalProps> = (
       setAmountInput('');
     }
 
-    setPatientId(patients[0]?.id || '');
+    setPatientId(activePatients[0]?.id || '');
     setProfessionalId(professionals[0]?.id || '');
     setServiceId(selectableServices[0]?.id || '');
 
@@ -277,9 +278,9 @@ export const BillClinicalOriginModal: React.FC<BillClinicalOriginModalProps> = (
     }
 
     // Treatment billing
-    const pat = patients.find((p) => p.id === patientId);
+    const pat = activePatients.find((p) => p.id === patientId);
     if (!pat) {
-      setErrorMsg('Selecione o paciente vinculado ao tratamento.');
+      setErrorMsg('Selecione um paciente ativo vinculado ao tratamento.');
       return;
     }
     const srv = selectableServices.find((s) => s.id === serviceId);
@@ -443,8 +444,12 @@ export const BillClinicalOriginModal: React.FC<BillClinicalOriginModalProps> = (
                   required
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 >
-                  <option value="">Selecione o paciente...</option>
-                  {patients.map((p) => (
+                  <option value="">
+                    {activePatients.length === 0
+                      ? 'Nenhum paciente ativo disponível'
+                      : 'Selecione o paciente...'}
+                  </option>
+                  {activePatients.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.fullName}
                     </option>

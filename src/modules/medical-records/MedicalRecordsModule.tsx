@@ -27,7 +27,8 @@ import {
   Phone,
   MapPin,
   Mail,
-  ClipboardCheck
+  ClipboardCheck,
+  UserX
 } from 'lucide-react';
 import { 
   MedicalRecordEntry, 
@@ -100,6 +101,8 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   );
   
   const selectedPatient = patients.find(p => p.id === selectedPatientId) || patients[0] || null;
+  const isSelectedPatientInactive = selectedPatient?.isActive === false;
+  const canWriteClinicalForSelected = !isSelectedPatientInactive;
 
   // Active Tab within Medical Records
   const [activeTab, setActiveTab] = useState<
@@ -245,8 +248,10 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   const loadPatientsList = useCallback(async () => {
     setIsLoadingPatients(true);
     setPatientsLoadError('');
-    const res = await ClinicalCloudService.fetchPatientsFromCloud(activeBranchId);
-    let list = res.patients;
+    const res = await ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, {
+      includeInactive: false,
+    });
+    let list = res.patients.filter((p) => p.isActive !== false);
     if (initialPatient && !list.some((p) => p.id === initialPatient.id)) {
       list = [initialPatient, ...list];
     }
@@ -277,6 +282,15 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
     if (selectedPatient) {
       setVitalWeightKg(selectedPatient.weightKg?.toString() || '');
       setVitalHeightCm(selectedPatient.heightCm?.toString() || '');
+      if (selectedPatient.isActive === false) {
+        setIsFormOpen(false);
+        setEditingRecordId(null);
+        setIsRxModalOpen(false);
+        setIsCertModalOpen(false);
+        setIsLabOrderModalOpen(false);
+        setIsExamResultModalOpen(false);
+        setIsAddendumOpen(false);
+      }
       void loadPatientBundle(selectedPatient);
     } else {
       setRecords([]);
@@ -316,6 +330,10 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
 
   // Open Edit Draft
   const handleEditDraft = (rec: MedicalRecordEntry) => {
+    if (selectedPatient?.isActive === false) {
+      setFormError('Paciente inativo: o prontuário está em modo de consulta histórica (somente leitura).');
+      return;
+    }
     setEditingRecordId(rec.id);
     setConsultationType(rec.consultationType || 'soap');
     setChiefComplaint(rec.chiefComplaint);
@@ -344,6 +362,10 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
 
   const handleSaveEntry = async (statusToSave: 'draft' | 'signed') => {
     if (!selectedPatient || isSavingRecord) return;
+    if (selectedPatient.isActive === false) {
+      setFormError('Paciente inativo não permite novos registros clínicos. Reative o cadastro na Gestão de Pacientes.');
+      return;
+    }
     setFormError('');
 
     if (!chiefComplaint.trim() || !therapeuticPlan.trim()) {
@@ -431,6 +453,10 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   const handleUploadMedicalDocument = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPatient || isUploadingDoc) return;
+    if (selectedPatient.isActive === false) {
+      setDocActionError('Paciente inativo não permite anexar novos documentos. Reative o cadastro para alterar o prontuário.');
+      return;
+    }
     setDocActionError('');
 
     if (!docTitle.trim() || !docFile) {
@@ -511,6 +537,10 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   };
 
   const handleDeleteDocument = async (doc: MedicalDocument) => {
+    if (selectedPatient?.isActive === false) {
+      setDocActionError('Paciente inativo: documentos históricos estão protegidos em modo somente leitura.');
+      return;
+    }
     setDocActionError('');
     const res = await ClinicalCloudService.deleteMedicalDocumentFromCloud(doc);
     if (!res.success) {
@@ -586,7 +616,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
           </p>
         </div>
 
-        {canCreateClinicalDoc ? (
+        {canCreateClinicalDoc && canWriteClinicalForSelected ? (
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               onClick={() => {
@@ -626,8 +656,17 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
           </div>
         ) : (
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 bg-slate-100 border border-slate-200 rounded-xl">
-            <Eye className="w-3.5 h-3.5 text-slate-500" />
-            <span>Modo Consulta Clínica (Somente Leitura)</span>
+            {isSelectedPatientInactive ? (
+              <>
+                <UserX className="w-3.5 h-3.5 text-slate-600" />
+                <span>Paciente INATIVO · Consulta Histórica (Somente Leitura)</span>
+              </>
+            ) : (
+              <>
+                <Eye className="w-3.5 h-3.5 text-slate-500" />
+                <span>Modo Consulta Clínica (Somente Leitura)</span>
+              </>
+            )}
           </span>
         )}
       </div>
@@ -657,7 +696,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                   ) : (
                     patients.map(p => (
                       <option key={p.id} value={p.id}>
-                        {p.fullName} {p.socialName ? `(${p.socialName})` : ''} · CPF: {p.documentCpf}
+                        {p.isActive === false ? '[INATIVO] ' : ''}{p.fullName} {p.socialName ? `(${p.socialName})` : ''} · CPF: {p.documentCpf}
                       </option>
                     ))
                   )}
@@ -770,6 +809,38 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
           </div>
         )}
       </div>
+
+      {isSelectedPatientInactive && selectedPatient && (
+        <div className="p-3.5 bg-slate-100 border-2 border-slate-300 rounded-2xl flex items-start gap-3 text-xs text-slate-800">
+          <div className="w-8 h-8 rounded-xl bg-slate-200 border border-slate-300 text-slate-700 flex items-center justify-center shrink-0">
+            <UserX className="w-4 h-4" />
+          </div>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-0.5 rounded bg-slate-700 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                INATIVO
+              </span>
+              <strong className="font-bold text-slate-900">
+                Prontuário em Modo Consulta Histórica (Somente Leitura)
+              </strong>
+            </div>
+            <p className="text-slate-600 leading-relaxed">
+              Este paciente encontra-se inativo. Todo o histórico clínico (evoluções, anamnese, receitas, atestados, exames e anexos) permanece preservado e disponível para consulta e impressão. Para registrar novos atendimentos ou documentos, reative o paciente na Gestão de Pacientes.
+            </p>
+            {(selectedPatient.deactivatedAt || selectedPatient.deactivationReason) && (
+              <p className="text-[11px] text-slate-500">
+                {selectedPatient.deactivatedAt
+                  ? `Inativado em ${new Date(selectedPatient.deactivatedAt).toLocaleString('pt-BR')}`
+                  : 'Cadastro inativado'}
+                {selectedPatient.deactivatedByName ? ` por ${selectedPatient.deactivatedByName}` : ''}
+                {selectedPatient.deactivationReason
+                  ? ` · Motivo: ${selectedPatient.deactivationReason}`
+                  : ''}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* BANNER DE ALERTA DE ALERGIAS EM DESTAQUE VERMELHO NO TOPO (Segurança do Paciente ANVISA/CFM) */}
       {selectedPatient?.allergies && selectedPatient.allergies.length > 0 && (
@@ -1243,8 +1314,8 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
           professionalName={currentUser.fullName}
           professionalCouncil={councilNumber}
           anamnesisRecords={anamnesisRecords}
-          canCreate={canCreateClinicalDoc && canEditMedicalRecords}
-          canEdit={canEditClinicalDoc && canEditMedicalRecords}
+          canCreate={canCreateClinicalDoc && canEditMedicalRecords && canWriteClinicalForSelected}
+          canEdit={canEditClinicalDoc && canEditMedicalRecords && canWriteClinicalForSelected}
           onRefreshBundle={() => loadPatientBundle(selectedPatient)}
           onEditPatientRegistration={
             canEditPatientRecord ? () => setIsPatientEditModalOpen(true) : undefined
@@ -1270,8 +1341,8 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
           professionalId={activeProf?.id || currentUser.id}
           professionalName={currentUser.fullName}
           measurements={anthropometryMeasurements}
-          canCreate={canCreateClinicalDoc && canEditMedicalRecords}
-          canEdit={canEditClinicalDoc && canEditMedicalRecords}
+          canCreate={canCreateClinicalDoc && canEditMedicalRecords && canWriteClinicalForSelected}
+          canEdit={canEditClinicalDoc && canEditMedicalRecords && canWriteClinicalForSelected}
           onRefreshBundle={() => loadPatientBundle(selectedPatient)}
           onPrintHistory={(orderedMeasurements) =>
             setPrintableDoc({
@@ -1353,7 +1424,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                       </div>
                     )}
 
-                    {rec.status === 'draft' && canEditClinicalDoc && (
+                    {rec.status === 'draft' && canEditClinicalDoc && canWriteClinicalForSelected && (
                       <button
                         onClick={() => handleEditDraft(rec)}
                         className="px-2.5 py-1 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg border border-sky-200 transition"
@@ -1362,7 +1433,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                       </button>
                     )}
 
-                    {rec.status === 'signed' && (canEditClinicalDoc || canCreateClinicalDoc) && (
+                    {rec.status === 'signed' && (canEditClinicalDoc || canCreateClinicalDoc) && canWriteClinicalForSelected && (
                       <button
                         onClick={() => {
                           setSelectedRecordForAddendum(rec);
@@ -1514,7 +1585,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
             <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
               Histórico de Receituários Emitidos ({prescriptions.length})
             </h3>
-            {canCreateClinicalDoc && (
+            {canCreateClinicalDoc && canWriteClinicalForSelected && (
               <button
                 onClick={() => setIsRxModalOpen(true)}
                 className="px-3.5 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl shadow-xs transition flex items-center gap-1.5"
@@ -1596,7 +1667,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
             <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
               Histórico de Atestados e Declarações ({certificates.length})
             </h3>
-            {canCreateClinicalDoc && (
+            {canCreateClinicalDoc && canWriteClinicalForSelected && (
               <button
                 onClick={() => setIsCertModalOpen(true)}
                 className="px-3.5 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl shadow-xs transition flex items-center gap-1.5"
@@ -1679,7 +1750,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
             <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
               Solicitações e Resultados de Exames Laboratoriais e Imagem
             </h3>
-            {(canCreateClinicalDoc || canEditClinicalDoc) && (
+            {(canCreateClinicalDoc || canEditClinicalDoc) && canWriteClinicalForSelected && (
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setIsLabOrderModalOpen(true)}
@@ -1871,7 +1942,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
               </div>
             )}
 
-            {canEditMedicalRecords && (
+            {canEditMedicalRecords && canWriteClinicalForSelected && (
               <form
                 onSubmit={handleUploadMedicalDocument}
                 className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3"
@@ -2010,7 +2081,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                         )}
                         <span>Visualizar</span>
                       </button>
-                      {canDeleteClinicalDoc && canEditMedicalRecords && (
+                      {canDeleteClinicalDoc && canEditMedicalRecords && canWriteClinicalForSelected && (
                         <button
                           type="button"
                           onClick={() => void handleDeleteDocument(doc)}
@@ -2174,7 +2245,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
       
       {/* CFM Addendum Modal */}
       <AddendumModal
-        isOpen={isAddendumOpen}
+        isOpen={isAddendumOpen && canWriteClinicalForSelected}
         onClose={() => {
           setIsAddendumOpen(false);
           setSelectedRecordForAddendum(null);
@@ -2187,7 +2258,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
 
       {/* Prescription Form Modal */}
       <PrescriptionFormModal
-        isOpen={isRxModalOpen}
+        isOpen={isRxModalOpen && canWriteClinicalForSelected}
         onClose={() => setIsRxModalOpen(false)}
         patient={selectedPatient}
         medicalRecordId={records[0]?.id}
@@ -2199,7 +2270,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
 
       {/* Certificate Form Modal */}
       <CertificateFormModal
-        isOpen={isCertModalOpen}
+        isOpen={isCertModalOpen && canWriteClinicalForSelected}
         onClose={() => setIsCertModalOpen(false)}
         patient={selectedPatient}
         medicalRecordId={records[0]?.id}
@@ -2211,7 +2282,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
 
       {/* Lab Order Form Modal */}
       <LabOrderFormModal
-        isOpen={isLabOrderModalOpen}
+        isOpen={isLabOrderModalOpen && canWriteClinicalForSelected}
         onClose={() => setIsLabOrderModalOpen(false)}
         patient={selectedPatient}
         medicalRecordId={records[0]?.id}
@@ -2223,7 +2294,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
 
       {/* Exam Result Form Modal */}
       <ExamResultModal
-        isOpen={isExamResultModalOpen}
+        isOpen={isExamResultModalOpen && canWriteClinicalForSelected}
         onClose={() => setIsExamResultModalOpen(false)}
         patient={selectedPatient}
         medicalRecordId={records[0]?.id}

@@ -432,7 +432,17 @@ export const AttendanceCloudService = {
     });
 
     if (error) {
-      return { success: false, error: error.message };
+      const msg = error.message || '';
+      if (msg.includes('PATIENT_INACTIVE')) {
+        return {
+          success: false,
+          code: 'PATIENT_INACTIVE',
+          error:
+            msg.replace(/^.*PATIENT_INACTIVE:\s*/i, '') ||
+            'Paciente inativo não pode ser chamado no painel de atendimento.',
+        };
+      }
+      return { success: false, error: msg };
     }
 
     const payload = (data || {}) as Record<string, unknown>;

@@ -397,7 +397,7 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
       sharingMode,
       authorizedBranchIds: sharingMode === 'model_b_shared' ? authorizedBranchIds : [originBranchId],
       createdAt: existingPatient?.createdAt || new Date().toISOString(),
-      isActive: true,
+      isActive: existingPatient ? existingPatient.isActive : true,
     };
 
     setIsSaving(true);
@@ -445,6 +445,20 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Inactive Patient Status Notice */}
+        {existingPatient && existingPatient.isActive === false && (
+          <div className="p-3 bg-slate-100 border-b border-slate-300 text-xs text-slate-800 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-700 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                INATIVO
+              </span>
+              <span>
+                Paciente inativo: a edição cadastral preserva os dados, mas o paciente permanece inativo até reativação autorizada.
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* Error Banner */}
         {errorMessage && (

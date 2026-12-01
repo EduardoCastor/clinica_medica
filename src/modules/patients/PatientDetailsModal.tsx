@@ -11,11 +11,14 @@ import {
   Loader2,
   Eye,
   Paperclip,
-  ExternalLink
+  ExternalLink,
+  UserX,
+  UserCheck,
+  History
 } from 'lucide-react';
 import { 
   Patient, 
-  Appointment, 
+  PatientStatusHistoryEntry,
   MedicalRecordEntry, 
   FinancialTransaction,
   Prescription,
@@ -24,6 +27,7 @@ import {
   ExamResult,
   MedicalDocument
 } from '../../types';
+import { PatientStatusModal } from './PatientStatusModal';
 import { StorageService } from '../../services/storage';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { useTenant } from '../../contexts/TenantContext';
@@ -46,6 +50,7 @@ interface PatientDetailsModalProps {
   onNewAppointment?: (patient: Patient) => void;
   onOpenRecord?: (patient: Patient) => void;
   onEdit?: (patient: Patient) => void;
+  onStatusChanged?: (updatedPatient: Patient, action: 'inactivated' | 'reactivated') => void;
 }
 
 export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
@@ -55,11 +60,13 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
   onNewAppointment,
   onOpenRecord,
   onEdit,
+  onStatusChanged,
 }) => {
   const { branches } = useTenant();
-  const { canViewMenu, canConsultMenu } = useAuth();
+  const { canViewMenu, canConsultMenu, canAdminMenu } = useAuth();
   const canViewClinicalTabs = canViewMenu('medical_records') || canConsultMenu('medical_records');
   const canViewFinancialTab = canViewMenu('financial');
+  const canManagePatientStatus = canAdminMenu('patients');
 
   const [activeTab, setActiveTab] = useState<'profile' | 'clinical' | 'timeline' | 'records' | 'prescriptions' | 'certificates' | 'exams' | 'financial'>('profile');
   const [printableDoc, setPrintableDoc] = useState<PrintableDocumentType | null>(null);
@@ -70,6 +77,8 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
   const [examResults, setExamResults] = useState<ExamResult[]>([]);
   const [medicalDocuments, setMedicalDocuments] = useState<MedicalDocument[]>([]);
   const [patientFinancial, setPatientFinancial] = useState<FinancialTransaction[]>([]);
+  const [statusHistory, setStatusHistory] = useState<PatientStatusHistoryEntry[]>([]);
+  const [statusModalMode, setStatusModalMode] = useState<'inactivate' | 'reactivate' | null>(null);
   const [isLoadingCloud, setIsLoadingCloud] = useState(false);
   const [signedError, setSignedError] = useState('');
   const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string; mimeType?: string } | null>(null);
@@ -79,6 +88,10 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
     let cancelled = false;
     setSignedError('');
     setActiveTab('profile');
+
+    ClinicalCloudService.fetchPatientStatusHistoryFromCloud(patient.id).then((res) => {
+      if (!cancelled) setStatusHistory(res.history);
+    });
 
     if (canViewFinancialTab) {
       FinancialCloudService.fetchFinancialFromCloud('all', patient.organizationId).then((res) => {
@@ -170,16 +183,28 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
       <div className="w-full max-w-4xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-6 max-h-[92vh] flex flex-col">
         
         {/* Header */}
-        <div className="bg-slate-900 text-white p-6 flex items-start justify-between shrink-0">
+        <div className="bg-slate-900 text-white p-6 flex items-start justify-between shrink-0 gap-4">
           <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-sky-600 to-teal-500 flex items-center justify-center font-bold text-lg text-white shadow-md">
+            <div
+              className={`w-12 h-12 rounded-2xl flex items-center justify-center font-bold text-lg text-white shadow-md ${
+                patient.isActive === false
+                  ? 'bg-slate-600'
+                  : 'bg-gradient-to-tr from-sky-600 to-teal-500'
+              }`}
+            >
               {patient.fullName.split(' ').map(n => n[0]).slice(0, 2).join('')}
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg font-bold text-white">
                   {patient.fullName} {patient.socialName ? `(${patient.socialName})` : ''}
                 </h2>
+                {patient.isActive === false && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-700 text-amber-200 border border-slate-500 text-[11px] font-extrabold uppercase tracking-wider">
+                    <UserX className="w-3.5 h-3.5" />
+                    <span>INATIVO</span>
+                  </span>
+                )}
                 <span className="text-[11px] font-mono text-slate-400 bg-slate-800 px-2 py-0.5 rounded">
                   CPF: {patient.documentCpf}
                 </span>
@@ -230,7 +255,7 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
                 <span>Abrir no PEP</span>
               </button>
             )}
-            {onNewAppointment && (
+            {onNewAppointment && patient.isActive !== false && (
               <button
                 type="button"
                 onClick={() => {
@@ -242,6 +267,27 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
                 Novo Agendamento
               </button>
             )}
+            {canManagePatientStatus && (
+              patient.isActive === false ? (
+                <button
+                  type="button"
+                  onClick={() => setStatusModalMode('reactivate')}
+                  className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs transition flex items-center gap-1.5"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>Reativar Paciente</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setStatusModalMode('inactivate')}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-200 bg-slate-700 hover:bg-slate-600 border border-slate-600 rounded-lg transition flex items-center gap-1.5"
+                >
+                  <UserX className="w-3.5 h-3.5" />
+                  <span>Inativar Paciente</span>
+                </button>
+              )
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -252,6 +298,30 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* BANNER DE PACIENTE INATIVO */}
+        {patient.isActive === false && (
+          <div className="p-3.5 bg-slate-100 border-b border-slate-300 text-xs text-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
+            <div className="flex items-start gap-2.5">
+              <UserX className="w-4 h-4 text-slate-700 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold text-slate-900 block">
+                  Paciente INATIVO — Todo o histórico permanece preservado para consulta
+                </span>
+                <span className="text-[11px] text-slate-600">
+                  {patient.deactivatedAt
+                    ? `Inativado em ${new Date(patient.deactivatedAt).toLocaleString('pt-BR')}`
+                    : 'Cadastro inativo'}
+                  {patient.deactivatedByName ? ` por ${patient.deactivatedByName}` : ''}
+                  {patient.deactivationReason ? ` · Motivo: ${patient.deactivationReason}` : ''}
+                </span>
+              </div>
+            </div>
+            <span className="text-[10px] font-bold uppercase px-2.5 py-1 rounded-full bg-slate-700 text-white self-start sm:self-center shrink-0">
+              Bloqueado para novos agendamentos
+            </span>
+          </div>
+        )}
 
         {/* ALERTA DE ALERGIAS EM DESTAQUE VERMELHO NO TOPO */}
         {patient.allergies && patient.allergies.length > 0 && (
@@ -426,6 +496,79 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
                   {patient.lgpdConsentDate ? new Date(patient.lgpdConsentDate).toLocaleDateString('pt-BR') : 'Ativo'}
                 </span>
               </div>
+
+              {/* Auditoria de Inativação e Reativação */}
+              {(patient.isActive === false || patient.deactivatedAt || patient.reactivatedAt || statusHistory.length > 0) && (
+                <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
+                      <History className="w-4 h-4 text-slate-700" />
+                      <span>Auditoria de Status Cadastral (Inativação / Reativação)</span>
+                    </h4>
+                    <span
+                      className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded ${
+                        patient.isActive === false
+                          ? 'bg-slate-700 text-white'
+                          : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      }`}
+                    >
+                      {patient.isActive === false ? 'INATIVO' : 'ATIVO'}
+                    </span>
+                  </div>
+
+                  {statusHistory.length > 0 ? (
+                    <div className="space-y-2">
+                      {statusHistory.map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-2.5 bg-white rounded-lg border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                  item.action === 'inactivated'
+                                    ? 'bg-slate-700 text-white'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {item.action === 'inactivated' ? 'Inativado' : 'Reativado'}
+                              </span>
+                              <span className="font-semibold text-slate-800">{item.actorName}</span>
+                            </div>
+                            {item.reason && (
+                              <p className="text-[11px] text-slate-600 mt-1">
+                                Justificativa: {item.reason}
+                              </p>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                            {new Date(item.createdAt).toLocaleString('pt-BR')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-600 space-y-1">
+                      {patient.deactivatedAt && (
+                        <p>
+                          <strong>Última inativação:</strong>{' '}
+                          {new Date(patient.deactivatedAt).toLocaleString('pt-BR')}
+                          {patient.deactivatedByName ? ` por ${patient.deactivatedByName}` : ''}
+                          {patient.deactivationReason ? ` — ${patient.deactivationReason}` : ''}
+                        </p>
+                      )}
+                      {patient.reactivatedAt && (
+                        <p>
+                          <strong>Última reativação:</strong>{' '}
+                          {new Date(patient.reactivatedAt).toLocaleString('pt-BR')}
+                          {patient.reactivatedByName ? ` por ${patient.reactivatedByName}` : ''}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -883,6 +1026,20 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
         isOpen={Boolean(printableDoc)}
         onClose={() => setPrintableDoc(null)}
         document={printableDoc}
+      />
+
+      {/* Inactivation / Reactivation Modal inside Details */}
+      <PatientStatusModal
+        isOpen={Boolean(statusModalMode)}
+        mode={statusModalMode || 'inactivate'}
+        patient={patient}
+        onClose={() => setStatusModalMode(null)}
+        onSuccess={(updatedPatient, action) => {
+          onStatusChanged?.(updatedPatient, action);
+          ClinicalCloudService.fetchPatientStatusHistoryFromCloud(updatedPatient.id).then((res) => {
+            setStatusHistory(res.history);
+          });
+        }}
       />
 
     </div>

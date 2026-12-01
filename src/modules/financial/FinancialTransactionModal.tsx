@@ -72,6 +72,7 @@ export const FinancialTransactionModal: React.FC<FinancialTransactionModalProps>
   // Preserved metadata from existing record
   const [loadedTx, setLoadedTx] = useState<FinancialTransaction | null>(null);
 
+  const activePatients = patients.filter((p) => p.isActive !== false);
   const filteredCategories = categories.filter(
     (c) => c.categoryType === txType && (c.isActive || c.id === categoryId)
   );
@@ -194,6 +195,10 @@ export const FinancialTransactionModal: React.FC<FinancialTransactionModalProps>
     const branch = branches.find((b) => b.id === branchId) || branches[0];
     const selectedCat = categories.find((c) => c.id === categoryId);
     const selectedPatient = patientId ? patients.find((p) => p.id === patientId) : undefined;
+    if (!isEditing && txType === 'receivable' && selectedPatient?.isActive === false) {
+      setErrorMsg('Paciente inativo não pode receber novos lançamentos de contas a receber.');
+      return;
+    }
     const selectedProf = professionalId
       ? professionals.find((p) => p.id === professionalId)
       : undefined;
@@ -394,7 +399,14 @@ export const FinancialTransactionModal: React.FC<FinancialTransactionModalProps>
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                     >
                       <option value="">Sem vínculo / Avulso</option>
-                      {patients.map((p) => (
+                      {isEditing &&
+                        loadedTx?.patientId &&
+                        !activePatients.some((p) => p.id === loadedTx.patientId) && (
+                          <option value={loadedTx.patientId}>
+                            {loadedTx.patientName || 'Paciente'} (INATIVO — histórico)
+                          </option>
+                        )}
+                      {activePatients.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.fullName}
                         </option>

@@ -138,8 +138,9 @@ const MainAppContent: React.FC = () => {
     setActiveClinicTab('medical_records');
   };
 
-  const handleNavigateToSchedule = (_patient: Patient) => {
+  const handleNavigateToSchedule = (patient: Patient) => {
     if (!canViewMenu('appointments')) return;
+    if (patient.isActive === false) return;
     setActiveClinicTab('appointments');
   };
 

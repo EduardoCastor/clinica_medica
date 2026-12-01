@@ -693,10 +693,17 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({ isStandaloneBookin
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="px-3 py-1 bg-white/10 rounded-lg text-xs font-semibold text-emerald-300 border border-emerald-400/30 flex items-center gap-1.5">
-            <ShieldCheck className="w-4 h-4" />
-            <span>Cadastro Ativo</span>
-          </span>
+          {patient.isActive === false ? (
+            <span className="px-3 py-1 bg-slate-800/80 rounded-lg text-xs font-semibold text-slate-200 border border-slate-500/50 flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-slate-300" />
+              <span>Cadastro Inativo (Consulta Histórica)</span>
+            </span>
+          ) : (
+            <span className="px-3 py-1 bg-white/10 rounded-lg text-xs font-semibold text-emerald-300 border border-emerald-400/30 flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4" />
+              <span>Cadastro Ativo</span>
+            </span>
+          )}
         </div>
       </div>
 

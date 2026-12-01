@@ -1984,9 +1984,15 @@ export const StorageService = {
     setStored(STORAGE_KEYS.SERVICES, list);
   },
 
-  // Patients (with duplicate CPF prevention and Model A/B sharing logic)
-  getPatients: (branchFilterId?: string): Patient[] => {
-    const list = getStored<Patient[]>(STORAGE_KEYS.PATIENTS, []);
+  // Patients (with duplicate CPF prevention, active-only default, and Model A/B sharing logic)
+  getPatients: (
+    branchFilterId?: string,
+    options?: { includeInactive?: boolean }
+  ): Patient[] => {
+    const includeInactive = options?.includeInactive === true;
+    const list = getStored<Patient[]>(STORAGE_KEYS.PATIENTS, []).filter((p) =>
+      includeInactive ? true : p.isActive !== false
+    );
     if (!branchFilterId || branchFilterId === 'all') return list;
 
     return list.filter(p => {
@@ -1996,6 +2002,18 @@ export const StorageService = {
       }
       return false;
     });
+  },
+  findPatientByCpf: (
+    cpf: string,
+    options?: { includeInactive?: boolean }
+  ): Patient | undefined => {
+    const normalizedCpf = cpf.replace(/\D/g, '');
+    if (!normalizedCpf) return undefined;
+    const includeInactive = options?.includeInactive === true;
+    const list = getStored<Patient[]>(STORAGE_KEYS.PATIENTS, []).filter((p) =>
+      includeInactive ? true : p.isActive !== false
+    );
+    return list.find((p) => p.documentCpf.replace(/\D/g, '') === normalizedCpf);
   },
   savePatient: (patient: Patient): { success: boolean; message?: string } => {
     const list = getStored<Patient[]>(STORAGE_KEYS.PATIENTS, []);
@@ -2035,6 +2053,9 @@ export const StorageService = {
 
     if (existingIndex >= 0) {
       const existing = list[existingIndex];
+      if (existing.isActive === false) {
+        return existing;
+      }
       const merged: Patient = {
         ...existing,
         fullName: patient.fullName || existing.fullName,
@@ -2042,6 +2063,7 @@ export const StorageService = {
         whatsapp: patient.whatsapp || existing.whatsapp,
         email: patient.email || existing.email,
         administrativeNotes: patient.administrativeNotes || existing.administrativeNotes,
+        isActive: existing.isActive,
       };
       list[existingIndex] = merged;
       setStored(STORAGE_KEYS.PATIENTS, list);
@@ -4930,12 +4952,14 @@ export const StorageService = {
         .eq('id', appointmentId);
 
       if (error) {
+        const msg = error.message || '';
         return {
           success: false,
-          error:
-            error.code === '42501'
+          error: msg.includes('PATIENT_INACTIVE:')
+            ? msg.replace(/^.*PATIENT_INACTIVE:\s*/i, '')
+            : error.code === '42501'
               ? 'Sem permissão para alterar o status desta consulta (RLS).'
-              : error.message,
+              : msg,
         };
       }
 
@@ -4979,6 +5003,28 @@ export const StorageService = {
     n8nInicio?: string;
     sendToN8n?: boolean;
   }): Promise<{ success: boolean; appointment?: Appointment; message?: string }> => {
+    const isUuid = (val?: string) =>
+      Boolean(
+        val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
+      );
+
+    if (!isUuid(input.existingAppointmentId)) {
+      const localInactiveMatch = input.existingPatientId
+        ? StorageService.getPatients(undefined, { includeInactive: true }).find(
+            (p) => p.id === input.existingPatientId && p.isActive === false
+          )
+        : input.newPatient?.documentCpf
+          ? StorageService.findPatientByCpf(input.newPatient.documentCpf, { includeInactive: true })
+          : undefined;
+
+      if (localInactiveMatch && localInactiveMatch.isActive === false) {
+        return {
+          success: false,
+          message: `O paciente ${localInactiveMatch.fullName} está INATIVO e não pode receber novos agendamentos. Reative o cadastro na Gestão de Pacientes para continuar.`,
+        };
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       return {
@@ -4998,11 +5044,6 @@ export const StorageService = {
     const targetProf = professionals.find((p) => p.id === input.professionalId) || professionals[0];
     const targetService = services.find((s) => s.id === input.serviceId) || services[0];
     const targetRoom = rooms.find((r) => r.id === input.roomId) || rooms[0];
-
-    const isUuid = (val?: string) =>
-      Boolean(
-        val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
-      );
 
     let resolvedPatient: Patient | undefined;
     if (input.newPatient) {
@@ -5027,8 +5068,10 @@ export const StorageService = {
         createdAt: nowIso,
       };
     } else if (input.existingPatientId) {
-      resolvedPatient = StorageService.getPatients().find((p) => p.id === input.existingPatientId);
-      if (!resolvedPatient && isUuid(input.existingPatientId)) {
+      resolvedPatient = StorageService.getPatients(undefined, { includeInactive: true }).find(
+        (p) => p.id === input.existingPatientId
+      );
+      if (isUuid(input.existingPatientId)) {
         const { data: dbPat } = await supabase
           .from('patients')
           .select('*')
@@ -5056,6 +5099,13 @@ export const StorageService = {
 
     if (!resolvedPatient) {
       return { success: false, message: 'Selecione ou cadastre um paciente válido para agendar.' };
+    }
+
+    if (!isUuid(input.existingAppointmentId) && resolvedPatient.isActive === false) {
+      return {
+        success: false,
+        message: `O paciente ${resolvedPatient.fullName} está INATIVO e não pode receber novos agendamentos. Reative o cadastro na Gestão de Pacientes para continuar.`,
+      };
     }
 
     const nowIso = new Date().toISOString();
@@ -5161,12 +5211,20 @@ export const StorageService = {
       if (!supaPatientId && cleanCpf) {
         const { data: foundPat } = await supabase
           .from('patients')
-          .select('id')
+          .select('id, is_active, full_name')
           .eq('organization_id', supaOrgId)
           .or(`document_cpf.eq.${resolvedPatient.documentCpf},document_cpf.eq.${cleanCpf}`)
           .limit(1)
           .maybeSingle();
-        supaPatientId = foundPat?.id ? String(foundPat.id) : undefined;
+        if (foundPat?.id) {
+          if (foundPat.is_active === false && !isUuid(input.existingAppointmentId)) {
+            return {
+              success: false,
+              message: `O paciente ${String(foundPat.full_name || resolvedPatient.fullName)} está INATIVO neste CPF e não pode receber novos agendamentos.`,
+            };
+          }
+          supaPatientId = String(foundPat.id);
+        }
       }
 
       if (!supaPatientId) {
@@ -5229,12 +5287,14 @@ export const StorageService = {
           .single();
 
         if (updErr || !updatedApt?.id) {
+          const msg = updErr?.message || '';
           return {
             success: false,
-            message:
-              updErr?.code === '42501'
+            message: msg.includes('PATIENT_INACTIVE:')
+              ? msg.replace(/^.*PATIENT_INACTIVE:\s*/i, '')
+              : updErr?.code === '42501'
                 ? 'Sem permissão para editar este agendamento (RLS).'
-                : updErr?.message || 'Erro ao atualizar agendamento no Supabase.',
+                : msg || 'Erro ao atualizar agendamento no Supabase.',
           };
         }
         savedAptId = String(updatedApt.id);
@@ -5258,12 +5318,14 @@ export const StorageService = {
           .single();
 
         if (insErr || !insertedApt?.id) {
+          const msg = insErr?.message || '';
           return {
             success: false,
-            message:
-              insErr?.code === '42501'
+            message: msg.includes('PATIENT_INACTIVE:')
+              ? msg.replace(/^.*PATIENT_INACTIVE:\s*/i, '')
+              : insErr?.code === '42501'
                 ? 'Sem permissão para criar agendamentos nesta filial (RLS).'
-                : insErr?.message || 'Erro ao criar agendamento no Supabase.',
+                : msg || 'Erro ao criar agendamento no Supabase.',
           };
         }
         savedAptId = String(insertedApt.id);
@@ -5548,18 +5610,46 @@ export const StorageService = {
       }
 
       let supaPatientId = isUuid(entry.patientId) ? entry.patientId : undefined;
-      if (!supaPatientId) {
-        const localPatient = StorageService.getPatients().find((p) => p.id === entry.patientId);
+      if (supaPatientId) {
+        const { data: patStatusRow } = await supabase
+          .from('patients')
+          .select('id, is_active, full_name')
+          .eq('id', supaPatientId)
+          .maybeSingle();
+        if (patStatusRow && patStatusRow.is_active === false) {
+          return {
+            success: false,
+            error: `O paciente ${String(patStatusRow.full_name || entry.patientName)} está INATIVO e não pode ser incluído na lista de espera.`,
+          };
+        }
+      } else {
+        const localPatient = StorageService.getPatients(undefined, { includeInactive: true }).find(
+          (p) => p.id === entry.patientId
+        );
         if (localPatient) {
+          if (localPatient.isActive === false) {
+            return {
+              success: false,
+              error: `O paciente ${localPatient.fullName} está INATIVO e não pode ser incluído na lista de espera.`,
+            };
+          }
           const cleanCpf = localPatient.documentCpf.replace(/\D/g, '');
           const { data: patRow } = await supabase
             .from('patients')
-            .select('id')
+            .select('id, is_active, full_name')
             .eq('organization_id', orgId)
             .or(`document_cpf.eq.${localPatient.documentCpf},document_cpf.eq.${cleanCpf}`)
             .limit(1)
             .maybeSingle();
-          supaPatientId = patRow?.id ? String(patRow.id) : undefined;
+          if (patRow?.id) {
+            if (patRow.is_active === false) {
+              return {
+                success: false,
+                error: `O paciente ${String(patRow.full_name || localPatient.fullName)} está INATIVO e não pode ser incluído na lista de espera.`,
+              };
+            }
+            supaPatientId = String(patRow.id);
+          }
         }
       }
 
@@ -5586,12 +5676,14 @@ export const StorageService = {
         .single();
 
       if (error || !inserted?.id) {
+        const msg = error?.message || '';
         return {
           success: false,
-          error:
-            error?.code === '42501'
+          error: msg.includes('PATIENT_INACTIVE:')
+            ? msg.replace(/^.*PATIENT_INACTIVE:\s*/i, '')
+            : error?.code === '42501'
               ? 'Sem permissão para adicionar paciente à lista de espera (RLS).'
-              : error?.message || 'Erro ao gravar na lista de espera.',
+              : msg || 'Erro ao gravar na lista de espera.',
         };
       }
 

@@ -26,6 +26,7 @@ import {
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { StorageService } from '../../services/storage';
+import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { getSupabase } from '../../services/supabaseClient';
 import { DomainResolver } from '../../services/domainResolver';
 import {
@@ -103,6 +104,7 @@ export const CallPanelModule: React.FC = () => {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [calls, setCalls] = useState<AttendanceCallRecord[]>([]);
   const [events, setEvents] = useState<AttendanceCallEvent[]>([]);
+  const [inactivePatientIds, setInactivePatientIds] = useState<Set<string>>(new Set());
   const [settings, setSettings] = useState<CallPanelSettings>(() =>
     getDefaultCallPanelSettings(organization.id, activeBranchId)
   );
@@ -141,14 +143,20 @@ export const CallPanelModule: React.FC = () => {
   const loadAllPanelData = useCallback(async () => {
     setLoadError('');
     try {
-      const [aptRes, cloudRes] = await Promise.all([
+      const [aptRes, cloudRes, patRes] = await Promise.all([
         StorageService.fetchAppointmentsFromCloudDetailed(),
         AttendanceCloudService.fetchCallPanelSnapshot(organization.id, activeBranchId),
+        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, { includeInactive: true }).catch(
+          () => ({ patients: [] })
+        ),
       ]);
 
       setAppointments(aptRes.appointments);
       setCalls(cloudRes.calls);
       setEvents(cloudRes.events);
+      setInactivePatientIds(
+        new Set(patRes.patients.filter((p) => p.isActive === false).map((p) => p.id))
+      );
       if (cloudRes.settings) {
         setSettings(cloudRes.settings);
       }
@@ -342,8 +350,9 @@ export const CallPanelModule: React.FC = () => {
         organizationId: organization.id,
         branchId: activeBranchId,
         professionalId: selectedProfessionalId,
+        inactivePatientIds,
       }),
-    [appointments, calls, organization.id, activeBranchId, selectedProfessionalId]
+    [appointments, calls, organization.id, activeBranchId, selectedProfessionalId, inactivePatientIds]
   );
 
   const selectedProfessional = useMemo(

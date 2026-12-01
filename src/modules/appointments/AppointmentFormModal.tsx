@@ -45,7 +45,9 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   onSaveSuccess,
 }) => {
   const { branches, activeBranchId, clinic, organization } = useTenant();
-  const [patients, setPatients] = useState<Patient[]>(StorageService.getPatients());
+  const [patients, setPatients] = useState<Patient[]>(() =>
+    StorageService.getPatients(undefined, { includeInactive: false })
+  );
   const professionals = StorageService.getProfessionals();
   const services = StorageService.getServices();
   const rooms = StorageService.getRooms();
@@ -87,7 +89,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     if (!isOpen) return;
     let cancelled = false;
 
-    const latestPatients = StorageService.getPatients();
+    const latestPatients = StorageService.getPatients(undefined, { includeInactive: false });
     setPatients(latestPatients);
     setErrorMessage('');
 
@@ -113,9 +115,11 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       setIsOverbook(Boolean(existingAppointment.isOverbook));
       setSendToN8n(false);
     } else {
+      const preselectedIsActive =
+        preselectedPatientId && latestPatients.some((p) => p.id === preselectedPatientId);
       setPatientMode(latestPatients.length > 0 ? 'existing' : 'new');
       setBranchId(defaultBranch);
-      setPatientId(preselectedPatientId || latestPatients[0]?.id || '');
+      setPatientId(preselectedIsActive ? preselectedPatientId || '' : latestPatients[0]?.id || '');
       setProfessionalId(preselectedProfessionalId || professionals[0]?.id || '');
       setServiceId(services[0]?.id || '');
       setRoomId(rooms[0]?.id || '');
@@ -134,12 +138,21 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     }
     setSelectedN8nInicio('');
 
-    ClinicalCloudService.fetchPatientsFromCloud(defaultBranch).then((res) => {
-      if (cancelled || res.patients.length === 0) return;
-      setPatients(res.patients);
+    ClinicalCloudService.fetchPatientsFromCloud(defaultBranch, { includeInactive: false }).then((res) => {
+      if (cancelled) return;
+      const activeList = res.patients.filter((p) => p.isActive !== false);
+      setPatients(activeList);
       if (!existingAppointment) {
-        setPatientMode((prev) => (prev === 'new' && !newPatientName ? 'existing' : prev));
-        setPatientId((prev) => prev || preselectedPatientId || res.patients[0]?.id || '');
+        if (activeList.length > 0) {
+          setPatientMode((prev) => (prev === 'new' && !newPatientName ? 'existing' : prev));
+        }
+        const preselectedValid =
+          preselectedPatientId && activeList.some((p) => p.id === preselectedPatientId);
+        setPatientId((prev) => {
+          if (prev && activeList.some((p) => p.id === prev)) return prev;
+          if (preselectedValid && preselectedPatientId) return preselectedPatientId;
+          return activeList[0]?.id || '';
+        });
       }
     });
 
@@ -370,6 +383,16 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                 onChange={(e) => setPatientId(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
+                {patients.length === 0 && !existingAppointment && (
+                  <option value="">Nenhum paciente ativo cadastrado</option>
+                )}
+                {existingAppointment &&
+                  existingAppointment.patientId &&
+                  !patients.some((p) => p.id === existingAppointment.patientId) && (
+                    <option value={existingAppointment.patientId} disabled>
+                      {existingAppointment.patientName} (INATIVO — histórico preservado)
+                    </option>
+                  )}
                 {patients.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.fullName} (CPF: {p.documentCpf}) · {p.whatsapp || p.phone}

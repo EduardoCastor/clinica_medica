@@ -374,6 +374,29 @@ export interface Patient {
   createdAt: string;
   updatedAt?: string;
   isActive: boolean;
+  deactivatedAt?: string;
+  deactivatedBy?: string;
+  deactivatedByName?: string;
+  deactivationReason?: string;
+  reactivatedAt?: string;
+  reactivatedBy?: string;
+  reactivatedByName?: string;
+}
+
+export interface PatientStatusHistoryEntry {
+  id: string;
+  organizationId: string;
+  branchId?: string;
+  patientId: string;
+  action: 'inactivated' | 'reactivated';
+  previousIsActive: boolean;
+  newIsActive: boolean;
+  reason?: string;
+  actorUserId?: string;
+  actorProfileId?: string;
+  actorName: string;
+  actorRole?: string;
+  createdAt: string;
 }
 
 export interface Appointment {

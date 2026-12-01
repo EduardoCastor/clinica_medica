@@ -258,6 +258,7 @@ export function buildEligibleWaitingQueue(
     professionalId?: string;
     roomId?: string;
     targetDateYmd?: string;
+    inactivePatientIds?: Set<string>;
   }
 ): Appointment[] {
   const targetYmd = options.targetDateYmd || getSaoPauloTodayYmd();
@@ -288,6 +289,9 @@ export function buildEligibleWaitingQueue(
         return false;
       }
       if (options.roomId && options.roomId !== 'all' && apt.roomId && apt.roomId !== options.roomId) {
+        return false;
+      }
+      if (options.inactivePatientIds && options.inactivePatientIds.has(apt.patientId)) {
         return false;
       }
       if (!['waiting_room', 'confirmed', 'scheduled'].includes(apt.status)) {
@@ -368,6 +372,7 @@ export function resolvePhysicianPanelSnapshot(
     professionalId: string;
     roomId?: string;
     targetDateYmd?: string;
+    inactivePatientIds?: Set<string>;
   }
 ): PhysicianPanelSnapshot {
   const targetYmd = options.targetDateYmd || getSaoPauloTodayYmd();
@@ -421,6 +426,7 @@ export function resolvePhysicianPanelSnapshot(
     professionalId: isAllPhysicians ? 'all' : options.professionalId,
     roomId: hasRoomFilter ? options.roomId : undefined,
     targetDateYmd: targetYmd,
+    inactivePatientIds: options.inactivePatientIds,
   });
 
   return {

@@ -48,7 +48,7 @@ export const MENU_DEFINITIONS: MenuDefinition[] = [
   {
     key: 'patients',
     label: 'Gestão de Pacientes',
-    description: 'Cadastro completo, dados administrativos, convênios e consentimento LGPD.',
+    description: 'Cadastro completo, convênios, LGPD e administração (inativar/reativar pacientes).',
     supportsDelete: false,
     supportsAdmin: true,
   },

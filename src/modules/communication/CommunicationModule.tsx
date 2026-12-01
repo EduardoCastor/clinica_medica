@@ -24,8 +24,9 @@ import {
   FileEdit,
   Sparkles,
 } from 'lucide-react';
-import { MessageTemplate, MessageLog, AutomationTriggerSettings } from '../../types';
+import { MessageTemplate, MessageLog, AutomationTriggerSettings, Patient } from '../../types';
 import { StorageService } from '../../services/storage';
+import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
 import {
@@ -105,7 +106,9 @@ export const CommunicationModule: React.FC = () => {
   const [templates, setTemplates] = useState<MessageTemplate[]>(() =>
     StorageService.getTemplates()
   );
-  const patients = StorageService.getPatients(activeBranchId);
+  const [patients, setPatients] = useState<Patient[]>(() =>
+    StorageService.getPatients(activeBranchId, { includeInactive: false })
+  );
   const professionals = StorageService.getProfessionals();
 
   // Dispatcher State
@@ -193,7 +196,7 @@ export const CommunicationModule: React.FC = () => {
   const loadMessagesAndClinic = useCallback(async () => {
     setIsRefreshingMessages(true);
     const activeTenantOrgId = clinic.organizationId || organization.id;
-    const [{ clinic: cloudClinic }, cloudMessages, cloudTemplatesResult] = await Promise.all([
+    const [{ clinic: cloudClinic }, cloudMessages, cloudTemplatesResult, cloudPatientsResult] = await Promise.all([
       StorageService.fetchClinicFromCloud({
         clinicId: clinic.id,
         organizationId: activeTenantOrgId,
@@ -204,7 +207,15 @@ export const CommunicationModule: React.FC = () => {
         organizationId: activeTenantOrgId,
         slug: organization.slug,
       }),
+      ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, { includeInactive: false }),
     ]);
+
+    const activePatients = cloudPatientsResult.patients.filter((p) => p.isActive !== false);
+    setPatients(activePatients);
+    setSelectedPatientId((curr) => {
+      if (curr && activePatients.some((p) => p.id === curr)) return curr;
+      return activePatients[0]?.id || '';
+    });
 
     const loadedTemplates = cloudTemplatesResult.templates;
     setMessages(cloudMessages);
@@ -247,7 +258,7 @@ export const CommunicationModule: React.FC = () => {
       const statusRes = await checkMegaapiConnectionStatus(cloudClinic);
       setConnectionStatus(statusRes);
     }
-  }, [clinic.id, clinic.organizationId, organization.id, organization.slug]);
+  }, [clinic.id, clinic.organizationId, organization.id, organization.slug, activeBranchId]);
 
   useEffect(() => {
     void loadMessagesAndClinic();
@@ -394,6 +405,13 @@ export const CommunicationModule: React.FC = () => {
 
   const handleSimulateTestDispatch = async () => {
     if (!selectedPatient) return;
+    if (selectedPatient.isActive === false) {
+      setDispatchFeedback({
+        type: 'error',
+        text: 'Paciente inativo não pode receber novos disparos pelo sistema. Reative o cadastro na Gestão de Pacientes.',
+      });
+      return;
+    }
     setIsSending(true);
     setDispatchFeedback(null);
 
@@ -426,6 +444,13 @@ export const CommunicationModule: React.FC = () => {
   const handleSendRealMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPatient) return;
+    if (selectedPatient.isActive === false) {
+      setDispatchFeedback({
+        type: 'error',
+        text: 'Paciente inativo não pode receber novos disparos pelo sistema. Reative o cadastro na Gestão de Pacientes.',
+      });
+      return;
+    }
 
     if (isSimulationMode) {
       await handleSimulateTestDispatch();
@@ -725,13 +750,18 @@ export const CommunicationModule: React.FC = () => {
               <select
                 value={selectedPatientId}
                 onChange={(e) => setSelectedPatientId(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:ring-2 focus:ring-emerald-500"
+                disabled={patients.length === 0}
+                className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
               >
-                {patients.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.fullName} ({p.whatsapp || p.phone})
-                  </option>
-                ))}
+                {patients.length === 0 ? (
+                  <option value="">Nenhum paciente ativo encontrado</option>
+                ) : (
+                  patients.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.fullName} ({p.whatsapp || p.phone})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 

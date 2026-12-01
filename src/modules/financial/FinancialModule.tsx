@@ -144,7 +144,9 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
         FinancialCloudService.fetchFinancialFromCloud(activeBranchId, organization.id),
         FinancialCloudService.fetchFinancialCategoriesFromCloud(organization.id),
         FinancialCloudService.fetchServicesFromCloud(organization.id),
-        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId).catch((err) => ({
+        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, {
+          includeInactive: false,
+        }).catch((err) => ({
           patients: [] as Patient[],
           error: err instanceof Error ? err.message : undefined,
         })),
@@ -153,7 +155,7 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
       setTransactions(finRes.transactions);
       setCategories(catRes.categories);
       setServices(srvRes.services);
-      setPatients(patRes.patients);
+      setPatients(patRes.patients.filter((p) => p.isActive !== false));
 
       const errors: string[] = [];
       if (finRes.error) errors.push(finRes.error);
@@ -205,6 +207,27 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
     const timer = window.setTimeout(() => setHighlightedTxId(null), 7000);
     return () => window.clearTimeout(timer);
   }, [highlightedTxId]);
+
+  const activePatients = useMemo(
+    () => patients.filter((p) => p.isActive !== false),
+    [patients]
+  );
+
+  const filterPatientOptions = useMemo(() => {
+    const map = new Map<string, { id: string; label: string }>();
+    for (const p of activePatients) {
+      map.set(p.id, { id: p.id, label: p.fullName });
+    }
+    for (const tx of transactions) {
+      if (tx.type === 'receivable' && tx.patientId && !map.has(tx.patientId)) {
+        map.set(tx.patientId, {
+          id: tx.patientId,
+          label: `${tx.patientName || 'Paciente'} (Inativo)`,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label, 'pt-BR'));
+  }, [activePatients, transactions]);
 
   const applyCommonFilters = useCallback(
     (list: FinancialTransaction[], targetType: FinancialTransactionType, includeTypeSpecific = true) => {
@@ -777,9 +800,9 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
               className="px-3 py-2 border border-slate-200 rounded-xl bg-slate-50"
             >
               <option value="all">Todos os Pacientes</option>
-              {patients.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.fullName}
+              {filterPatientOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
                 </option>
               ))}
             </select>
@@ -1137,7 +1160,7 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
         activeBranchId={activeBranchId}
         branches={branches}
         categories={categories}
-        patients={patients}
+        patients={activePatients}
         professionals={professionals}
         services={services}
         onSaved={refreshFinancial}
@@ -1162,7 +1185,7 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
         activeBranchId={activeBranchId}
         branches={branches}
         categories={categories}
-        patients={patients}
+        patients={activePatients}
         professionals={professionals}
         services={services}
         onBilled={refreshFinancial}
