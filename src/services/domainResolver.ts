@@ -1,6 +1,11 @@
 import { ClinicDomain, ResolvedTenantContext } from '../types';
 import { APP_DOMAINS } from '../config/appConfig';
 import { StorageService } from './storage';
+import {
+  HostnameResolutionResult,
+  extractNexclinSubdomainFromHost,
+  isReservedNexclinSubdomain,
+} from './websiteTemplateService';
 
 const SIMULATION_STORAGE_KEY = 'medsync_simulated_domain';
 const IMPERSONATION_STORAGE_KEY = 'medsync_impersonated_clinic_id';
@@ -54,6 +59,7 @@ export interface ResolveTenantInputs {
   matchedDomain?: ClinicDomain | null;
   defaultAppDomain?: ClinicDomain | null;
   impersonatingClinicId?: string;
+  cloudHostResolution?: HostnameResolutionResult | null;
 }
 
 export function normalizeHostnameValue(raw: string): string {
@@ -62,7 +68,56 @@ export function normalizeHostnameValue(raw: string): string {
     .toLowerCase()
     .replace(/^https?:\/\//, '')
     .replace(/\/.*$/, '')
-    .split(':')[0];
+    .split(':')[0]
+    .replace(/\.+$/, '');
+}
+
+export function isCoreNexclinHost(hostname: string): boolean {
+  const clean = normalizeHostnameValue(hostname);
+  return (
+    clean === PRODUCTION_DOMAINS.SAAS_ADMIN ||
+    clean === 'admin.nexclin.com.br' ||
+    clean === 'superadmin' ||
+    clean === 'saas_admin' ||
+    clean === PRODUCTION_DOMAINS.SAAS_APP ||
+    clean === 'app.nexclin.com.br' ||
+    clean === 'app.nexclin.local' ||
+    clean === PRODUCTION_DOMAINS.SAAS_LANDING ||
+    clean === PRODUCTION_DOMAINS.SAAS_LANDING_WWW ||
+    clean === 'nexclin.com.br' ||
+    clean === 'www.nexclin.com.br' ||
+    clean === 'landing'
+  );
+}
+
+export function isLocalPreviewHost(hostname: string): boolean {
+  const host = normalizeHostnameValue(hostname);
+  return (
+    !host ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.vercel.app') ||
+    host.includes('.run.app') ||
+    host.includes('.web.app') ||
+    host.includes('usercontent.goog') ||
+    host.includes('aistudio.google.com') ||
+    host.includes('github.io')
+  );
+}
+
+export function shouldResolvePublicHostnameFromCloud(
+  effectiveDomain: string,
+  simulationAllowed: boolean,
+  hasSimulatedDomain: boolean
+): boolean {
+  const clean = normalizeHostnameValue(effectiveDomain);
+  if (!clean) return false;
+  if (isCoreNexclinHost(clean)) return false;
+  if (simulationAllowed && !hasSimulatedDomain && isLocalPreviewHost(clean)) {
+    return false;
+  }
+  return true;
 }
 
 export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTenantContext {
@@ -74,6 +129,7 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
   const impersonatingClinicId = input.impersonatingClinicId || undefined;
   const normalizedPath = normalizeAppPath(input.pathname, input.baseUrl || '/');
   const wantsClinicLoginPath = CLINIC_LOGIN_PATHS.has(normalizedPath);
+  const isSimulation = input.simulationAllowed && Boolean(simulatedDomain);
 
   // 1. Strict isolation for NexClin Administração (Super Admin SaaS)
   if (
@@ -86,7 +142,8 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
       resolved: true,
       mode: 'SAAS_ADMIN',
       environment: 'saas_root',
-      isSimulation: input.simulationAllowed && Boolean(simulatedDomain),
+      hostname: effectiveDomain,
+      isSimulation,
       impersonatingClinicId,
     };
   }
@@ -101,7 +158,8 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
       resolved: true,
       mode: 'CLINIC_APP',
       environment: 'app',
-      isSimulation: input.simulationAllowed && Boolean(simulatedDomain),
+      hostname: effectiveDomain,
+      isSimulation,
       impersonatingClinicId,
     };
   }
@@ -119,7 +177,8 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
         resolved: true,
         mode: 'CLINIC_APP',
         environment: 'app',
-        isSimulation: input.simulationAllowed && Boolean(simulatedDomain),
+        hostname: effectiveDomain,
+        isSimulation,
         impersonatingClinicId,
       };
     }
@@ -128,14 +187,166 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
       resolved: true,
       mode: 'SAAS_LANDING',
       environment: 'saas_root',
-      isSimulation: input.simulationAllowed && Boolean(simulatedDomain),
+      hostname: effectiveDomain,
+      isSimulation,
       impersonatingClinicId,
     };
   }
 
-  // 4. Registered clinic white-label domains (exact or www alias, e.g. drnewtonmureb.com.br)
+  // 4. Authoritative cloud hostname resolution (Supabase RPC for *.nexclin.com.br & verified custom domains)
+  const cloudRes = input.cloudHostResolution;
+  if (
+    cloudRes &&
+    normalizeHostnameValue(cloudRes.hostname) === effectiveDomain
+  ) {
+    const subSlug = extractNexclinSubdomainFromHost(effectiveDomain) || undefined;
+    if (!cloudRes.found) {
+      return {
+        resolved: false,
+        mode: 'SITE_UNAVAILABLE',
+        environment: 'unavailable',
+        hostname: effectiveDomain,
+        subdomainSlug: subSlug,
+        unknownReason: cloudRes.reason || 'DOMAIN_NOT_FOUND',
+        isSimulation,
+        impersonatingClinicId,
+      };
+    }
+
+    const domType = cloudRes.domain?.domainType;
+    const isBooking =
+      domType === 'clinic_booking' ||
+      domType === 'booking' ||
+      effectiveDomain.startsWith('agenda.');
+    const isApp = domType === 'clinic_app' || domType === 'app';
+
+    if (isBooking) {
+      return {
+        resolved: true,
+        mode: 'CLINIC_BOOKING',
+        environment: 'booking',
+        domain: cloudRes.domain,
+        organizationId: cloudRes.organization?.id || cloudRes.website?.organizationId || cloudRes.domain?.organizationId,
+        clinicId: cloudRes.clinic?.id || cloudRes.website?.clinicId || cloudRes.domain?.clinicId,
+        subdomainSlug: cloudRes.website?.subdomain || subSlug,
+        hostname: effectiveDomain,
+        isSimulation,
+        impersonatingClinicId,
+      };
+    }
+
+    return {
+      resolved: true,
+      mode: isApp || wantsClinicLoginPath ? 'CLINIC_APP' : 'CLINIC_WEBSITE',
+      environment: isApp || wantsClinicLoginPath ? 'app' : 'website',
+      domain: cloudRes.domain,
+      organizationId: cloudRes.organization?.id || cloudRes.website?.organizationId || cloudRes.domain?.organizationId,
+      clinicId: cloudRes.clinic?.id || cloudRes.website?.clinicId || cloudRes.domain?.clinicId,
+      subdomainSlug: cloudRes.website?.subdomain || subSlug,
+      hostname: effectiveDomain,
+      isSimulation,
+      impersonatingClinicId,
+    };
+  }
+
+  // 5. Subdomain under *.nexclin.com.br ({slug}.nexclin.com.br)
+  const nexclinSubdomain = extractNexclinSubdomainFromHost(effectiveDomain);
+  if (nexclinSubdomain) {
+    if (isReservedNexclinSubdomain(nexclinSubdomain)) {
+      return {
+        resolved: false,
+        mode: 'SITE_UNAVAILABLE',
+        environment: 'unavailable',
+        hostname: effectiveDomain,
+        subdomainSlug: nexclinSubdomain,
+        unknownReason: 'RESERVED_HOST',
+        isSimulation,
+        impersonatingClinicId,
+      };
+    }
+
+    if (input.matchedDomain) {
+      if (input.matchedDomain.isActive === false) {
+        return {
+          resolved: false,
+          mode: 'SITE_UNAVAILABLE',
+          environment: 'unavailable',
+          domain: input.matchedDomain,
+          hostname: effectiveDomain,
+          subdomainSlug: nexclinSubdomain,
+          unknownReason: 'DOMAIN_DISABLED',
+          isSimulation,
+          impersonatingClinicId,
+        };
+      }
+
+      return {
+        resolved: true,
+        mode: wantsClinicLoginPath ? 'CLINIC_APP' : 'CLINIC_WEBSITE',
+        environment: wantsClinicLoginPath ? 'app' : 'website',
+        domain: input.matchedDomain,
+        organizationId: input.matchedDomain.organizationId,
+        clinicId: input.matchedDomain.clinicId,
+        subdomainSlug: nexclinSubdomain,
+        hostname: effectiveDomain,
+        isSimulation,
+        impersonatingClinicId,
+      };
+    }
+
+    if (input.simulationAllowed) {
+      return {
+        resolved: true,
+        mode: wantsClinicLoginPath ? 'CLINIC_APP' : 'CLINIC_WEBSITE',
+        environment: wantsClinicLoginPath ? 'app' : 'website',
+        subdomainSlug: nexclinSubdomain,
+        hostname: effectiveDomain,
+        isSimulation: true,
+        impersonatingClinicId,
+      };
+    }
+
+    return {
+      resolved: false,
+      mode: 'SITE_UNAVAILABLE',
+      environment: 'unavailable',
+      hostname: effectiveDomain,
+      subdomainSlug: nexclinSubdomain,
+      unknownReason: 'DOMAIN_NOT_FOUND',
+      isSimulation: false,
+      impersonatingClinicId,
+    };
+  }
+
+  // 6. Registered clinic white-label domains (exact or www alias, e.g. www.drnewtonmureb.com.br)
   const matchedDomain = input.matchedDomain;
   if (matchedDomain) {
+    if (matchedDomain.isActive === false) {
+      return {
+        resolved: false,
+        mode: 'SITE_UNAVAILABLE',
+        environment: 'unavailable',
+        domain: matchedDomain,
+        hostname: effectiveDomain,
+        unknownReason: 'DOMAIN_DISABLED',
+        isSimulation,
+        impersonatingClinicId,
+      };
+    }
+
+    if (!input.simulationAllowed && !matchedDomain.isVerified) {
+      return {
+        resolved: false,
+        mode: 'SITE_UNAVAILABLE',
+        environment: 'unavailable',
+        domain: matchedDomain,
+        hostname: effectiveDomain,
+        unknownReason: 'DOMAIN_NOT_VERIFIED',
+        isSimulation: false,
+        impersonatingClinicId,
+      };
+    }
+
     const isApp = matchedDomain.domainType === 'clinic_app' || matchedDomain.domainType === 'app';
     const isBooking =
       matchedDomain.domainType === 'clinic_booking' ||
@@ -150,6 +361,7 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
         domain: matchedDomain,
         organizationId: matchedDomain.organizationId,
         clinicId: matchedDomain.clinicId,
+        hostname: effectiveDomain,
         isSimulation:
           input.simulationAllowed &&
           (Boolean(simulatedDomain) || realHostname !== matchedDomain.domain),
@@ -164,6 +376,7 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
       domain: matchedDomain,
       organizationId: matchedDomain.organizationId,
       clinicId: matchedDomain.clinicId,
+      hostname: effectiveDomain,
       isSimulation:
         input.simulationAllowed &&
         (Boolean(simulatedDomain) || realHostname !== matchedDomain.domain),
@@ -171,24 +384,26 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
     };
   }
 
-  // Fallback check for any agenda.* subdomain not yet added to registry
+  // Fallback check for any agenda.* subdomain
   if (effectiveDomain.startsWith('agenda.') || effectiveDomain === 'agenda') {
     return {
       resolved: true,
       mode: 'CLINIC_BOOKING',
       environment: 'booking',
-      isSimulation: input.simulationAllowed && Boolean(simulatedDomain),
+      hostname: effectiveDomain,
+      isSimulation,
       impersonatingClinicId,
     };
   }
 
-  // 5. Default fallback behavior in development/preview (neutral CLINIC_APP without Newton Mureb defaults)
+  // 7. Default fallback behavior in development/preview (neutral CLINIC_APP without Newton Mureb defaults)
   if (input.simulationAllowed) {
     if (wantsClinicLoginPath) {
       return {
         resolved: true,
         mode: 'CLINIC_APP',
         environment: 'app',
+        hostname: effectiveDomain,
         isSimulation: Boolean(simulatedDomain),
         impersonatingClinicId,
       };
@@ -199,27 +414,22 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
       mode: 'CLINIC_APP',
       environment: 'app',
       domain: input.defaultAppDomain || undefined,
+      hostname: effectiveDomain,
       isSimulation: true,
       impersonatingClinicId,
     };
   }
 
-  // 6. In production on unknown root domain: honor /login & /reset-password paths, otherwise Landing
-  if (wantsClinicLoginPath) {
-    return {
-      resolved: true,
-      mode: 'CLINIC_APP',
-      environment: 'app',
-      isSimulation: false,
-      impersonatingClinicId,
-    };
-  }
-
+  // 8. Production fail-closed for any unknown / unverified custom hostname:
+  // NEVER fall back to NexClin Landing or leak any clinic's identity!
   return {
     resolved: false,
-    mode: 'SAAS_LANDING',
-    environment: 'saas_root',
+    mode: 'SITE_UNAVAILABLE',
+    environment: 'unavailable',
+    hostname: effectiveDomain,
+    unknownReason: 'DOMAIN_NOT_FOUND',
     isSimulation: false,
+    impersonatingClinicId,
   };
 }
 
@@ -387,7 +597,24 @@ export const DomainResolver = {
     return normalizeHostnameValue(raw);
   },
 
-  resolveTenant(): ResolvedTenantContext {
+  getEffectiveHostname(): string {
+    if (typeof window === 'undefined') return '';
+    const realHostname = this.normalizeHostname(window.location.hostname);
+    const simulationAllowed = this.isSimulationAllowed();
+    const simulatedDomain = simulationAllowed ? this.getSimulatedDomain() : null;
+    return simulatedDomain ? this.normalizeHostname(simulatedDomain) : realHostname;
+  },
+
+  shouldResolvePublicHostname(): boolean {
+    if (typeof window === 'undefined') return false;
+    const realHostname = this.normalizeHostname(window.location.hostname);
+    const simulationAllowed = this.isSimulationAllowed();
+    const simulatedDomain = simulationAllowed ? this.getSimulatedDomain() : null;
+    const effectiveDomain = simulatedDomain ? this.normalizeHostname(simulatedDomain) : realHostname;
+    return shouldResolvePublicHostnameFromCloud(effectiveDomain, simulationAllowed, Boolean(simulatedDomain));
+  },
+
+  resolveTenant(cloudHostResolution?: HostnameResolutionResult | null): ResolvedTenantContext {
     if (typeof window === 'undefined') {
       return {
         resolved: false,
@@ -414,6 +641,7 @@ export const DomainResolver = {
       matchedDomain,
       defaultAppDomain,
       impersonatingClinicId: this.getImpersonatedClinicId() || undefined,
+      cloudHostResolution,
     });
   },
 };

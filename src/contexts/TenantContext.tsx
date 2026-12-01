@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { Organization, Clinic, Branch, Plan, ResolvedTenantContext } from '../types';
@@ -11,7 +12,11 @@ import { StorageService } from '../services/storage';
 import { DomainResolver } from '../services/domainResolver';
 import { computeTrialLicenseState, TrialLicenseState } from '../services/saasCommercialUtils';
 import { CLINIC_TENANT_SYNC_CHANNEL, ClinicIdentityBroadcastPayload } from '../services/clinicBrandingService';
-import { getSupabase } from '../services/supabaseClient';
+import { getSupabase, hasCloudBackend } from '../services/supabaseClient';
+import {
+  HostnameResolutionResult,
+  resolveClinicWebsiteByHostname,
+} from '../services/websiteTemplateService';
 
 interface TenantContextType {
   organization: Organization;
@@ -21,12 +26,15 @@ interface TenantContextType {
   activeBranchId: string; // 'all' or specific branch ID
   activeBranch: Branch | null;
   tenantContext: ResolvedTenantContext;
+  isResolvingDomain: boolean;
+  publicHostnameResolution: HostnameResolutionResult | null;
   licenseState: TrialLicenseState;
   setActiveBranchId: (id: string) => void;
   updateClinic: (data: Partial<Clinic>) => void;
   updateOrganization: (data: Partial<Organization>) => void;
   refreshData: () => void;
   refreshClinicFromCloud: () => Promise<void>;
+  refreshPublicHostname: () => Promise<void>;
 }
 
 export const TenantContext = createContext<TenantContextType | undefined>(undefined);
@@ -39,7 +47,18 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [branches, setBranches] = useState<Branch[]>(StorageService.getBranches());
   const [plans, setPlans] = useState<Plan[]>(StorageService.getPlans());
   const [activeBranchId, setActiveBranchIdState] = useState<string>(StorageService.getActiveBranchId());
-  const [tenantContext, setTenantContext] = useState<ResolvedTenantContext>(DomainResolver.resolveTenant());
+  const [publicHostnameResolution, setPublicHostnameResolution] =
+    useState<HostnameResolutionResult | null>(null);
+  const [isResolvingDomain, setIsResolvingDomain] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return hasCloudBackend() && DomainResolver.shouldResolvePublicHostname();
+  });
+  const [tenantContext, setTenantContext] = useState<ResolvedTenantContext>(() =>
+    DomainResolver.resolveTenant()
+  );
+
+  const cloudResolutionRef = useRef<HostnameResolutionResult | null>(null);
+  const lookupSeqRef = useRef(0);
 
   const refreshData = useCallback(() => {
     setOrganization(StorageService.getOrganization());
@@ -47,7 +66,71 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setBranches(StorageService.getBranches());
     setPlans(StorageService.getPlans());
     setActiveBranchIdState(StorageService.getActiveBranchId());
-    setTenantContext(DomainResolver.resolveTenant());
+    setTenantContext(DomainResolver.resolveTenant(cloudResolutionRef.current));
+  }, []);
+
+  const refreshPublicHostname = useCallback(async () => {
+    if (typeof window === 'undefined') return;
+    const seq = ++lookupSeqRef.current;
+
+    if (!hasCloudBackend() || !DomainResolver.shouldResolvePublicHostname()) {
+      cloudResolutionRef.current = null;
+      setPublicHostnameResolution(null);
+      setIsResolvingDomain(false);
+      setTenantContext(DomainResolver.resolveTenant(null));
+      return;
+    }
+
+    const effectiveHost = DomainResolver.getEffectiveHostname();
+    setIsResolvingDomain(true);
+
+    try {
+      const result = await resolveClinicWebsiteByHostname(effectiveHost);
+      if (seq !== lookupSeqRef.current) return;
+
+      cloudResolutionRef.current = result;
+      setPublicHostnameResolution(result);
+
+      if (result.found) {
+        if (result.organization) {
+          StorageService.updateOrganizationCache(result.organization);
+          setOrganization(result.organization);
+        }
+        if (result.clinic) {
+          StorageService.updateClinicCacheDirect(result.clinic);
+          setClinic(result.clinic);
+        }
+        if (result.website) {
+          StorageService.updateWebsite(result.website);
+        }
+        if (Array.isArray(result.branches)) {
+          StorageService.replaceBranchesCache(result.branches);
+          setBranches(result.branches);
+        }
+        if (Array.isArray(result.professionals)) {
+          StorageService.replaceProfessionalsCache(result.professionals);
+        }
+        if (Array.isArray(result.services)) {
+          StorageService.replaceServicesCache(result.services);
+        }
+      }
+
+      setTenantContext(DomainResolver.resolveTenant(result));
+    } catch {
+      if (seq !== lookupSeqRef.current) return;
+      const failResult: HostnameResolutionResult = {
+        found: false,
+        reason: 'DOMAIN_NOT_FOUND',
+        hostname: effectiveHost,
+      };
+      cloudResolutionRef.current = failResult;
+      setPublicHostnameResolution(failResult);
+      setTenantContext(DomainResolver.resolveTenant(failResult));
+    } finally {
+      if (seq === lookupSeqRef.current) {
+        setIsResolvingDomain(false);
+      }
+    }
   }, []);
 
   const refreshClinicFromCloud = useCallback(async () => {
@@ -61,6 +144,10 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     refreshData();
   }, [refreshData]);
+
+  useEffect(() => {
+    void refreshPublicHostname();
+  }, [refreshPublicHostname]);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && import.meta.env.PROD) {
@@ -79,6 +166,10 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ) {
         refreshData();
       }
+    };
+
+    const handleDomainChange = () => {
+      void refreshPublicHostname();
     };
 
     let channel: BroadcastChannel | null = null;
@@ -102,8 +193,8 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     window.addEventListener('medsync-clinic-updated', refreshData);
     window.addEventListener('medsync-website-updated', refreshData);
     window.addEventListener('medsync-plans-updated', refreshData);
-    window.addEventListener('medsync_domain_simulation_changed', refreshData);
-    window.addEventListener('popstate', refreshData);
+    window.addEventListener('medsync_domain_simulation_changed', handleDomainChange);
+    window.addEventListener('popstate', handleDomainChange);
     window.addEventListener('storage', handleCrossTabStorage);
 
     return () => {
@@ -111,14 +202,14 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       window.removeEventListener('medsync-clinic-updated', refreshData);
       window.removeEventListener('medsync-website-updated', refreshData);
       window.removeEventListener('medsync-plans-updated', refreshData);
-      window.removeEventListener('medsync_domain_simulation_changed', refreshData);
-      window.removeEventListener('popstate', refreshData);
+      window.removeEventListener('medsync_domain_simulation_changed', handleDomainChange);
+      window.removeEventListener('popstate', handleDomainChange);
       window.removeEventListener('storage', handleCrossTabStorage);
       if (channel) {
         channel.close();
       }
     };
-  }, [refreshData, refreshClinicFromCloud]);
+  }, [refreshData, refreshClinicFromCloud, refreshPublicHostname]);
 
   // Sincronização em tempo real com Supabase para alterações em clinics / branches da organização ativa
   useEffect(() => {
@@ -192,12 +283,15 @@ export const TenantProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         activeBranchId,
         activeBranch,
         tenantContext,
+        isResolvingDomain,
+        publicHostnameResolution,
         licenseState,
         setActiveBranchId,
         updateClinic,
         updateOrganization,
         refreshData,
         refreshClinicFromCloud,
+        refreshPublicHostname,
       }}
     >
       {children}

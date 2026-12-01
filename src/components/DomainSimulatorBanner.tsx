@@ -3,13 +3,9 @@ import {
   Globe, 
   Server, 
   ShieldCheck, 
-  Layers, 
-  ExternalLink, 
-  UserCheck, 
   Building2,
-  LogOut,
-  Info,
-  Calendar
+  Calendar,
+  AlertTriangle,
 } from 'lucide-react';
 import { ResolvedTenantContext } from '../types';
 import { DomainResolver, PRODUCTION_DOMAINS } from '../services/domainResolver';
@@ -46,6 +42,10 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
   };
 
   const currentMode = tenantContext.mode;
+  const activeHostname =
+    tenantContext.hostname ||
+    tenantContext.domain?.domain ||
+    (tenantContext.subdomainSlug ? `${tenantContext.subdomainSlug}.nexclin.com.br` : '');
 
   return (
     <aside aria-label="Simulador de Domínios Multi-Tenant" className="print:hidden bg-slate-950 text-white text-xs border-b border-slate-800 shadow-lg sticky top-0 z-50">
@@ -77,22 +77,29 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
             {currentMode === 'CLINIC_APP' && (
               <span className="font-semibold text-emerald-300 font-mono flex items-center gap-1">
                 <Server className="w-3.5 h-3.5 text-emerald-400" />
-                {tenantContext.domain?.domain || PRODUCTION_DOMAINS.SAAS_APP}
+                {activeHostname || tenantContext.domain?.domain || PRODUCTION_DOMAINS.SAAS_APP}
                 <span className="text-slate-400 font-sans font-normal">(Aplicação / ERP Clínico)</span>
               </span>
             )}
             {currentMode === 'CLINIC_WEBSITE' && (
               <span className="font-semibold text-teal-300 font-mono flex items-center gap-1">
                 <Globe className="w-3.5 h-3.5 text-teal-400" />
-                {PRODUCTION_DOMAINS.CLINIC_WEBSITE}
+                {activeHostname || PRODUCTION_DOMAINS.CLINIC_WEBSITE}
                 <span className="text-slate-400 font-sans font-normal">(Site Público Institucional)</span>
               </span>
             )}
             {currentMode === 'CLINIC_BOOKING' && (
               <span className="font-semibold text-amber-300 font-mono flex items-center gap-1">
                 <Calendar className="w-3.5 h-3.5 text-amber-400" />
-                {PRODUCTION_DOMAINS.CLINIC_BOOKING}
+                {activeHostname || PRODUCTION_DOMAINS.CLINIC_BOOKING}
                 <span className="text-slate-400 font-sans font-normal">(Agenda Online do Cliente)</span>
+              </span>
+            )}
+            {currentMode === 'SITE_UNAVAILABLE' && (
+              <span className="font-semibold text-rose-300 font-mono flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                {activeHostname || 'domínio inválido'}
+                <span className="text-slate-400 font-sans font-normal">(Site Indisponível / Não Verificado)</span>
               </span>
             )}
           </span>

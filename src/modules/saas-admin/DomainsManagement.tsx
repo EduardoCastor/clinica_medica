@@ -24,6 +24,13 @@ import {
 import { ClinicDomain, DomainType } from '../../types';
 import { StorageService } from '../../services/storage';
 import { DomainResolver } from '../../services/domainResolver';
+import { hasCloudBackend } from '../../services/supabaseClient';
+import {
+  CUSTOM_DOMAIN_LIFECYCLE_META,
+  deriveDomainLifecycleStatus,
+  invokeClinicDomainManager,
+  mapDbClinicDomainRow,
+} from '../../services/websiteTemplateService';
 import {
   DEFAULT_N8N_WEBHOOK_DISPONIBILIDADE,
   DEFAULT_N8N_WEBHOOK_AGENDAMENTO,
@@ -38,6 +45,7 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [copiedTokenId, setCopiedTokenId] = useState<string | null>(null);
   const [validatingId, setValidatingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Form State
@@ -86,8 +94,53 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
     setTimeout(() => setCopiedTokenId(null), 2000);
   };
 
-  const handleValidateDns = (domain: ClinicDomain) => {
+  const refreshFromCloud = async () => {
+    if (!hasCloudBackend() || !organization.id) {
+      setDomains(StorageService.getClinicDomains());
+      return;
+    }
+    const res = await invokeClinicDomainManager<{ domains: Record<string, unknown>[] }>(
+      'list_domains',
+      { organizationId: organization.id }
+    );
+    if (res.success && Array.isArray(res.data?.domains)) {
+      const mapped = res.data.domains.map((row) =>
+        mapDbClinicDomainRow({ ...row, clinic_name: clinic.tradeName })
+      );
+      setDomains(mapped);
+    }
+  };
+
+  const handleValidateDns = async (domain: ClinicDomain) => {
     setValidatingId(domain.id);
+    if (hasCloudBackend() && domain.organizationId) {
+      const cloudRes = await invokeClinicDomainManager<{
+        domain?: Record<string, unknown>;
+        message?: string;
+      }>('verify_custom_domain_dns', {
+        organizationId: domain.organizationId,
+        domainId: domain.id,
+      });
+      setValidatingId(null);
+      if (cloudRes.success) {
+        await refreshFromCloud();
+        const updatedRow = cloudRes.data?.domain ? mapDbClinicDomainRow(cloudRes.data.domain) : null;
+        showFeedback(
+          cloudRes.data?.message || 'Verificação DNS concluída.',
+          updatedRow?.isVerified ? 'success' : 'error'
+        );
+      } else {
+        showFeedback(cloudRes.error || 'Erro ao verificar DNS no servidor.', 'error');
+      }
+      return;
+    }
+
+    if (!DomainResolver.isSimulationAllowed()) {
+      setValidatingId(null);
+      showFeedback('Verificação real de DNS requer conexão ativa com o backend Supabase.', 'error');
+      return;
+    }
+
     setTimeout(() => {
       const res = StorageService.verifyDomainDns(domain.id);
       setValidatingId(null);
@@ -97,30 +150,76 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
       } else {
         showFeedback(res.message, 'error');
       }
-    }, 900);
+    }, 600);
   };
 
-  const handleToggleActive = (id: string) => {
-    StorageService.toggleDomainActive(id);
+  const handleToggleActive = async (domain: ClinicDomain) => {
+    if (hasCloudBackend() && domain.organizationId) {
+      const res = await invokeClinicDomainManager('toggle_domain_status', {
+        organizationId: domain.organizationId,
+        domainId: domain.id,
+        isActive: !domain.isActive,
+      });
+      if (!res.success) {
+        showFeedback(res.error || 'Falha ao atualizar status do domínio.', 'error');
+        return;
+      }
+      await refreshFromCloud();
+      showFeedback('Status de ativação do domínio atualizado!', 'success');
+      return;
+    }
+    StorageService.toggleDomainActive(domain.id);
     setDomains(StorageService.getClinicDomains());
     showFeedback('Status de ativação do domínio atualizado!', 'success');
   };
 
-  const handleDelete = (id: string, domainName: string) => {
-    if (confirm(`Tem certeza que deseja remover o domínio ${domainName}? O tráfego para este endereço será interrompido.`)) {
-      StorageService.deleteClinicDomain(id);
-      setDomains(StorageService.getClinicDomains());
-      showFeedback(`Domínio ${domainName} desvinculado com sucesso.`, 'success');
+  const handleDelete = async (domain: ClinicDomain) => {
+    if (hasCloudBackend() && domain.organizationId) {
+      const res = await invokeClinicDomainManager('remove_custom_domain', {
+        organizationId: domain.organizationId,
+        domainId: domain.id,
+      });
+      setConfirmDeleteId(null);
+      if (!res.success) {
+        showFeedback(res.error || 'Falha ao remover domínio.', 'error');
+        return;
+      }
+      await refreshFromCloud();
+      showFeedback(`Domínio ${domain.domain} desvinculado com sucesso.`, 'success');
+      return;
     }
+
+    StorageService.deleteClinicDomain(domain.id);
+    setConfirmDeleteId(null);
+    setDomains(StorageService.getClinicDomains());
+    showFeedback(`Domínio ${domain.domain} desvinculado com sucesso.`, 'success');
   };
 
-  const handleCreateDomain = (e: React.FormEvent) => {
+  const handleCreateDomain = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
     const clean = domainInput.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
     if (!clean || !clean.includes('.')) {
       setFormError('Informe um nome de domínio válido (ex: app.clinica.com.br).');
+      return;
+    }
+
+    if (hasCloudBackend() && organization.id) {
+      const res = await invokeClinicDomainManager('register_custom_domain', {
+        organizationId: organization.id,
+        clinicId: clinic.id,
+        domain: clean,
+        domainType: domainTypeInput,
+      });
+      if (!res.success) {
+        setFormError(res.error || 'Erro ao registrar domínio no servidor.');
+        return;
+      }
+      await refreshFromCloud();
+      setIsModalOpen(false);
+      setDomainInput('');
+      showFeedback(`Domínio ${clean} registrado! Configure os registros DNS e TXT.`, 'success');
       return;
     }
 
@@ -136,6 +235,7 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
       verificationToken: `nexclin-verify-${Math.random().toString(36).substring(2, 10)}`,
       dnsStatus: 'pending',
       sslStatus: 'pending',
+      lifecycleStatus: 'PENDING_VALIDATION',
       expectedCname: 'cname.vercel-dns.com',
       createdAt: new Date().toISOString(),
     };
@@ -347,7 +447,7 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
                   {/* Linked Clinic */}
                   <td className="py-3.5 px-4">
                     <span className="font-semibold text-slate-800 block">
-                      {dom.clinicName || 'NEWTON MUREB CLINICA MEDICA LTDA'}
+                      {dom.clinicName || clinic.tradeName || 'Clínica Vinculada'}
                     </span>
                     <span className="text-[11px] text-slate-400 block font-mono">
                       Org: {dom.organizationId}
@@ -356,17 +456,22 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
 
                   {/* DNS Status */}
                   <td className="py-3.5 px-4">
-                    {dom.isVerified ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Verificado</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
-                        <Clock className="w-3.5 h-3.5 text-amber-600" />
-                        <span>Aguardando DNS</span>
-                      </span>
-                    )}
+                    {(() => {
+                      const status = deriveDomainLifecycleStatus(dom);
+                      const meta = CUSTOM_DOMAIN_LIFECYCLE_META[status];
+                      return (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${meta.badgeClass}`}
+                        >
+                          {dom.isVerified ? (
+                            <CheckCircle2 className="w-3 h-3" />
+                          ) : (
+                            <Clock className="w-3 h-3" />
+                          )}
+                          <span>{meta.label}</span>
+                        </span>
+                      );
+                    })()}
                   </td>
 
                   {/* SSL Status */}
@@ -374,12 +479,12 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
                     {dom.sslStatus === 'active' ? (
                       <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                         <Lock className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>SSL Ativo (TLS 1.3)</span>
+                        <span>SSL Ativo</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-slate-500 font-medium">
                         <Clock className="w-3.5 h-3.5 text-slate-400" />
-                        <span>Em emissão</span>
+                        <span>{dom.isVerified ? 'Em emissão' : 'Pendente'}</span>
                       </span>
                     )}
                   </td>
@@ -419,7 +524,7 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
                       {/* Verify DNS Button */}
                       {!dom.isVerified && (
                         <button
-                          onClick={() => handleValidateDns(dom)}
+                          onClick={() => void handleValidateDns(dom)}
                           disabled={validatingId === dom.id}
                           className="px-2.5 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition inline-flex items-center gap-1"
                         >
@@ -430,7 +535,7 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
 
                       {/* Toggle Active */}
                       <button
-                        onClick={() => handleToggleActive(dom.id)}
+                        onClick={() => void handleToggleActive(dom)}
                         className={`px-2 py-1 text-[11px] font-semibold rounded-lg border transition ${
                           dom.isActive 
                             ? 'text-slate-600 hover:bg-slate-100 border-slate-200' 
@@ -441,13 +546,30 @@ export const DomainsManagement: React.FC<DomainsManagementProps> = ({ onSimulate
                       </button>
 
                       {/* Delete */}
-                      <button
-                        onClick={() => handleDelete(dom.id, dom.domain)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition"
-                        title="Remover mapeamento de domínio"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {confirmDeleteId === dom.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => void handleDelete(dom)}
+                            className="px-2 py-1 text-[10px] font-bold bg-rose-600 text-white rounded-lg"
+                          >
+                            Confirmar
+                          </button>
+                          <button
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2 py-1 text-[10px] bg-white border border-slate-200 rounded-lg text-slate-600"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDeleteId(dom.id)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition"
+                          title="Remover mapeamento de domínio"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
                     </div>
                   </td>

@@ -68,6 +68,12 @@ import {
 import { getSupabase } from './supabaseClient';
 import { calculatePlanCyclePricing, sortPlansByCommercialOrder } from './saasCommercialUtils';
 import { mapDbOrgRowToOrganization, mapDbPlanRowToPlan } from './saasCloudService';
+import {
+  mapDbClinicDomainRow,
+  normalizeWebsiteSubdomainSlug,
+  isReservedNexclinSubdomain,
+  resolveClinicWebsiteByHostname,
+} from './websiteTemplateService';
 
 const STORAGE_KEYS = {
   PLANS: 'medsync_saas_plans',
@@ -1352,6 +1358,7 @@ export const StorageService = {
         roomsRes,
         specialtiesRes,
         websiteRes,
+        domainsRes,
       ] = await Promise.all([
         supabase.from('clinics').select('*').eq('organization_id', organizationId).limit(1).maybeSingle(),
         supabase.from('branches').select('*').eq('organization_id', organizationId).order('created_at', { ascending: true }),
@@ -1361,6 +1368,7 @@ export const StorageService = {
         supabase.from('rooms').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
         supabase.from('specialties').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
         supabase.from('websites').select('*').eq('organization_id', organizationId).limit(1).maybeSingle(),
+        supabase.from('clinic_domains').select('*').eq('organization_id', organizationId).order('is_subdomain', { ascending: false }).order('created_at', { ascending: true }),
       ]);
 
       let hydratedClinic: Clinic | null = null;
@@ -1508,17 +1516,29 @@ export const StorageService = {
         setStored(STORAGE_KEYS.ROOMS, mappedRooms);
       }
 
+      if (!domainsRes.error && Array.isArray(domainsRes.data)) {
+        const mappedDomains = (domainsRes.data as Array<Record<string, unknown>>).map((row) =>
+          mapDbClinicDomainRow({
+            ...row,
+            clinic_name: hydratedClinic?.tradeName || '',
+          })
+        );
+        setStored(STORAGE_KEYS.CLINIC_DOMAINS, mappedDomains);
+      }
+
       if (!websiteRes.error && websiteRes.data) {
         const w = websiteRes.data as Record<string, unknown>;
         const validPalettes: ColorPalette[] = ['azul-clinico', 'verde-saude', 'elegancia', 'minimalista', 'natural'];
         const rawPal = String(w.palette_name || 'azul-clinico') as ColorPalette;
-        setStored(STORAGE_KEYS.WEBSITE, {
+        const nextSite: WebsiteConfig = {
           ...NEUTRAL_WEBSITE,
           id: String(w.id || ''),
           organizationId: String(w.organization_id || organizationId),
           clinicId: String(w.clinic_id || hydratedClinic?.id || ''),
           slug: String(w.slug || ''),
+          subdomain: w.subdomain ? String(w.subdomain) : undefined,
           customDomain: w.custom_domain ? String(w.custom_domain) : '',
+          primaryDomainMode: w.primary_domain_mode === 'custom_domain' ? 'custom_domain' : 'subdomain',
           title: String(w.title || hydratedClinic?.tradeName || 'Clínica Médica'),
           tagline: w.tagline ? String(w.tagline) : NEUTRAL_WEBSITE.tagline,
           paletteName: validPalettes.includes(rawPal) ? rawPal : 'azul-clinico',
@@ -1530,8 +1550,30 @@ export const StorageService = {
           contactPhone: w.contact_phone ? String(w.contact_phone) : hydratedClinic?.phone || '',
           contactWhatsapp: w.contact_whatsapp ? String(w.contact_whatsapp) : hydratedClinic?.whatsapp || '',
           contactEmail: w.contact_email ? String(w.contact_email) : hydratedClinic?.email || '',
-          isPublished: w.is_published !== false,
-        } satisfies WebsiteConfig);
+          isPublished: w.is_published === true,
+          draftConfig:
+            w.draft_config && typeof w.draft_config === 'object' && Object.keys(w.draft_config as object).length > 0
+              ? (w.draft_config as WebsiteConfig['draftConfig'])
+              : undefined,
+          publishedConfig:
+            w.published_config && typeof w.published_config === 'object' && Object.keys(w.published_config as object).length > 0
+              ? (w.published_config as WebsiteConfig['publishedConfig'])
+              : undefined,
+          seoConfig:
+            w.seo_config && typeof w.seo_config === 'object' && Object.keys(w.seo_config as object).length > 0
+              ? (w.seo_config as WebsiteConfig['seoConfig'])
+              : undefined,
+          themeConfig:
+            w.theme_config && typeof w.theme_config === 'object' && Object.keys(w.theme_config as object).length > 0
+              ? (w.theme_config as WebsiteConfig['themeConfig'])
+              : undefined,
+          publishedAt: w.published_at ? String(w.published_at) : undefined,
+          unpublishedAt: w.unpublished_at ? String(w.unpublished_at) : undefined,
+          draftVersion: typeof w.draft_version === 'number' ? w.draft_version : undefined,
+          publishedVersion: typeof w.published_version === 'number' ? w.published_version : undefined,
+          updatedAt: w.updated_at ? String(w.updated_at) : undefined,
+        };
+        setStored(STORAGE_KEYS.WEBSITE, nextSite);
       } else {
         setStored(STORAGE_KEYS.WEBSITE, {
           ...NEUTRAL_WEBSITE,
@@ -1928,6 +1970,9 @@ export const StorageService = {
   // Services
   getServices: (): Service[] =>
     getStored<Service[]>(STORAGE_KEYS.SERVICES, hasCloudBackend() ? [] : INITIAL_SERVICES),
+  replaceServicesCache: (services: Service[]): void => {
+    setStored(STORAGE_KEYS.SERVICES, services);
+  },
   saveService: (service: Service): void => {
     const list = StorageService.getServices();
     const index = list.findIndex(s => s.id === service.id);
@@ -3764,6 +3809,7 @@ export const StorageService = {
     customDomain?: string;
     slug?: string;
     organizationId?: string;
+    preferPublicHostname?: boolean;
   }): Promise<{ website: WebsiteConfig; clinic?: Clinic; source: 'cloud' | 'local' }> => {
     const localSite = StorageService.getWebsite();
     const localClinic = StorageService.getClinic();
@@ -3778,49 +3824,74 @@ export const StorageService = {
       );
 
     try {
-      let row: Record<string, unknown> | null = null;
-      const targetDomain = (params?.customDomain || localSite.customDomain || '')
-        .trim()
-        .toLowerCase();
-      const targetSlug = (params?.slug || localSite.slug || '').trim().toLowerCase();
+      const targetDomain = (params?.customDomain || '').trim().toLowerCase();
+      const targetSlug = (params?.slug || '').trim().toLowerCase();
       const targetOrgId = isUuid(params?.organizationId) ? params?.organizationId : undefined;
 
-      // 1. Direct lookup on public.websites by custom_domain
-      if (targetDomain) {
-        const bareDomain = targetDomain.replace(/^www\./, '');
-        const domainCandidates = Array.from(
-          new Set([targetDomain, bareDomain, `www.${bareDomain}`])
-        );
-        const { data: domRow } = await supabase
+      // Em modo público por hostname, usa exclusivamente a RPC verificada por domínio/subdomínio
+      if (params?.preferPublicHostname && targetDomain) {
+        const hostRes = await resolveClinicWebsiteByHostname(targetDomain);
+        if (hostRes.found && hostRes.website && hostRes.clinic) {
+          if (hostRes.organization) {
+            setStored(STORAGE_KEYS.ORGANIZATION, hostRes.organization);
+          }
+          setStored(STORAGE_KEYS.CLINIC, hostRes.clinic);
+          if (hostRes.branches) setStored(STORAGE_KEYS.BRANCHES, hostRes.branches);
+          if (hostRes.professionals) setStored(STORAGE_KEYS.PROFESSIONALS, hostRes.professionals);
+          if (hostRes.services) setStored(STORAGE_KEYS.SERVICES, hostRes.services);
+          setStored(STORAGE_KEYS.WEBSITE, hostRes.website);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('medsync-website-updated', { detail: hostRes.website }));
+          }
+          return { website: hostRes.website, clinic: hostRes.clinic, source: 'cloud' };
+        }
+      }
+
+      let row: Record<string, unknown> | null = null;
+
+      // 1. Lookup por organization_id (painel autenticado)
+      if (targetOrgId) {
+        const { data: orgSiteRow } = await supabase
           .from('websites')
           .select('*')
-          .in('custom_domain', domainCandidates)
+          .eq('organization_id', targetOrgId)
           .limit(1)
           .maybeSingle();
-        if (domRow) {
-          row = domRow as Record<string, unknown>;
+        if (orgSiteRow) {
+          row = orgSiteRow as Record<string, unknown>;
+        }
+      }
+
+      // 2. Lookup por domínio customizado ou subdomínio
+      if (!row && targetDomain) {
+        const subMatch = targetDomain.endsWith('.nexclin.com.br')
+          ? targetDomain.slice(0, -'.nexclin.com.br'.length)
+          : '';
+        if (subMatch && !isReservedNexclinSubdomain(subMatch)) {
+          const { data: subRow } = await supabase
+            .from('websites')
+            .select('*')
+            .or(`subdomain.eq.${subMatch},slug.eq.${subMatch}`)
+            .limit(1)
+            .maybeSingle();
+          if (subRow) row = subRow as Record<string, unknown>;
         }
 
-        // 2. Fallback via public.clinic_domains -> clinic_id / organization_id -> public.websites
         if (!row) {
+          const bareDomain = targetDomain.replace(/^www\./, '');
+          const domainCandidates = Array.from(
+            new Set([targetDomain, bareDomain, `www.${bareDomain}`])
+          );
           const { data: clinicDomRow } = await supabase
             .from('clinic_domains')
             .select('clinic_id, organization_id')
             .in('domain', domainCandidates)
+            .eq('is_verified', true)
+            .eq('is_active', true)
             .limit(1)
             .maybeSingle();
 
-          if (clinicDomRow?.clinic_id) {
-            const { data: siteByClinic } = await supabase
-              .from('websites')
-              .select('*')
-              .eq('clinic_id', clinicDomRow.clinic_id)
-              .limit(1)
-              .maybeSingle();
-            if (siteByClinic) row = siteByClinic as Record<string, unknown>;
-          }
-
-          if (!row && clinicDomRow?.organization_id) {
+          if (clinicDomRow?.organization_id) {
             const { data: siteByOrg } = await supabase
               .from('websites')
               .select('*')
@@ -3832,29 +3903,16 @@ export const StorageService = {
         }
       }
 
-      // 3. Lookup by slug
+      // 3. Lookup por slug / subdomain
       if (!row && targetSlug) {
         const { data: slugRow } = await supabase
           .from('websites')
           .select('*')
-          .eq('slug', targetSlug)
+          .or(`subdomain.eq.${targetSlug},slug.eq.${targetSlug}`)
           .limit(1)
           .maybeSingle();
         if (slugRow) {
           row = slugRow as Record<string, unknown>;
-        }
-      }
-
-      // 4. Lookup by organization_id
-      if (!row && targetOrgId) {
-        const { data: orgSiteRow } = await supabase
-          .from('websites')
-          .select('*')
-          .eq('organization_id', targetOrgId)
-          .limit(1)
-          .maybeSingle();
-        if (orgSiteRow) {
-          row = orgSiteRow as Record<string, unknown>;
         }
       }
 
@@ -3867,7 +3925,6 @@ export const StorageService = {
         slug: targetSlug,
       });
 
-      // Caso o select direto em public.websites falhe ou venha vazio para anon, usa a RPC pública segura
       if (!row && (targetDomain || targetSlug || targetOrgId)) {
         const { data: rpcPayload } = await supabase.rpc('medsync_get_public_clinic_identity', {
           p_domain: targetDomain || null,
@@ -3899,7 +3956,10 @@ export const StorageService = {
           organizationId: String(row.organization_id || scopedLocalSite.organizationId),
           clinicId: String(row.clinic_id || clinicLookup.clinic.id || scopedLocalSite.clinicId),
           slug: String(row.slug || scopedLocalSite.slug),
-          customDomain: row.custom_domain ? String(row.custom_domain) : scopedLocalSite.customDomain,
+          subdomain: row.subdomain ? String(row.subdomain) : scopedLocalSite.subdomain,
+          customDomain: row.custom_domain ? String(row.custom_domain) : '',
+          primaryDomainMode:
+            row.primary_domain_mode === 'custom_domain' ? 'custom_domain' : 'subdomain',
           title: row.title ? String(row.title) : clinicLookup.clinic.tradeName || scopedLocalSite.title,
           tagline:
             row.tagline != null && String(row.tagline).trim() !== ''
@@ -3940,6 +4000,27 @@ export const StorageService = {
               : clinicLookup.clinic.email || scopedLocalSite.contactEmail,
           isPublished:
             typeof row.is_published === 'boolean' ? row.is_published : scopedLocalSite.isPublished,
+          draftConfig:
+            row.draft_config && typeof row.draft_config === 'object' && Object.keys(row.draft_config as object).length > 0
+              ? (row.draft_config as WebsiteConfig['draftConfig'])
+              : scopedLocalSite.draftConfig,
+          publishedConfig:
+            row.published_config && typeof row.published_config === 'object' && Object.keys(row.published_config as object).length > 0
+              ? (row.published_config as WebsiteConfig['publishedConfig'])
+              : scopedLocalSite.publishedConfig,
+          seoConfig:
+            row.seo_config && typeof row.seo_config === 'object' && Object.keys(row.seo_config as object).length > 0
+              ? (row.seo_config as WebsiteConfig['seoConfig'])
+              : scopedLocalSite.seoConfig,
+          themeConfig:
+            row.theme_config && typeof row.theme_config === 'object' && Object.keys(row.theme_config as object).length > 0
+              ? (row.theme_config as WebsiteConfig['themeConfig'])
+              : scopedLocalSite.themeConfig,
+          publishedAt: row.published_at ? String(row.published_at) : undefined,
+          unpublishedAt: row.unpublished_at ? String(row.unpublished_at) : undefined,
+          draftVersion: typeof row.draft_version === 'number' ? row.draft_version : undefined,
+          publishedVersion: typeof row.published_version === 'number' ? row.published_version : undefined,
+          updatedAt: row.updated_at ? String(row.updated_at) : undefined,
         };
         setStored(STORAGE_KEYS.WEBSITE, mapped);
         if (typeof window !== 'undefined') {
@@ -3954,6 +4035,7 @@ export const StorageService = {
           organizationId: targetOrgId || clinicLookup.clinic.organizationId || localSite.organizationId,
           clinicId: clinicLookup.clinic.id || localSite.clinicId,
           slug: targetSlug || localSite.slug,
+          subdomain: localSite.subdomain,
           title: clinicLookup.clinic.tradeName || clinicLookup.clinic.legalName || localSite.title,
           aboutText: clinicLookup.clinic.institutionalBio || localSite.aboutText,
           contactPhone: clinicLookup.clinic.phone || localSite.contactPhone,
@@ -3969,15 +4051,23 @@ export const StorageService = {
     }
   },
   saveWebsiteToCloud: async (
-    updates: Partial<WebsiteConfig>
+    updates: Partial<WebsiteConfig>,
+    options?: { publishAction?: 'draft_saved' | 'published' | 'unpublished'; summary?: string }
   ): Promise<{ success: boolean; website: WebsiteConfig; syncedCloud: boolean; error?: string }> => {
     const merged = StorageService.updateWebsite(updates);
 
+    const actionLabel =
+      options?.publishAction === 'published'
+        ? 'Publicou Site Institucional'
+        : options?.publishAction === 'unpublished'
+          ? 'Despublicou Site Institucional'
+          : 'Salvou Rascunho do Site';
+
     StorageService.addAuditLog({
-      action: 'Publicou Site Institucional',
+      action: actionLabel,
       entity: 'Site Institucional',
       entityId: merged.id,
-      details: `Atualizou identidade visual (${merged.paletteName}) e textos de ${merged.title}`,
+      details: options?.summary || `Atualizou identidade visual (${merged.paletteName}) e conteúdo de ${merged.title}`,
     });
 
     const supabase = getSupabase();
@@ -3992,9 +4082,8 @@ export const StorageService = {
 
     try {
       const localOrg = StorageService.getOrganization();
-      const resolvedSlug = (merged.slug || localOrg.slug || '')
-        .trim()
-        .toLowerCase();
+      const rawSlug = merged.slug || localOrg.slug || merged.title || 'clinica';
+      let resolvedSlug = normalizeWebsiteSubdomainSlug(rawSlug) || 'clinica';
 
       let orgId = isUuid(merged.organizationId)
         ? merged.organizationId
@@ -4029,11 +4118,28 @@ export const StorageService = {
         return { success: true, website: merged, syncedCloud: false };
       }
 
+      let resolvedSubdomain = normalizeWebsiteSubdomainSlug(
+        merged.subdomain || merged.slug || localOrg.slug || ''
+      );
+      if (
+        !resolvedSubdomain ||
+        resolvedSubdomain.length < 3 ||
+        isReservedNexclinSubdomain(resolvedSubdomain)
+      ) {
+        resolvedSubdomain = `clinica-${orgId.replace(/-/g, '').slice(0, 8)}`;
+      }
+      if (!merged.slug) {
+        resolvedSlug = resolvedSubdomain;
+      }
+
+      const nowIso = new Date().toISOString();
       const dbPayload: Record<string, unknown> = {
         organization_id: orgId,
         clinic_id: clinicId,
         slug: resolvedSlug,
+        subdomain: resolvedSubdomain,
         custom_domain: merged.customDomain || null,
+        primary_domain_mode: merged.primaryDomainMode === 'custom_domain' ? 'custom_domain' : 'subdomain',
         title: merged.title,
         tagline: merged.tagline || null,
         palette_name: merged.paletteName,
@@ -4045,50 +4151,74 @@ export const StorageService = {
         contact_phone: merged.contactPhone || null,
         contact_whatsapp: merged.contactWhatsapp || null,
         contact_email: merged.contactEmail || null,
-        is_published: merged.isPublished !== false,
-        updated_at: new Date().toISOString(),
+        is_published: Boolean(merged.isPublished),
+        draft_config: merged.draftConfig || {},
+        published_config: merged.publishedConfig || {},
+        seo_config: merged.seoConfig || {},
+        theme_config: merged.themeConfig || {},
+        draft_version: merged.draftVersion || 1,
+        published_version: merged.publishedVersion || 0,
+        updated_at: nowIso,
       };
 
+      if (merged.publishedAt) dbPayload.published_at = merged.publishedAt;
+      if (merged.unpublishedAt) dbPayload.unpublished_at = merged.unpublishedAt;
       if (isUuid(merged.id)) {
         dbPayload.id = merged.id;
       }
 
       let savedRow: Record<string, unknown> | null = null;
 
-      const { data: upserted, error: upsertErr } = await supabase
+      const { data: existingRow } = await supabase
         .from('websites')
-        .upsert(dbPayload, { onConflict: 'slug' })
-        .select('*')
+        .select('id')
+        .eq('organization_id', orgId)
+        .limit(1)
         .maybeSingle();
 
-      if (!upsertErr && upserted) {
-        savedRow = upserted as Record<string, unknown>;
-      } else {
-        // Fallback: check if record already exists by clinic_id or slug and update explicitly
-        const { data: existingRow } = await supabase
+      if (existingRow?.id) {
+        const { data: updatedRow, error: updateErr } = await supabase
           .from('websites')
-          .select('id')
-          .or(`slug.eq.${resolvedSlug},clinic_id.eq.${clinicId}`)
-          .limit(1)
+          .update(dbPayload)
+          .eq('id', existingRow.id)
+          .select('*')
           .maybeSingle();
-
-        if (existingRow?.id) {
-          const { data: updatedRow, error: updateErr } = await supabase
-            .from('websites')
-            .update(dbPayload)
-            .eq('id', existingRow.id)
-            .select('*')
-            .maybeSingle();
-          if (!updateErr && updatedRow) {
-            savedRow = updatedRow as Record<string, unknown>;
-          } else if (updateErr) {
-            console.warn('Erro ao atualizar public.websites:', updateErr.message);
-            return { success: true, website: merged, syncedCloud: false, error: updateErr.message };
-          }
-        } else if (upsertErr) {
-          console.warn('Erro ao fazer upsert em public.websites:', upsertErr.message);
-          return { success: true, website: merged, syncedCloud: false, error: upsertErr.message };
+        if (!updateErr && updatedRow) {
+          savedRow = updatedRow as Record<string, unknown>;
+        } else if (updateErr) {
+          console.warn('Erro ao atualizar public.websites:', updateErr.message);
+          return { success: false, website: merged, syncedCloud: false, error: updateErr.message };
         }
+      } else {
+        const { data: insertedRow, error: insertErr } = await supabase
+          .from('websites')
+          .insert(dbPayload)
+          .select('*')
+          .maybeSingle();
+        if (!insertErr && insertedRow) {
+          savedRow = insertedRow as Record<string, unknown>;
+        } else if (insertErr) {
+          console.warn('Erro ao inserir em public.websites:', insertErr.message);
+          return { success: false, website: merged, syncedCloud: false, error: insertErr.message };
+        }
+      }
+
+      if (savedRow?.id && options?.publishAction) {
+        const snapshotToLog =
+          options.publishAction === 'published'
+            ? merged.publishedConfig || {}
+            : merged.draftConfig || {};
+        await supabase.from('website_publications').insert({
+          organization_id: orgId,
+          website_id: String(savedRow.id),
+          action: options.publishAction,
+          version:
+            options.publishAction === 'published'
+              ? merged.publishedVersion || 1
+              : merged.draftVersion || 1,
+          summary: options.summary || actionLabel,
+          snapshot_json: snapshotToLog,
+        });
       }
 
       if (savedRow) {
@@ -4098,6 +4228,7 @@ export const StorageService = {
           organizationId: String(savedRow.organization_id || orgId),
           clinicId: String(savedRow.clinic_id || clinicId),
           slug: String(savedRow.slug || resolvedSlug),
+          subdomain: savedRow.subdomain ? String(savedRow.subdomain) : resolvedSubdomain,
         };
         setStored(STORAGE_KEYS.WEBSITE, syncedWebsite);
         if (typeof window !== 'undefined') {
@@ -4112,7 +4243,7 @@ export const StorageService = {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('Aviso ao sincronizar site institucional na nuvem:', msg);
-      return { success: true, website: merged, syncedCloud: false, error: msg };
+      return { success: false, website: merged, syncedCloud: false, error: msg };
     }
   },
 

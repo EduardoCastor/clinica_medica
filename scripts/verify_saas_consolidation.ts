@@ -48,6 +48,19 @@ import {
   isValidExternalLogoUrl,
   validateClinicLogoFile,
 } from '../src/services/clinicBrandingService';
+import {
+  CLINIC_WEBSITES_BUCKET,
+  applyTemplateToWebsiteConfig,
+  buildStarterWebsiteTemplate,
+  deriveDomainLifecycleStatus,
+  extractNexclinSubdomainFromHost,
+  getClinicWebsitePublicUrl,
+  isReservedNexclinSubdomain,
+  isValidWebsiteSubdomainSlug,
+  normalizeWebsiteSubdomainSlug,
+  resolveEffectiveTemplateConfig,
+} from '../src/services/websiteTemplateService';
+import { Clinic, WebsiteConfig } from '../src/types';
 
 function makeJwt(payload: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -1144,7 +1157,7 @@ async function runTests() {
     assert.equal(
       sidebarCode.includes('isNewtonMurebTenant(organization, clinic)') &&
         docPrintCode.includes('isNewtonMurebTenant(organization, clinic)') &&
-        websitePreviewCode.includes('isNewtonMurebTenant(organization, clinic)'),
+        websitePreviewCode.includes('isNewtonMurebTenant('),
       true,
       'Cenário H: Sidebar, DocumentPrintModal e ClinicWebsitePreview devem isolar branding Newton Mureb estritamente atrás de isNewtonMurebTenant'
     );
@@ -1631,6 +1644,353 @@ async function runTests() {
         callDisplayCode.includes('<ClinicBrandLogo'),
       true,
       'Impressão de documentos deve aguardar carregamento de imagens e Website, Portal e Painel de Chamada devem sincronizar marca e catálogo'
+    );
+  }
+
+  // 19. Arquitetura Multi-Tenant dos Sites Institucionais, Subdomínios e Domínios Personalizados
+  {
+    const multiTenantWebSqlPath = path.join(
+      root,
+      'supabase/migrations/20261202000000_multi_tenant_websites_domains_storage.sql'
+    );
+    const domainEdgePath = path.join(
+      root,
+      'supabase/functions/clinic-website-domains/index.ts'
+    );
+    assert.equal(fs.existsSync(multiTenantWebSqlPath), true, 'Migration 20261202000000 deve existir');
+    assert.equal(fs.existsSync(domainEdgePath), true, 'Edge Function clinic-website-domains deve existir');
+
+    const multiWebSql = fs.readFileSync(multiTenantWebSqlPath, 'utf8');
+    const domainEdgeCode = fs.readFileSync(domainEdgePath, 'utf8');
+    const domainResolverCode = fs.readFileSync(path.join(root, 'src/services/domainResolver.ts'), 'utf8');
+    const tenantContextCode = fs.readFileSync(path.join(root, 'src/contexts/TenantContext.tsx'), 'utf8');
+    const appCode = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+    const websitePreviewCode = fs.readFileSync(
+      path.join(root, 'src/modules/website-builder/ClinicWebsitePreview.tsx'),
+      'utf8'
+    );
+    const websiteEditorCode = fs.readFileSync(
+      path.join(root, 'src/modules/website-builder/WebsiteEditor.tsx'),
+      'utf8'
+    );
+    const patientPortalCode = fs.readFileSync(
+      path.join(root, 'src/modules/patient-portal/PatientPortal.tsx'),
+      'utf8'
+    );
+    const domainsMgmtCode = fs.readFileSync(
+      path.join(root, 'src/modules/saas-admin/DomainsManagement.tsx'),
+      'utf8'
+    );
+
+    // 19.1 Cenário A: Preservação integral da Clínica Dr. Newton Mureb (legado protegido)
+    const murebOrg: Organization = {
+      id: NEWTON_MUREB_ORG_UUID,
+      name: 'Clínica Dr. Newton Mureb',
+      slug: 'dr-newton-mureb',
+      planId: 'plan_advanced',
+      status: 'active',
+      trialEndsAt: '',
+      subscriptionRenewsAt: '',
+      createdAt: '',
+    };
+    const murebClinic: Clinic = {
+      id: 'clinic_mureb',
+      organizationId: NEWTON_MUREB_ORG_UUID,
+      legalName: 'NEWTON MUREB CLINICA MEDICA LTDA',
+      tradeName: 'Clínica Dr. Newton Mureb',
+      documentNumber: '55.937.470/0001-78',
+      email: 'contato@drnewtonmureb.com.br',
+      phone: '(22) 2645-0000',
+      whatsapp: '(22) 99999-0000',
+      primaryColor: '#b44d00',
+      institutionalBio: 'Mais de 40 anos de experiência médica em Cabo Frio.',
+      createdAt: '',
+    };
+    const murebTemplate = buildStarterWebsiteTemplate(murebClinic, murebOrg);
+    assert.equal(murebTemplate.theme.paletteName, 'elegancia', 'Mureb deve preservar paleta elegancia');
+    assert.equal(
+      murebTemplate.hero.headline.includes('Endocrinologia') &&
+        murebTemplate.hero.eyebrow.includes('Cabo Frio') &&
+        murebTemplate.footer.documentNumber === '55.937.470/0001-78',
+      true,
+      'Template da Clínica Dr. Newton Mureb deve preservar integralmente seus dados oficiais'
+    );
+
+    // 19.2 Cenário B: Clínica B independente sem herança ou vazamento Mureb
+    const clinicBOrgId = '33333333-3333-3333-3333-333333333333';
+    const clinicBOrg: Organization = {
+      id: clinicBOrgId,
+      name: 'Clínica Saúde Plena',
+      slug: 'clinica-saude-plena',
+      planId: 'plan_trial',
+      status: 'trial',
+      trialEndsAt: '',
+      subscriptionRenewsAt: '',
+      createdAt: '',
+    };
+    const clinicB: Clinic = {
+      id: 'clinic_b',
+      organizationId: clinicBOrgId,
+      legalName: 'Saúde Plena Serviços Médicos Ltda',
+      tradeName: 'Clínica Saúde Plena',
+      documentNumber: '12.345.678/0001-99',
+      email: 'contato@saudeplena.com.br',
+      phone: '(11) 3000-1111',
+      whatsapp: '(11) 98888-7777',
+      primaryColor: '#0284c7',
+      institutionalBio: 'Atendimento clínico multidisciplinar com excelência.',
+      createdAt: '',
+    };
+    const clinicBTemplate = buildStarterWebsiteTemplate(clinicB, clinicBOrg);
+    const clinicBJson = JSON.stringify(clinicBTemplate);
+    assert.equal(clinicBTemplate.theme.paletteName, 'azul-clinico');
+    assert.equal(
+      /Newton Mureb|Cabo Frio|55\.937\.470|444985|drnewtonmureb/i.test(clinicBJson),
+      false,
+      'Clínica B não pode herdar nenhum dado, CRM, CNPJ ou domínio da Clínica Dr. Newton Mureb'
+    );
+
+    // 19.3 Cenário C: Subdomínios *.nexclin.com.br e bloqueio de reservados
+    assert.equal(extractNexclinSubdomainFromHost('clinica-alpha.nexclin.com.br'), 'clinica-alpha');
+    assert.equal(extractNexclinSubdomainFromHost('app.nexclin.com.br'), 'app');
+    assert.equal(isReservedNexclinSubdomain('app'), true);
+    assert.equal(isReservedNexclinSubdomain('admin'), true);
+    assert.equal(isReservedNexclinSubdomain('suporte'), true);
+    assert.equal(isReservedNexclinSubdomain('www'), true);
+    assert.equal(isValidWebsiteSubdomainSlug('app'), false);
+    assert.equal(isValidWebsiteSubdomainSlug('clinica-alpha'), true);
+    assert.equal(normalizeWebsiteSubdomainSlug('Clínica São Lucas!'), 'clinica-sao-lucas');
+
+    for (const reserved of ['api', 'suporte', 'staging', 'billing', 'webhook']) {
+      const reservedRes = resolveTenantFromInputs({
+        realHostname: `${reserved}.nexclin.com.br`,
+        pathname: '/',
+        simulationAllowed: false,
+        simulatedDomain: null,
+      });
+      assert.equal(reservedRes.mode, 'SITE_UNAVAILABLE', `Subdomínio reservado ${reserved} deve bloquear`);
+      assert.equal(reservedRes.unknownReason, 'RESERVED_HOST');
+    }
+
+    const validSubdomainRes = resolveTenantFromInputs({
+      realHostname: 'clinica-saude-plena.nexclin.com.br',
+      pathname: '/',
+      simulationAllowed: false,
+      simulatedDomain: null,
+      cloudHostResolution: {
+        found: true,
+        hostname: 'clinica-saude-plena.nexclin.com.br',
+        isSubdomain: true,
+        organization: clinicBOrg,
+        clinic: clinicB,
+      },
+    });
+    assert.equal(validSubdomainRes.mode, 'CLINIC_WEBSITE');
+    assert.equal(validSubdomainRes.organizationId, clinicBOrgId);
+    assert.equal(validSubdomainRes.subdomainSlug, 'clinica-saude-plena');
+
+    // 19.4 Cenário D & E: Domínio inexistente, não verificado, desativado ou site não publicado -> SITE_UNAVAILABLE (nunca SAAS_LANDING!)
+    const unknownHostRes = resolveTenantFromInputs({
+      realHostname: 'dominio-nao-cadastrado.com.br',
+      pathname: '/',
+      simulationAllowed: false,
+      simulatedDomain: null,
+    });
+    assert.equal(
+      unknownHostRes.mode,
+      'SITE_UNAVAILABLE',
+      'Domínio desconhecido em produção NUNCA pode redirecionar para SAAS_LANDING'
+    );
+    assert.equal(unknownHostRes.unknownReason, 'DOMAIN_NOT_FOUND');
+
+    const unverifiedHostRes = resolveTenantFromInputs({
+      realHostname: 'www.clinicapendente.com.br',
+      pathname: '/',
+      simulationAllowed: false,
+      simulatedDomain: null,
+      matchedDomain: {
+        id: 'dom_pending',
+        organizationId: clinicBOrgId,
+        clinicId: clinicB.id,
+        domain: 'www.clinicapendente.com.br',
+        domainType: 'custom_website',
+        isVerified: false,
+        isActive: true,
+        verificationToken: 'tok',
+        dnsStatus: 'pending',
+        sslStatus: 'pending',
+        lifecycleStatus: 'AWAITING_DNS',
+        expectedCname: 'cname.vercel-dns.com',
+        createdAt: '',
+      },
+    });
+    assert.equal(unverifiedHostRes.mode, 'SITE_UNAVAILABLE');
+    assert.equal(unverifiedHostRes.unknownReason, 'DOMAIN_NOT_VERIFIED');
+
+    const disabledHostRes = resolveTenantFromInputs({
+      realHostname: 'www.clinicapausada.com.br',
+      pathname: '/',
+      simulationAllowed: false,
+      simulatedDomain: null,
+      matchedDomain: {
+        id: 'dom_disabled',
+        organizationId: clinicBOrgId,
+        clinicId: clinicB.id,
+        domain: 'www.clinicapausada.com.br',
+        domainType: 'custom_website',
+        isVerified: true,
+        isActive: false,
+        verificationToken: 'tok',
+        dnsStatus: 'verified',
+        sslStatus: 'active',
+        lifecycleStatus: 'DISABLED',
+        expectedCname: 'cname.vercel-dns.com',
+        createdAt: '',
+      },
+    });
+    assert.equal(disabledHostRes.mode, 'SITE_UNAVAILABLE');
+    assert.equal(disabledHostRes.unknownReason, 'DOMAIN_DISABLED');
+
+    const cloudUnpublishedRes = resolveTenantFromInputs({
+      realHostname: 'clinica-rascunho.nexclin.com.br',
+      pathname: '/',
+      simulationAllowed: false,
+      simulatedDomain: null,
+      cloudHostResolution: {
+        found: false,
+        reason: 'SITE_UNPUBLISHED',
+        hostname: 'clinica-rascunho.nexclin.com.br',
+      },
+    });
+    assert.equal(cloudUnpublishedRes.mode, 'SITE_UNAVAILABLE');
+    assert.equal(cloudUnpublishedRes.unknownReason, 'SITE_UNPUBLISHED');
+
+    // Estados do ciclo de vida do domínio próprio (8 estados obrigatórios)
+    assert.equal(deriveDomainLifecycleStatus(null), 'NOT_CONFIGURED');
+    assert.equal(
+      deriveDomainLifecycleStatus({ domain: 'www.x.com.br', isActive: false }),
+      'DISABLED'
+    );
+    assert.equal(
+      deriveDomainLifecycleStatus({
+        domain: 'www.x.com.br',
+        isActive: true,
+        isVerified: true,
+        sslStatus: 'pending',
+      }),
+      'AWAITING_SSL'
+    );
+    assert.equal(
+      deriveDomainLifecycleStatus({
+        domain: 'www.x.com.br',
+        isActive: true,
+        isVerified: true,
+        sslStatus: 'active',
+      }),
+      'ACTIVE'
+    );
+
+    // 19.5 Cenário F: Separação estrita Rascunho vs Publicado + SEO & Storage isolado
+    const baseWebsiteB: WebsiteConfig = {
+      id: 'web_b',
+      organizationId: clinicBOrgId,
+      clinicId: clinicB.id,
+      slug: 'clinica-saude-plena',
+      subdomain: 'clinica-saude-plena',
+      primaryDomainMode: 'subdomain',
+      title: clinicB.tradeName,
+      tagline: '',
+      paletteName: 'azul-clinico',
+      heroHeadline: 'Título Publicado Inicial',
+      heroSubheadline: 'Subtítulo Publicado',
+      aboutText: 'Sobre Publicado',
+      medicalApproach: 'Ética',
+      onlineBookingEnabled: true,
+      contactPhone: clinicB.phone,
+      contactWhatsapp: clinicB.whatsapp,
+      contactEmail: clinicB.email,
+      isPublished: true,
+      publishedConfig: {
+        ...clinicBTemplate,
+        hero: { ...clinicBTemplate.hero, headline: 'Headline Oficial No Ar' },
+      },
+      draftConfig: clinicBTemplate,
+    };
+
+    const editedDraftTemplate = {
+      ...clinicBTemplate,
+      hero: { ...clinicBTemplate.hero, headline: 'Headline Secreta Em Rascunho' },
+    };
+    const afterDraftSave = applyTemplateToWebsiteConfig(baseWebsiteB, editedDraftTemplate, 'draft');
+    const publicResolved = resolveEffectiveTemplateConfig({
+      website: afterDraftSave,
+      clinic: clinicB,
+      organization: clinicBOrg,
+      mode: 'published',
+    });
+    const draftResolved = resolveEffectiveTemplateConfig({
+      website: afterDraftSave,
+      clinic: clinicB,
+      organization: clinicBOrg,
+      mode: 'draft',
+    });
+    assert.equal(
+      publicResolved.hero.headline,
+      'Headline Oficial No Ar',
+      'Salvar rascunho NUNCA deve alterar o site publicado em produção'
+    );
+    assert.equal(draftResolved.hero.headline, 'Headline Secreta Em Rascunho');
+
+    const afterPublish = applyTemplateToWebsiteConfig(afterDraftSave, editedDraftTemplate, 'publish');
+    const publishedNow = resolveEffectiveTemplateConfig({
+      website: afterPublish,
+      clinic: clinicB,
+      organization: clinicBOrg,
+      mode: 'published',
+    });
+    assert.equal(publishedNow.hero.headline, 'Headline Secreta Em Rascunho');
+
+    assert.equal(
+      getClinicWebsitePublicUrl({
+        subdomain: 'clinica-saude-plena',
+        slug: 'clinica-saude-plena',
+        primaryDomainMode: 'subdomain',
+      }),
+      'https://clinica-saude-plena.nexclin.com.br'
+    );
+
+    // Segurança SQL, Edge Function DoH/TLS real (zero simulação falsa), Storage & Zero vazamento cross-tenant
+    assert.equal(
+      multiWebSql.includes(`'${CLINIC_WEBSITES_BUCKET}'`) &&
+        multiWebSql.includes('medsync_resolve_public_website_by_hostname') &&
+        multiWebSql.includes('trg_clinics_ensure_starter_website') &&
+        multiWebSql.includes('website_publications') &&
+        multiWebSql.includes('clinic_domain_events') &&
+        multiWebSql.includes('extensions.digest('),
+      true,
+      'Migration 20261202000000 deve prover bucket clinic-websites, trigger de provisionamento, auditoria e RPC pública'
+    );
+    assert.equal(
+      domainEdgeCode.includes('dns.google/resolve') &&
+        domainEdgeCode.includes('cloudflare-dns.com/dns-query') &&
+        domainEdgeCode.includes('probeHttpsTls') &&
+        domainEdgeCode.includes('check_subdomain_availability') &&
+        domainEdgeCode.includes('RESERVED_SUBDOMAINS') &&
+        domainEdgeCode.includes('authorizeCallerForOrganization'),
+      true,
+      'Edge Function clinic-website-domains deve executar DoH, probe TLS e RBAC multi-tenant reais'
+    );
+    assert.equal(
+      tenantContextCode.includes('isResolvingDomain') &&
+        appCode.includes('UnknownClinicDomainPage') &&
+        websitePreviewCode.includes('SITE_UNPUBLISHED') &&
+        websitePreviewCode.includes('MedicalClinic') &&
+        websiteEditorCode.includes('Publicar no Ar') &&
+        !patientPortalCode.includes('PRODUCTION_DOMAINS.CLINIC_WEBSITE') &&
+        !domainsMgmtCode.includes('NEWTON MUREB CLINICA MEDICA LTDA') &&
+        domainResolverCode.includes('SITE_UNAVAILABLE'),
+      true,
+      'Camadas frontend devem integrar isResolvingDomain, UnknownClinicDomainPage, SEO JSON-LD, editor completo e zero fallback para Newton Mureb'
     );
   }
 

@@ -16,7 +16,8 @@ import {
 import { StorageService } from '../../services/storage';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
-import { DomainResolver, PRODUCTION_DOMAINS } from '../../services/domainResolver';
+import { DomainResolver } from '../../services/domainResolver';
+import { getClinicWebsitePublicUrl } from '../../services/websiteTemplateService';
 import {
   fetchAvailableSlots,
   submitBookingToN8nAndSupabase,
@@ -210,10 +211,13 @@ const StandaloneBookingPortal: React.FC = () => {
   }, [dataSelecionada, loadSlots]);
 
   const handleCloseToWebsite = () => {
+    const clinicDomains = StorageService.getDomainsByClinic(clinic.id);
+    const siteUrl = getClinicWebsitePublicUrl(StorageService.getWebsite(), clinicDomains);
+    const siteHost = siteUrl.replace(/^https?:\/\//, '');
     if (DomainResolver.isRealProductionDomain()) {
-      window.location.href = `https://${PRODUCTION_DOMAINS.CLINIC_WEBSITE}`;
+      window.location.href = siteUrl;
     } else {
-      DomainResolver.setSimulatedDomain(PRODUCTION_DOMAINS.CLINIC_WEBSITE);
+      DomainResolver.setSimulatedDomain(siteHost);
     }
   };
 
@@ -646,7 +650,7 @@ const StandaloneBookingPortal: React.FC = () => {
 
 export const PatientPortal: React.FC<PatientPortalProps> = ({ isStandaloneBooking = false }) => {
   const { currentUser } = useAuth();
-  const { branches } = useTenant();
+  const { branches, clinic } = useTenant();
   const [activeTab, setActiveTab] = useState<'appointments' | 'prescriptions' | 'profile'>('appointments');
 
   if (isStandaloneBooking) {
@@ -761,10 +765,23 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({ isStandaloneBookin
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => {
+                        const clinicDomains = StorageService.getDomainsByClinic(clinic.id);
+                        const bookingDom = clinicDomains.find(
+                          (d) =>
+                            d.isVerified &&
+                            d.isActive &&
+                            (d.domainType === 'clinic_booking' || d.domainType === 'booking')
+                        )?.domain;
+                        const targetHost =
+                          bookingDom ||
+                          getClinicWebsitePublicUrl(StorageService.getWebsite(), clinicDomains).replace(
+                            /^https?:\/\//,
+                            ''
+                          );
                         if (DomainResolver.isRealProductionDomain()) {
-                          window.location.href = `https://${PRODUCTION_DOMAINS.CLINIC_BOOKING}`;
+                          window.location.href = `https://${targetHost}`;
                         } else {
-                          DomainResolver.setSimulatedDomain(PRODUCTION_DOMAINS.CLINIC_BOOKING);
+                          DomainResolver.setSimulatedDomain(targetHost);
                         }
                       }}
                       className="px-3 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition"

@@ -65,8 +65,8 @@ export interface ClinicBrandLogoProps {
 export const NEWTON_MUREB_ORG_UUID = 'a0000000-0000-0000-0000-000000000001';
 
 export function isNewtonMurebTenant(
-  organization?: Pick<Organization, 'id' | 'slug' | 'name'> | null,
-  clinic?: Pick<Clinic, 'organizationId' | 'tradeName' | 'legalName'> | null
+  organization?: Partial<Pick<Organization, 'id' | 'slug' | 'name'>> | null,
+  clinic?: Partial<Pick<Clinic, 'organizationId' | 'tradeName' | 'legalName'>> | null
 ): boolean {
   if (!organization && !clinic) return false;
   const orgId = organization?.id || clinic?.organizationId || '';

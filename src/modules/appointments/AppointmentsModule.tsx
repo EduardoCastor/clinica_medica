@@ -34,7 +34,8 @@ import { FinancialCloudService } from '../../services/financialCloudService';
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { getSupabase } from '../../services/supabaseClient';
-import { PRODUCTION_DOMAINS, DomainResolver } from '../../services/domainResolver';
+import { DomainResolver } from '../../services/domainResolver';
+import { getClinicWebsitePublicUrl } from '../../services/websiteTemplateService';
 import { sendWhatsAppMessage, resolveMegaapiCredentials } from '../../services/megaApiService';
 import { AppointmentFormModal } from './AppointmentFormModal';
 import { WaitlistModal } from './WaitlistModal';
@@ -157,10 +158,23 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
   const [clinicPatients, setClinicPatients] = useState<Patient[]>([]);
 
   const clinicDomains = StorageService.getDomainsByClinic(clinic.id);
-  const bookingDomain =
-    clinicDomains.find((d) => d.domainType === 'clinic_booking' || d.domainType === 'booking')
-      ?.domain || PRODUCTION_DOMAINS.CLINIC_BOOKING;
-  const bookingUrl = `https://${bookingDomain}`;
+  const bookingUrl =
+    clinicDomains.find(
+      (d) =>
+        d.isVerified &&
+        d.isActive &&
+        (d.domainType === 'clinic_booking' || d.domainType === 'booking')
+    )?.domain
+      ? `https://${
+          clinicDomains.find(
+            (d) =>
+              d.isVerified &&
+              d.isActive &&
+              (d.domainType === 'clinic_booking' || d.domainType === 'booking')
+          )?.domain
+        }`
+      : getClinicWebsitePublicUrl(StorageService.getWebsite(), clinicDomains);
+  const bookingDomain = bookingUrl.replace(/^https?:\/\//, '');
 
   const loadBillingMetadata = useCallback(async () => {
     if (!canSeeFinancialStatus) return;

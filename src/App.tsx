@@ -29,6 +29,7 @@ import { SaasAdminLoginScreen } from './modules/saas-admin/SaasAdminLoginScreen'
 import { ClinicLoginScreen } from './modules/clinic/ClinicLoginScreen';
 import { DomainSimulatorBanner } from './components/DomainSimulatorBanner';
 import { ResetPasswordScreen } from './components/ResetPasswordScreen';
+import { UnknownClinicDomainPage } from './components/UnknownClinicDomainPage';
 import { DomainResolver } from './services/domainResolver';
 import { isAttendanceDisplayPath } from './services/attendanceQueueUtils';
 import { MENU_DEFINITIONS } from './services/rbacConfig';
@@ -39,7 +40,14 @@ import { Patient } from './types';
 import { ShieldCheck, LogOut, Database, X, Lock, Loader2 } from 'lucide-react';
 
 const MainAppContent: React.FC = () => {
-  const { tenantContext, organization, clinic, activeBranchId, licenseState } = useTenant();
+  const {
+    tenantContext,
+    isResolvingDomain,
+    organization,
+    clinic,
+    activeBranchId,
+    licenseState,
+  } = useTenant();
   const {
     isAuthenticated,
     isAuthLoading,
@@ -187,6 +195,23 @@ const MainAppContent: React.FC = () => {
     );
   }
 
+  if (isResolvingDomain) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+        <DomainSimulatorBanner
+          tenantContext={tenantContext}
+          onDomainChange={(domain) => DomainResolver.setSimulatedDomain(domain)}
+        />
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="flex flex-col items-center gap-3 text-slate-600 text-xs">
+            <Loader2 className="w-6 h-6 animate-spin text-sky-600" />
+            <span>Identificando domínio e carregando portal...</span>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
       
@@ -195,6 +220,18 @@ const MainAppContent: React.FC = () => {
         tenantContext={tenantContext}
         onDomainChange={(domain) => DomainResolver.setSimulatedDomain(domain)}
       />
+
+      {/* =========================================================================
+          MODE 0: SITE_UNAVAILABLE (unknown, unverified, disabled, or unpublished)
+          ========================================================================= */}
+      {currentMode === 'SITE_UNAVAILABLE' && (
+        <main className="flex-1 flex flex-col">
+          <UnknownClinicDomainPage
+            hostname={tenantContext.hostname}
+            reason={tenantContext.unknownReason}
+          />
+        </main>
+      )}
 
       {/* =========================================================================
           MODE 1: SAAS_LANDING (nexclin.com.br)

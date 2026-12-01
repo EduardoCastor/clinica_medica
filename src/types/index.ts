@@ -982,12 +982,194 @@ export interface FinancialTransaction {
   updatedAt?: string;
 }
 
+export type WebsiteSectionKey =
+  | 'hero'
+  | 'about'
+  | 'highlights'
+  | 'treatments'
+  | 'practiceAreas'
+  | 'team'
+  | 'contact'
+  | 'footer';
+
+export interface WebsiteNavLinkConfig {
+  id: string;
+  label: string;
+  targetSection: WebsiteSectionKey;
+  enabled: boolean;
+}
+
+export interface WebsiteThemeConfig {
+  paletteName: ColorPalette;
+  accentColor?: string;
+  headerStyle?: 'light' | 'dark' | 'transparent';
+  fontPairing?: 'clinical-sans' | 'editorial-serif' | 'modern-geometric';
+  heroAlignment?: 'left' | 'center';
+}
+
+export interface WebsiteHeaderConfig {
+  showClinicName: boolean;
+  showLogo: boolean;
+  ctaLabel: string;
+  showPatientPortalButton: boolean;
+  customLogoUrl?: string;
+  navLinks: WebsiteNavLinkConfig[];
+}
+
+export interface WebsiteHeroConfig {
+  eyebrow: string;
+  headline: string;
+  subheadline: string;
+  primaryCtaLabel: string;
+  secondaryCtaLabel: string;
+  bannerImageUrl?: string;
+  overlayOpacity?: number;
+  showLocationBadge?: boolean;
+}
+
+export interface WebsiteHighlightItem {
+  id: string;
+  title: string;
+  description: string;
+  icon: 'stethoscope' | 'activity' | 'shield' | 'sparkles' | 'heart' | 'calendar';
+  imageUrl?: string;
+}
+
+export interface WebsiteAboutConfig {
+  eyebrow: string;
+  title: string;
+  description: string;
+  ethicalTitle: string;
+  ethicalText: string;
+  imageUrl?: string;
+  highlights: WebsiteHighlightItem[];
+}
+
+export interface WebsiteTreatmentItem {
+  id: string;
+  title: string;
+  description: string;
+  durationLabel?: string;
+  tag?: string;
+  imageUrl?: string;
+  enabled: boolean;
+}
+
+export interface WebsiteTreatmentsConfig {
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  mode: 'services_and_custom' | 'custom_only';
+  items: WebsiteTreatmentItem[];
+}
+
+export interface WebsitePracticeAreaItem {
+  id: string;
+  title: string;
+  description: string;
+  highlight?: string;
+  enabled: boolean;
+}
+
+export interface WebsitePracticeAreasConfig {
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  items: WebsitePracticeAreaItem[];
+}
+
+export interface WebsiteTeamMemberConfig {
+  id: string;
+  linkedProfessionalId?: string;
+  fullName: string;
+  roleTitle?: string;
+  councilNumber?: string;
+  specialty?: string;
+  bio: string;
+  photoUrl?: string;
+  enabled: boolean;
+  order: number;
+}
+
+export interface WebsiteTeamConfig {
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  displayMode: 'directory_and_custom' | 'custom_only';
+  members: WebsiteTeamMemberConfig[];
+}
+
+export interface WebsiteSocialLinks {
+  instagram?: string;
+  facebook?: string;
+  linkedin?: string;
+  youtube?: string;
+  tiktok?: string;
+  website?: string;
+}
+
+export interface WebsiteContactConfig {
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  phone: string;
+  whatsapp: string;
+  email: string;
+  scheduleNote?: string;
+  addressNote?: string;
+  showBranchesMapLink?: boolean;
+  socialLinks?: WebsiteSocialLinks;
+}
+
+export interface WebsiteFooterConfig {
+  legalName: string;
+  documentNumber?: string;
+  technicalResponsible?: string;
+  cnaeNote?: string;
+  extraNote?: string;
+  copyrightText?: string;
+}
+
+export interface WebsiteSeoConfig {
+  title: string;
+  metaDescription: string;
+  keywords?: string;
+  faviconUrl?: string;
+  ogImageUrl?: string;
+  canonicalDomain?: string;
+  robotsIndex: boolean;
+}
+
+export interface WebsiteSectionOrderItem {
+  key: WebsiteSectionKey;
+  label: string;
+  enabled: boolean;
+  order: number;
+}
+
+export interface WebsiteTemplateConfig {
+  version: number;
+  theme: WebsiteThemeConfig;
+  header: WebsiteHeaderConfig;
+  hero: WebsiteHeroConfig;
+  about: WebsiteAboutConfig;
+  treatments: WebsiteTreatmentsConfig;
+  practiceAreas: WebsitePracticeAreasConfig;
+  team: WebsiteTeamConfig;
+  contact: WebsiteContactConfig;
+  footer: WebsiteFooterConfig;
+  seo: WebsiteSeoConfig;
+  sections: WebsiteSectionOrderItem[];
+}
+
 export interface WebsiteConfig {
   id: string;
   organizationId: string;
   clinicId: string;
   slug: string;
+  subdomain?: string;
   customDomain?: string;
+  primaryDomainMode?: 'subdomain' | 'custom_domain';
   title: string;
   tagline: string;
   paletteName: ColorPalette;
@@ -1000,6 +1182,15 @@ export interface WebsiteConfig {
   contactWhatsapp: string;
   contactEmail: string;
   isPublished: boolean;
+  draftConfig?: WebsiteTemplateConfig;
+  publishedConfig?: WebsiteTemplateConfig;
+  seoConfig?: WebsiteSeoConfig;
+  themeConfig?: WebsiteThemeConfig;
+  publishedAt?: string;
+  unpublishedAt?: string;
+  draftVersion?: number;
+  publishedVersion?: number;
+  updatedAt?: string;
 }
 
 export interface AuditLog {
@@ -1021,18 +1212,31 @@ export type DomainType =
   | 'clinic_booking'
   | 'app'
   | 'website'
-  | 'booking';
+  | 'booking'
+  | 'subdomain'
+  | 'custom_website';
 
-export type AppEnvironmentMode = 
-  | 'SAAS_LANDING'    // nexclin.com.br
-  | 'SAAS_ADMIN'      // admin.nexclin.com.br
-  | 'CLINIC_APP'      // app.nexclin.com.br or app.drnewtonmureb.com.br
-  | 'CLINIC_WEBSITE'  // www.drnewtonmureb.com.br
-  | 'CLINIC_BOOKING'; // agenda.drnewtonmureb.com.br
+export type AppEnvironmentMode =
+  | 'SAAS_LANDING'     // nexclin.com.br
+  | 'SAAS_ADMIN'       // admin.nexclin.com.br
+  | 'CLINIC_APP'       // app.nexclin.com.br or app.drnewtonmureb.com.br
+  | 'CLINIC_WEBSITE'   // {slug}.nexclin.com.br or custom verified website domain
+  | 'CLINIC_BOOKING'   // agenda.drnewtonmureb.com.br
+  | 'SITE_UNAVAILABLE'; // unknown, unverified, disabled, or unpublished clinic domain
 
 export type DnsStatus = 'pending' | 'dns_configured' | 'propagating' | 'verified' | 'error';
 
 export type SslStatus = 'pending' | 'provisioning' | 'active' | 'error';
+
+export type CustomDomainLifecycleStatus =
+  | 'NOT_CONFIGURED'
+  | 'PENDING_VALIDATION'
+  | 'AWAITING_DNS'
+  | 'DOMAIN_VALIDATED'
+  | 'AWAITING_SSL'
+  | 'ACTIVE'
+  | 'CONFIG_ERROR'
+  | 'DISABLED';
 
 export interface ClinicDomain {
   id: string;
@@ -1046,20 +1250,38 @@ export interface ClinicDomain {
   verificationToken: string;
   dnsStatus: DnsStatus;
   sslStatus: SslStatus;
+  lifecycleStatus?: CustomDomainLifecycleStatus;
+  isPrimary?: boolean;
+  isSubdomain?: boolean;
+  txtRecordHost?: string;
+  dnsRecordsSnapshot?: Record<string, unknown>;
+  lastError?: string;
   expectedCname: string;
   verifiedAt?: string;
   lastDnsCheckAt?: string;
+  sslCheckedAt?: string;
   createdAt: string;
   updatedAt?: string;
 }
 
+export type UnknownDomainReason =
+  | 'DOMAIN_NOT_FOUND'
+  | 'DOMAIN_NOT_VERIFIED'
+  | 'DOMAIN_DISABLED'
+  | 'SITE_UNPUBLISHED'
+  | 'ORGANIZATION_INACTIVE'
+  | 'RESERVED_HOST';
+
 export interface ResolvedTenantContext {
   resolved: boolean;
   mode: AppEnvironmentMode;
-  environment: 'app' | 'website' | 'booking' | 'saas_root';
+  environment: 'app' | 'website' | 'booking' | 'saas_root' | 'unavailable';
   domain?: ClinicDomain;
   organizationId?: string;
   clinicId?: string;
+  subdomainSlug?: string;
+  hostname?: string;
+  unknownReason?: UnknownDomainReason;
   isSimulation?: boolean;
   impersonatingClinicId?: string;
 }
