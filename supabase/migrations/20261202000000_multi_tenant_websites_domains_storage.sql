@@ -20,12 +20,28 @@
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
+-- 0. Extensões e função utilitária `updated_at` (idempotente)
+-- -----------------------------------------------------------------------------
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+CREATE OR REPLACE FUNCTION public.medsync_set_updated_at()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$;
+
+-- -----------------------------------------------------------------------------
 -- 1. Lista canônica e validação de subdomínios reservados no NexClin
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.medsync_is_reserved_subdomain(p_slug TEXT)
 RETURNS BOOLEAN
 LANGUAGE sql
 IMMUTABLE
+SET search_path = public
 AS $$
   SELECT lower(trim(COALESCE(p_slug, ''))) = ANY (ARRAY[
     'app', 'www', 'api', 'admin', 'mail', 'smtp', 'imap', 'pop', 'cdn',
@@ -44,6 +60,7 @@ CREATE OR REPLACE FUNCTION public.medsync_normalize_subdomain_slug(p_raw TEXT)
 RETURNS TEXT
 LANGUAGE sql
 IMMUTABLE
+SET search_path = public
 AS $$
   SELECT regexp_replace(
     regexp_replace(
@@ -67,10 +84,22 @@ $$;
 REVOKE ALL ON FUNCTION public.medsync_normalize_subdomain_slug(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.medsync_normalize_subdomain_slug(TEXT) TO anon, authenticated, service_role;
 
+-- Garantir defensivamente colunas usadas pelas RPCs/triggers em `public.clinics`
+ALTER TABLE public.clinics
+  ADD COLUMN IF NOT EXISTS logo_url TEXT,
+  ADD COLUMN IF NOT EXISTS primary_color VARCHAR(20) DEFAULT '#0284c7',
+  ADD COLUMN IF NOT EXISTS institutional_bio TEXT,
+  ADD COLUMN IF NOT EXISTS n8n_webhook_disponibilidade TEXT,
+  ADD COLUMN IF NOT EXISTS n8n_webhook_agendamento TEXT;
+
 -- -----------------------------------------------------------------------------
 -- 2. Evolução incremental da tabela `public.websites`
 -- -----------------------------------------------------------------------------
 ALTER TABLE public.websites
+  ADD COLUMN IF NOT EXISTS custom_domain VARCHAR(150),
+  ADD COLUMN IF NOT EXISTS is_published BOOLEAN NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   ADD COLUMN IF NOT EXISTS subdomain VARCHAR(80),
   ADD COLUMN IF NOT EXISTS primary_domain_mode VARCHAR(30) NOT NULL DEFAULT 'subdomain',
   ADD COLUMN IF NOT EXISTS draft_config JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -82,6 +111,77 @@ ALTER TABLE public.websites
   ADD COLUMN IF NOT EXISTS unpublished_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS draft_version INTEGER NOT NULL DEFAULT 1,
   ADD COLUMN IF NOT EXISTS published_version INTEGER NOT NULL DEFAULT 0;
+
+-- Normaliza e faz backfill seguro de `subdomain` linha a linha (sem risco de colisão 23505)
+DO $$
+DECLARE
+  v_row RECORD;
+  v_base_slug TEXT;
+  v_candidate TEXT;
+  v_counter INTEGER;
+BEGIN
+  FOR v_row IN
+    SELECT w.id, w.organization_id, w.slug, w.subdomain, w.custom_domain,
+           w.primary_domain_mode, w.is_published, w.published_at,
+           w.published_version, w.updated_at, w.created_at,
+           o.slug AS org_slug
+      FROM public.websites w
+      JOIN public.organizations o ON o.id = w.organization_id
+     ORDER BY w.created_at ASC NULLS LAST, w.id ASC
+  LOOP
+    v_candidate := NULL;
+
+    IF NULLIF(trim(COALESCE(v_row.subdomain, '')), '') IS NOT NULL THEN
+      v_base_slug := public.medsync_normalize_subdomain_slug(v_row.subdomain);
+      IF length(v_base_slug) >= 3 AND NOT public.medsync_is_reserved_subdomain(v_base_slug) THEN
+        v_candidate := left(v_base_slug, 63);
+      END IF;
+    END IF;
+
+    IF v_candidate IS NULL THEN
+      IF v_row.organization_id = 'a0000000-0000-0000-0000-000000000001'::uuid THEN
+        v_base_slug := 'drnewtonmureb';
+      ELSE
+        v_base_slug := public.medsync_normalize_subdomain_slug(COALESCE(NULLIF(v_row.slug, ''), v_row.org_slug, 'clinica'));
+        IF length(v_base_slug) < 3 OR public.medsync_is_reserved_subdomain(v_base_slug) THEN
+          v_base_slug := 'clinica-' || left(replace(v_row.organization_id::text, '-', ''), 8);
+        END IF;
+      END IF;
+
+      v_candidate := left(v_base_slug, 58);
+      v_counter := 0;
+      WHILE EXISTS (
+        SELECT 1
+          FROM public.websites w2
+         WHERE w2.id <> v_row.id
+           AND lower(COALESCE(w2.subdomain, '')) = lower(v_candidate)
+      ) OR public.medsync_is_reserved_subdomain(v_candidate) LOOP
+        v_counter := v_counter + 1;
+        v_candidate := left(v_base_slug, 50) || '-' || v_counter::text;
+      END LOOP;
+    END IF;
+
+    UPDATE public.websites
+       SET subdomain = v_candidate,
+           primary_domain_mode = CASE
+             WHEN v_row.organization_id = 'a0000000-0000-0000-0000-000000000001'::uuid
+               AND NULLIF(trim(COALESCE(v_row.custom_domain, '')), '') IS NOT NULL
+               THEN 'custom_domain'
+             WHEN primary_domain_mode IN ('subdomain', 'custom_domain') THEN primary_domain_mode
+             ELSE 'subdomain'
+           END,
+           published_at = CASE
+             WHEN is_published = true AND published_at IS NULL THEN COALESCE(v_row.updated_at, v_row.created_at, now())
+             ELSE published_at
+           END,
+           published_version = CASE
+             WHEN is_published = true AND COALESCE(published_version, 0) = 0 THEN 1
+             ELSE published_version
+           END
+     WHERE id = v_row.id;
+  END LOOP;
+END
+$$;
 
 DO $$
 BEGIN
@@ -113,8 +213,18 @@ BEGIN
 END
 $$;
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_websites_organization_id
-  ON public.websites (organization_id);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.websites
+    GROUP BY organization_id
+    HAVING count(*) > 1
+  ) THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_websites_organization_id
+      ON public.websites (organization_id);
+  END IF;
+END
+$$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_websites_subdomain_lower
   ON public.websites (lower(subdomain))
@@ -130,40 +240,106 @@ CREATE TRIGGER trg_websites_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.medsync_set_updated_at();
 
--- Backfill seguro de subdomain para registros existentes sem alterar textos personalizados
-UPDATE public.websites w
-   SET subdomain = CASE
-     WHEN w.organization_id = 'a0000000-0000-0000-0000-000000000001'::uuid THEN 'drnewtonmureb'
-     ELSE NULLIF(
-       CASE
-         WHEN public.medsync_is_reserved_subdomain(public.medsync_normalize_subdomain_slug(COALESCE(NULLIF(w.slug, ''), o.slug)))
-           THEN 'clinica-' || left(replace(w.organization_id::text, '-', ''), 8)
-         ELSE public.medsync_normalize_subdomain_slug(COALESCE(NULLIF(w.slug, ''), o.slug))
-       END,
-       ''
-     )
-   END,
-   primary_domain_mode = CASE
-     WHEN w.organization_id = 'a0000000-0000-0000-0000-000000000001'::uuid
-       AND NULLIF(trim(COALESCE(w.custom_domain, '')), '') IS NOT NULL
-       THEN 'custom_domain'
-     ELSE w.primary_domain_mode
-   END,
-   published_at = CASE
-     WHEN w.is_published = true AND w.published_at IS NULL THEN COALESCE(w.updated_at, w.created_at, now())
-     ELSE w.published_at
-   END,
-   published_version = CASE
-     WHEN w.is_published = true AND w.published_version = 0 THEN 1
-     ELSE w.published_version
-   END
-  FROM public.organizations o
- WHERE o.id = w.organization_id
-   AND w.subdomain IS NULL;
-
 -- -----------------------------------------------------------------------------
 -- 3. Evolução da tabela `public.clinic_domains`
+--    (Auditoria completa de colunas existentes antes de DEFAULT/CONSTRAINTS)
 -- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.clinic_domains (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+  clinic_id UUID NOT NULL REFERENCES public.clinics(id) ON DELETE CASCADE,
+  domain VARCHAR(255) NOT NULL,
+  domain_type VARCHAR(40) NOT NULL DEFAULT 'website',
+  is_verified BOOLEAN NOT NULL DEFAULT false,
+  is_active BOOLEAN NOT NULL DEFAULT false,
+  verification_token VARCHAR(128) NOT NULL DEFAULT ('nexclin-verify-' || left(replace(gen_random_uuid()::text, '-', ''), 24)),
+  dns_status VARCHAR(30) NOT NULL DEFAULT 'pending',
+  ssl_status VARCHAR(30) NOT NULL DEFAULT 'pending',
+  expected_cname VARCHAR(255) NOT NULL DEFAULT 'cname.vercel-dns.com',
+  lifecycle_status VARCHAR(40) NOT NULL DEFAULT 'PENDING_VALIDATION',
+  is_primary BOOLEAN NOT NULL DEFAULT false,
+  is_subdomain BOOLEAN NOT NULL DEFAULT false,
+  txt_record_host VARCHAR(255),
+  verification_token_hash VARCHAR(128),
+  dns_records_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  verified_at TIMESTAMPTZ,
+  last_dns_check_at TIMESTAMPTZ,
+  ssl_checked_at TIMESTAMPTZ,
+  last_error TEXT,
+  created_by UUID,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 3.1 Garantir TODAS as colunas (legadas e novas) ANTES de qualquer ALTER COLUMN / UPDATE / CHECK / TRIGGER
+ALTER TABLE public.clinic_domains
+  ADD COLUMN IF NOT EXISTS organization_id UUID REFERENCES public.organizations(id) ON DELETE CASCADE,
+  ADD COLUMN IF NOT EXISTS clinic_id UUID REFERENCES public.clinics(id) ON DELETE CASCADE,
+  ADD COLUMN IF NOT EXISTS domain VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS domain_type VARCHAR(40) NOT NULL DEFAULT 'website',
+  ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS verification_token VARCHAR(128),
+  ADD COLUMN IF NOT EXISTS dns_status VARCHAR(30) NOT NULL DEFAULT 'pending',
+  ADD COLUMN IF NOT EXISTS ssl_status VARCHAR(30) NOT NULL DEFAULT 'pending',
+  ADD COLUMN IF NOT EXISTS expected_cname VARCHAR(255) NOT NULL DEFAULT 'cname.vercel-dns.com',
+  ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS last_dns_check_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS lifecycle_status VARCHAR(40) NOT NULL DEFAULT 'PENDING_VALIDATION',
+  ADD COLUMN IF NOT EXISTS is_primary BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS is_subdomain BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS txt_record_host VARCHAR(255),
+  ADD COLUMN IF NOT EXISTS verification_token_hash VARCHAR(128),
+  ADD COLUMN IF NOT EXISTS dns_records_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS ssl_checked_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS last_error TEXT,
+  ADD COLUMN IF NOT EXISTS created_by UUID;
+
+-- 3.2 Garantir tamanho mínimo de VARCHAR em colunas legadas (ex: domain_type VARCHAR(20) -> VARCHAR(40))
+DO $$
+DECLARE
+  v_len INTEGER;
+BEGIN
+  SELECT character_maximum_length
+    INTO v_len
+    FROM information_schema.columns
+   WHERE table_schema = 'public'
+     AND table_name = 'clinic_domains'
+     AND column_name = 'domain_type';
+  IF v_len IS NOT NULL AND v_len < 40 THEN
+    ALTER TABLE public.clinic_domains ALTER COLUMN domain_type TYPE VARCHAR(40);
+  END IF;
+
+  SELECT character_maximum_length
+    INTO v_len
+    FROM information_schema.columns
+   WHERE table_schema = 'public'
+     AND table_name = 'clinic_domains'
+     AND column_name = 'verification_token';
+  IF v_len IS NOT NULL AND v_len < 128 THEN
+    ALTER TABLE public.clinic_domains ALTER COLUMN verification_token TYPE VARCHAR(128);
+  END IF;
+
+  SELECT character_maximum_length
+    INTO v_len
+    FROM information_schema.columns
+   WHERE table_schema = 'public'
+     AND table_name = 'clinic_domains'
+     AND column_name = 'expected_cname';
+  IF v_len IS NOT NULL AND v_len < 255 THEN
+    ALTER TABLE public.clinic_domains ALTER COLUMN expected_cname TYPE VARCHAR(255);
+  END IF;
+END
+$$;
+
+-- 3.3 Configurar DEFAULTs SOMENTE após garantir a existência das colunas
+ALTER TABLE public.clinic_domains
+  ALTER COLUMN expected_cname SET DEFAULT 'cname.vercel-dns.com',
+  ALTER COLUMN verification_token SET DEFAULT ('nexclin-verify-' || left(replace(gen_random_uuid()::text, '-', ''), 24));
+
+-- 3.4 Remover constraints legadas incompatíveis (incluindo nomes auto-gerados)
 ALTER TABLE public.clinic_domains
   DROP CONSTRAINT IF EXISTS uq_clinic_domain_type;
 
@@ -177,19 +353,131 @@ ALTER TABLE public.clinic_domains
   DROP CONSTRAINT IF EXISTS clinic_domains_ssl_status_check;
 
 ALTER TABLE public.clinic_domains
-  ALTER COLUMN expected_cname SET DEFAULT 'cname.vercel-dns.com';
+  DROP CONSTRAINT IF EXISTS chk_clinic_domains_lifecycle_status;
 
-ALTER TABLE public.clinic_domains
-  ADD COLUMN IF NOT EXISTS lifecycle_status VARCHAR(40) NOT NULL DEFAULT 'PENDING_VALIDATION',
-  ADD COLUMN IF NOT EXISTS is_primary BOOLEAN NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS is_subdomain BOOLEAN NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS txt_record_host VARCHAR(255),
-  ADD COLUMN IF NOT EXISTS verification_token_hash VARCHAR(128),
-  ADD COLUMN IF NOT EXISTS dns_records_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
-  ADD COLUMN IF NOT EXISTS ssl_checked_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS last_error TEXT,
-  ADD COLUMN IF NOT EXISTS created_by UUID;
+DO $$
+DECLARE
+  v_con RECORD;
+BEGIN
+  -- Remove eventual constraint/índice único antigo em (clinic_id, domain_type) com qualquer nome
+  FOR v_con IN
+    SELECT con.conname
+      FROM pg_constraint con
+      JOIN pg_class rel ON rel.oid = con.conrelid
+      JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+     WHERE nsp.nspname = 'public'
+       AND rel.relname = 'clinic_domains'
+       AND con.contype = 'u'
+       AND array_length(con.conkey, 1) = 2
+       AND (
+         SELECT array_agg(att.attname::text ORDER BY u.ord)
+           FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+           JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attnum = u.attnum
+       ) = ARRAY['clinic_id', 'domain_type']
+  LOOP
+    EXECUTE format('ALTER TABLE public.clinic_domains DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+  END LOOP;
 
+  -- Remove quaisquer CHECK constraints antigas sobre domain_type, dns_status, ssl_status ou lifecycle_status
+  FOR v_con IN
+    SELECT con.conname
+      FROM pg_constraint con
+      JOIN pg_class rel ON rel.oid = con.conrelid
+      JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+     WHERE nsp.nspname = 'public'
+       AND rel.relname = 'clinic_domains'
+       AND con.contype = 'c'
+       AND pg_get_constraintdef(con.oid) ~* '(domain_type|dns_status|ssl_status|lifecycle_status)'
+  LOOP
+    EXECUTE format('ALTER TABLE public.clinic_domains DROP CONSTRAINT IF EXISTS %I', v_con.conname);
+  END LOOP;
+END
+$$;
+
+-- 3.5 Trigger `updated_at` (coluna `updated_at` já garantida no passo 3.1)
+DROP TRIGGER IF EXISTS trg_clinic_domains_updated_at ON public.clinic_domains;
+CREATE TRIGGER trg_clinic_domains_updated_at
+  BEFORE UPDATE ON public.clinic_domains
+  FOR EACH ROW
+  EXECUTE FUNCTION public.medsync_set_updated_at();
+
+-- 3.6 Preservar e normalizar registros existentes com segurança (sem marcar domínios não comprovados como ativos)
+UPDATE public.clinic_domains cd
+   SET domain = lower(trim(cd.domain))
+ WHERE cd.domain IS NOT NULL
+   AND cd.domain <> lower(trim(cd.domain))
+   AND NOT EXISTS (
+     SELECT 1
+       FROM public.clinic_domains other
+      WHERE other.id <> cd.id
+        AND lower(trim(other.domain)) = lower(trim(cd.domain))
+   );
+
+UPDATE public.clinic_domains
+   SET expected_cname = CASE
+         WHEN NULLIF(trim(COALESCE(expected_cname, '')), '') IS NULL
+           OR lower(trim(expected_cname)) = 'cname.medsync.io'
+           THEN 'cname.vercel-dns.com'
+         ELSE trim(expected_cname)
+       END,
+       verification_token = COALESCE(
+         NULLIF(trim(COALESCE(verification_token, '')), ''),
+         'nexclin-verify-' || left(replace(gen_random_uuid()::text, '-', ''), 24)
+       ),
+       domain_type = CASE
+         WHEN lower(trim(COALESCE(domain_type, ''))) IN (
+           'app', 'website', 'booking',
+           'clinic_app', 'clinic_website', 'clinic_booking',
+           'subdomain', 'custom_website'
+         ) THEN lower(trim(domain_type))
+         ELSE 'website'
+       END,
+       dns_status = CASE
+         WHEN lower(trim(COALESCE(dns_status, ''))) IN ('pending', 'dns_configured', 'propagating', 'verified', 'error')
+           THEN lower(trim(dns_status))
+         ELSE 'pending'
+       END,
+       ssl_status = CASE
+         WHEN lower(trim(COALESCE(ssl_status, ''))) IN ('pending', 'provisioning', 'active', 'error')
+           THEN lower(trim(ssl_status))
+         ELSE 'pending'
+       END;
+
+-- Backfill seguro de `clinic_id` caso exista registro antigo sem `clinic_id`
+UPDATE public.clinic_domains cd
+   SET clinic_id = (
+     SELECT c.id
+       FROM public.clinics c
+      WHERE c.organization_id = cd.organization_id
+      ORDER BY c.created_at ASC
+      LIMIT 1
+   )
+ WHERE cd.clinic_id IS NULL
+   AND cd.organization_id IS NOT NULL;
+
+-- Atualiza ciclo de vida e hash usando `pg_catalog.sha256(convert_to(..., 'UTF8'))`
+-- (imune a erro `digest(text, unknown)` e independente do schema de extensões)
+UPDATE public.clinic_domains
+   SET lifecycle_status = CASE
+         WHEN is_active = false THEN 'DISABLED'
+         WHEN is_verified = true AND ssl_status = 'active' THEN 'ACTIVE'
+         WHEN is_verified = true AND ssl_status IN ('pending', 'provisioning') THEN 'AWAITING_SSL'
+         WHEN dns_status = 'verified' THEN 'DOMAIN_VALIDATED'
+         WHEN dns_status = 'error' OR ssl_status = 'error' THEN 'CONFIG_ERROR'
+         WHEN dns_status IN ('dns_configured', 'propagating') THEN 'AWAITING_DNS'
+         ELSE 'PENDING_VALIDATION'
+       END,
+       is_subdomain = (lower(COALESCE(domain, '')) LIKE '%.nexclin.com.br'),
+       txt_record_host = COALESCE(
+         NULLIF(trim(COALESCE(txt_record_host, '')), ''),
+         '_nexclin-verification.' || lower(trim(COALESCE(domain, '')))
+       ),
+       verification_token_hash = COALESCE(
+         NULLIF(trim(COALESCE(verification_token_hash, '')), ''),
+         encode(pg_catalog.sha256(convert_to(verification_token::text, 'UTF8')), 'hex')
+       );
+
+-- 3.7 Recriar CHECK constraints e garantir unicidade de `domain` para `ON CONFLICT (domain)`
 ALTER TABLE public.clinic_domains
   ADD CONSTRAINT clinic_domains_domain_type_check
   CHECK (domain_type IN (
@@ -206,64 +494,72 @@ ALTER TABLE public.clinic_domains
   ADD CONSTRAINT clinic_domains_ssl_status_check
   CHECK (ssl_status IN ('pending', 'provisioning', 'active', 'error'));
 
+ALTER TABLE public.clinic_domains
+  ADD CONSTRAINT chk_clinic_domains_lifecycle_status
+  CHECK (lifecycle_status IN (
+    'NOT_CONFIGURED',
+    'PENDING_VALIDATION',
+    'AWAITING_DNS',
+    'DOMAIN_VALIDATED',
+    'AWAITING_SSL',
+    'ACTIVE',
+    'CONFIG_ERROR',
+    'DISABLED'
+  ));
+
 DO $$
 BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'chk_clinic_domains_lifecycle_status'
-      AND conrelid = 'public.clinic_domains'::regclass
+    SELECT 1
+      FROM pg_index idx
+      JOIN pg_class tbl ON tbl.oid = idx.indrelid
+      JOIN pg_namespace nsp ON nsp.oid = tbl.relnamespace
+      JOIN pg_attribute att ON att.attrelid = tbl.oid AND att.attnum = idx.indkey[0]
+     WHERE nsp.nspname = 'public'
+       AND tbl.relname = 'clinic_domains'
+       AND idx.indisunique = true
+       AND idx.indpred IS NULL
+       AND idx.indnatts = 1
+       AND att.attname = 'domain'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM public.clinic_domains
+    GROUP BY domain
+    HAVING count(*) > 1
   ) THEN
     ALTER TABLE public.clinic_domains
-      ADD CONSTRAINT chk_clinic_domains_lifecycle_status
-      CHECK (lifecycle_status IN (
-        'NOT_CONFIGURED',
-        'PENDING_VALIDATION',
-        'AWAITING_DNS',
-        'DOMAIN_VALIDATED',
-        'AWAITING_SSL',
-        'ACTIVE',
-        'CONFIG_ERROR',
-        'DISABLED'
-      ));
+      ADD CONSTRAINT uq_clinic_domains_domain UNIQUE (domain);
   END IF;
 END
 $$;
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_clinic_domains_domain_lower
-  ON public.clinic_domains (lower(domain));
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.clinic_domains
+    GROUP BY lower(domain)
+    HAVING count(*) > 1
+  ) THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_clinic_domains_domain_lower
+      ON public.clinic_domains (lower(domain));
+  END IF;
+END
+$$;
+
+CREATE INDEX IF NOT EXISTS idx_clinic_domains_domain
+  ON public.clinic_domains (domain);
+
+CREATE INDEX IF NOT EXISTS idx_clinic_domains_org
+  ON public.clinic_domains (organization_id);
+
+CREATE INDEX IF NOT EXISTS idx_clinic_domains_clinic
+  ON public.clinic_domains (clinic_id);
 
 CREATE INDEX IF NOT EXISTS idx_clinic_domains_org_active
   ON public.clinic_domains (organization_id, is_active, is_verified);
 
-DROP TRIGGER IF EXISTS trg_clinic_domains_updated_at ON public.clinic_domains;
-CREATE TRIGGER trg_clinic_domains_updated_at
-  BEFORE UPDATE ON public.clinic_domains
-  FOR EACH ROW
-  EXECUTE FUNCTION public.medsync_set_updated_at();
+-- 3.8 Hardening RLS em `public.clinic_domains`
+ALTER TABLE public.clinic_domains ENABLE ROW LEVEL SECURITY;
 
--- Atualiza registros existentes para o novo ciclo de vida e padrão cname.vercel-dns.com
-UPDATE public.clinic_domains
-   SET expected_cname = 'cname.vercel-dns.com'
- WHERE expected_cname IS NULL OR expected_cname = 'cname.medsync.io';
-
-UPDATE public.clinic_domains
-   SET lifecycle_status = CASE
-     WHEN is_active = false THEN 'DISABLED'
-     WHEN is_verified = true AND ssl_status = 'active' THEN 'ACTIVE'
-     WHEN is_verified = true AND ssl_status IN ('pending', 'provisioning') THEN 'AWAITING_SSL'
-     WHEN dns_status = 'verified' THEN 'DOMAIN_VALIDATED'
-     WHEN dns_status = 'error' OR ssl_status = 'error' THEN 'CONFIG_ERROR'
-     WHEN dns_status IN ('dns_configured', 'propagating') THEN 'AWAITING_DNS'
-     ELSE 'PENDING_VALIDATION'
-   END,
-   is_subdomain = (lower(domain) LIKE '%.nexclin.com.br'),
-   txt_record_host = COALESCE(txt_record_host, '_nexclin-verification.' || lower(domain)),
-   verification_token_hash = COALESCE(
-     verification_token_hash,
-     encode(extensions.digest(verification_token::text, 'sha256'), 'hex')
-   );
-
--- Hardening RLS em `public.clinic_domains`
 DROP POLICY IF EXISTS "Public domain resolution read" ON public.clinic_domains;
 DROP POLICY IF EXISTS "Clinic domains tenant or active read" ON public.clinic_domains;
 DROP POLICY IF EXISTS "Clinic domains tenant write" ON public.clinic_domains;
@@ -427,8 +723,11 @@ CREATE POLICY "NexClin tenant clinic-websites insert"
   WITH CHECK (
     bucket_id = 'clinic-websites'
     AND (storage.foldername(name))[1] = 'websites'
-    AND (storage.foldername(name))[2] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    AND public.medsync_can_access_org(((storage.foldername(name))[2])::uuid)
+    AND CASE
+      WHEN (storage.foldername(name))[2] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        THEN public.medsync_can_access_org(((storage.foldername(name))[2])::uuid)
+      ELSE false
+    END
     AND (
       public.medsync_is_saas_platform_admin()
       OR public.medsync_current_role() IN ('super_admin', 'clinic_admin')
@@ -446,8 +745,11 @@ CREATE POLICY "NexClin tenant clinic-websites update"
   USING (
     bucket_id = 'clinic-websites'
     AND (storage.foldername(name))[1] = 'websites'
-    AND (storage.foldername(name))[2] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    AND public.medsync_can_access_org(((storage.foldername(name))[2])::uuid)
+    AND CASE
+      WHEN (storage.foldername(name))[2] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        THEN public.medsync_can_access_org(((storage.foldername(name))[2])::uuid)
+      ELSE false
+    END
     AND (
       public.medsync_is_saas_platform_admin()
       OR public.medsync_current_role() IN ('super_admin', 'clinic_admin')
@@ -459,8 +761,11 @@ CREATE POLICY "NexClin tenant clinic-websites update"
   WITH CHECK (
     bucket_id = 'clinic-websites'
     AND (storage.foldername(name))[1] = 'websites'
-    AND (storage.foldername(name))[2] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    AND public.medsync_can_access_org(((storage.foldername(name))[2])::uuid)
+    AND CASE
+      WHEN (storage.foldername(name))[2] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        THEN public.medsync_can_access_org(((storage.foldername(name))[2])::uuid)
+      ELSE false
+    END
     AND (
       public.medsync_is_saas_platform_admin()
       OR public.medsync_current_role() IN ('super_admin', 'clinic_admin')
@@ -478,8 +783,11 @@ CREATE POLICY "NexClin tenant clinic-websites delete"
   USING (
     bucket_id = 'clinic-websites'
     AND (storage.foldername(name))[1] = 'websites'
-    AND (storage.foldername(name))[2] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    AND public.medsync_can_access_org(((storage.foldername(name))[2])::uuid)
+    AND CASE
+      WHEN (storage.foldername(name))[2] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        THEN public.medsync_can_access_org(((storage.foldername(name))[2])::uuid)
+      ELSE false
+    END
     AND (
       public.medsync_is_saas_platform_admin()
       OR public.medsync_current_role() IN ('super_admin', 'clinic_admin')
@@ -677,7 +985,8 @@ BEGIN
       v_mureb_config->'theme',
       now(),
       1
-    );
+    )
+    ON CONFLICT DO NOTHING;
   ELSE
     UPDATE public.websites
        SET subdomain = COALESCE(subdomain, 'drnewtonmureb'),
@@ -691,36 +1000,53 @@ BEGIN
   END IF;
 
   -- Garantir entrada para o subdomínio automático drnewtonmureb.nexclin.com.br
-  INSERT INTO public.clinic_domains (
-    organization_id, clinic_id, domain, domain_type, is_verified, is_active,
-    verification_token, dns_status, ssl_status, expected_cname, lifecycle_status,
-    is_primary, is_subdomain, txt_record_host, verified_at, last_dns_check_at
-  )
-  VALUES (
-    v_mureb_org_id,
-    v_mureb_clinic.id,
-    'drnewtonmureb.nexclin.com.br',
-    'subdomain',
-    true,
-    true,
-    'nexclin-subdomain-drnewtonmureb',
-    'verified',
-    'active',
-    'cname.vercel-dns.com',
-    'ACTIVE',
-    false,
-    true,
-    '_nexclin-verification.drnewtonmureb.nexclin.com.br',
-    now(),
-    now()
-  )
-  ON CONFLICT (domain) DO UPDATE
-    SET is_verified = true,
-        is_active = true,
-        is_subdomain = true,
-        lifecycle_status = 'ACTIVE',
-        dns_status = 'verified',
-        ssl_status = 'active';
+  IF EXISTS (
+    SELECT 1
+      FROM public.clinic_domains cd
+     WHERE lower(cd.domain) = 'drnewtonmureb.nexclin.com.br'
+  ) THEN
+    UPDATE public.clinic_domains
+       SET is_verified = true,
+           is_active = true,
+           is_subdomain = true,
+           expected_cname = COALESCE(NULLIF(trim(expected_cname), ''), 'cname.vercel-dns.com'),
+           lifecycle_status = 'ACTIVE',
+           dns_status = 'verified',
+           ssl_status = 'active',
+           txt_record_host = COALESCE(NULLIF(trim(txt_record_host), ''), '_nexclin-verification.drnewtonmureb.nexclin.com.br'),
+           verification_token_hash = COALESCE(
+             NULLIF(trim(verification_token_hash), ''),
+             encode(pg_catalog.sha256(convert_to(COALESCE(verification_token, 'nexclin-subdomain-drnewtonmureb'), 'UTF8')), 'hex')
+           ),
+           verified_at = COALESCE(verified_at, now()),
+           last_dns_check_at = COALESCE(last_dns_check_at, now())
+     WHERE lower(domain) = 'drnewtonmureb.nexclin.com.br';
+  ELSE
+    INSERT INTO public.clinic_domains (
+      organization_id, clinic_id, domain, domain_type, is_verified, is_active,
+      verification_token, verification_token_hash, dns_status, ssl_status, expected_cname, lifecycle_status,
+      is_primary, is_subdomain, txt_record_host, verified_at, last_dns_check_at
+    )
+    VALUES (
+      v_mureb_org_id,
+      v_mureb_clinic.id,
+      'drnewtonmureb.nexclin.com.br',
+      'subdomain',
+      true,
+      true,
+      'nexclin-subdomain-drnewtonmureb',
+      encode(pg_catalog.sha256(convert_to('nexclin-subdomain-drnewtonmureb', 'UTF8')), 'hex'),
+      'verified',
+      'active',
+      'cname.vercel-dns.com',
+      'ACTIVE',
+      false,
+      true,
+      '_nexclin-verification.drnewtonmureb.nexclin.com.br',
+      now(),
+      now()
+    );
+  END IF;
 END
 $$;
 
@@ -731,7 +1057,7 @@ CREATE OR REPLACE FUNCTION public.medsync_ensure_clinic_starter_website()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, extensions
+SET search_path = public
 AS $$
 DECLARE
   v_org public.organizations%ROWTYPE;
@@ -741,6 +1067,7 @@ DECLARE
   v_starter_config JSONB;
   v_seo_config JSONB;
   v_title TEXT;
+  v_starter_token TEXT := 'nexclin-subdomain-' || left(replace(gen_random_uuid()::text, '-', ''), 16);
 BEGIN
   IF NEW.organization_id = 'a0000000-0000-0000-0000-000000000001'::uuid THEN
     RETURN NEW;
@@ -907,32 +1234,38 @@ BEGIN
     v_seo_config,
     v_starter_config->'theme'
   )
-  ON CONFLICT (organization_id) DO NOTHING;
+  ON CONFLICT DO NOTHING;
 
-  INSERT INTO public.clinic_domains (
-    organization_id, clinic_id, domain, domain_type, is_verified, is_active,
-    verification_token, dns_status, ssl_status, expected_cname, lifecycle_status,
-    is_primary, is_subdomain, txt_record_host, verified_at, last_dns_check_at
-  )
-  VALUES (
-    NEW.organization_id,
-    NEW.id,
-    v_candidate_slug || '.nexclin.com.br',
-    'subdomain',
-    true,
-    true,
-    'nexclin-subdomain-' || encode(extensions.gen_random_bytes(8), 'hex'),
-    'verified',
-    'active',
-    'cname.vercel-dns.com',
-    'ACTIVE',
-    true,
-    true,
-    '_nexclin-verification.' || v_candidate_slug || '.nexclin.com.br',
-    now(),
-    now()
-  )
-  ON CONFLICT (domain) DO NOTHING;
+  IF NOT EXISTS (
+    SELECT 1
+      FROM public.clinic_domains cd
+     WHERE lower(cd.domain) = (v_candidate_slug || '.nexclin.com.br')
+  ) THEN
+    INSERT INTO public.clinic_domains (
+      organization_id, clinic_id, domain, domain_type, is_verified, is_active,
+      verification_token, verification_token_hash, dns_status, ssl_status, expected_cname, lifecycle_status,
+      is_primary, is_subdomain, txt_record_host, verified_at, last_dns_check_at
+    )
+    VALUES (
+      NEW.organization_id,
+      NEW.id,
+      v_candidate_slug || '.nexclin.com.br',
+      'subdomain',
+      true,
+      true,
+      v_starter_token,
+      encode(pg_catalog.sha256(convert_to(v_starter_token, 'UTF8')), 'hex'),
+      'verified',
+      'active',
+      'cname.vercel-dns.com',
+      'ACTIVE',
+      true,
+      true,
+      '_nexclin-verification.' || v_candidate_slug || '.nexclin.com.br',
+      now(),
+      now()
+    );
+  END IF;
 
   RETURN NEW;
 END;

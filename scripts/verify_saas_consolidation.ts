@@ -1959,16 +1959,75 @@ async function runTests() {
       'https://clinica-saude-plena.nexclin.com.br'
     );
 
-    // Segurança SQL, Edge Function DoH/TLS real (zero simulação falsa), Storage & Zero vazamento cross-tenant
+    // Segurança SQL, ordem DDL segura (pre-existente sem expected_cname/updated_at), Edge Function DoH/TLS real & Storage
+    const addExpectedCnameIdx = multiWebSql.indexOf('ADD COLUMN IF NOT EXISTS expected_cname');
+    const alterExpectedCnameDefaultIdx = multiWebSql.indexOf('ALTER COLUMN expected_cname SET DEFAULT');
+    const addUpdatedAtClinicDomainsIdx = multiWebSql.indexOf('ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),\n  ADD COLUMN IF NOT EXISTS lifecycle_status');
+    const triggerClinicDomainsIdx = multiWebSql.indexOf('CREATE TRIGGER trg_clinic_domains_updated_at');
+    const updateClinicDomainsIdx = multiWebSql.indexOf('UPDATE public.clinic_domains cd');
+    const websitesSubdomainBackfillIdx = multiWebSql.indexOf('v_candidate := left(v_base_slug, 58);');
+    const websitesSubdomainUniqueIdx = multiWebSql.indexOf('CREATE UNIQUE INDEX IF NOT EXISTS uq_websites_subdomain_lower');
+
+    const requiredClinicDomainsColumns = [
+      'organization_id',
+      'clinic_id',
+      'domain',
+      'domain_type',
+      'is_verified',
+      'is_active',
+      'verification_token',
+      'dns_status',
+      'ssl_status',
+      'expected_cname',
+      'verified_at',
+      'last_dns_check_at',
+      'created_at',
+      'updated_at',
+      'lifecycle_status',
+      'is_primary',
+      'is_subdomain',
+      'txt_record_host',
+      'verification_token_hash',
+      'dns_records_snapshot',
+      'ssl_checked_at',
+      'last_error',
+      'created_by',
+    ];
+
+    for (const col of requiredClinicDomainsColumns) {
+      const colAddIdx = multiWebSql.indexOf(`ADD COLUMN IF NOT EXISTS ${col} `);
+      assert.equal(
+        colAddIdx > 0 && colAddIdx < triggerClinicDomainsIdx && colAddIdx < updateClinicDomainsIdx,
+        true,
+        `Coluna ${col} de public.clinic_domains deve ter ADD COLUMN IF NOT EXISTS antes de triggers e UPDATEs`
+      );
+    }
+
+    assert.equal(
+      addExpectedCnameIdx > 0 &&
+        alterExpectedCnameDefaultIdx > addExpectedCnameIdx &&
+        addUpdatedAtClinicDomainsIdx > 0 &&
+        addUpdatedAtClinicDomainsIdx < triggerClinicDomainsIdx &&
+        websitesSubdomainBackfillIdx > 0 &&
+        websitesSubdomainUniqueIdx > websitesSubdomainBackfillIdx,
+      true,
+      'Migration 20261202000000 deve garantir ADD COLUMN IF NOT EXISTS antes de ALTER COLUMN DEFAULT, triggers, UPDATEs e índices únicos'
+    );
+
     assert.equal(
       multiWebSql.includes(`'${CLINIC_WEBSITES_BUCKET}'`) &&
         multiWebSql.includes('medsync_resolve_public_website_by_hostname') &&
         multiWebSql.includes('trg_clinics_ensure_starter_website') &&
         multiWebSql.includes('website_publications') &&
         multiWebSql.includes('clinic_domain_events') &&
-        multiWebSql.includes('extensions.digest('),
+        multiWebSql.includes('pg_catalog.sha256(') &&
+        !multiWebSql.includes('extensions.digest(') &&
+        !multiWebSql.includes('extensions.gen_random_bytes(') &&
+        multiWebSql.includes('uq_clinic_domains_domain') &&
+        multiWebSql.includes("WHEN is_verified = true AND ssl_status = 'active' THEN 'ACTIVE'") &&
+        multiWebSql.includes("WHEN (storage.foldername(name))[2] ~*"),
       true,
-      'Migration 20261202000000 deve prover bucket clinic-websites, trigger de provisionamento, auditoria e RPC pública'
+      'Migration 20261202000000 deve prover bucket clinic-websites, pg_catalog.sha256 seguro, unicidade de domain, proteção de domínios não verificados e RLS de Storage segura'
     );
     assert.equal(
       domainEdgeCode.includes('dns.google/resolve') &&
