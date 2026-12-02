@@ -93,11 +93,9 @@ Deno.serve(async (req: Request) => {
 
   // Validação adicional da assinatura original da Kiwify (quando KIWIFY_WEBHOOK_SECRET estiver configurado)
   const headerSig = req.headers.get('x-kiwify-signature') || normalized.signatureHint || '';
-  const urlObj = new URL(req.url);
-  const querySig = urlObj.searchParams.get('signature') || '';
   const sigCheck = await verifyOptionalKiwifySignature({
     rawPayloadForSig: normalized.rawBodyForSig || rawBody,
-    providedSignature: headerSig || querySig,
+    providedSignature: headerSig,
     kiwifySecret: kiwifyWebhookSecret,
     enforced: enforceKiwifySig,
   });

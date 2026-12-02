@@ -20,6 +20,31 @@ function roundMoney(v: number): number {
   return Math.round((Math.max(0, Number(v) || 0) + Number.EPSILON) * 100) / 100;
 }
 
+function buildTrackedKiwifyCheckoutUrl(params: {
+  baseUrl: string;
+  intentToken: string;
+  referenceCode: string;
+  customerEmail?: string | null;
+}): string | null {
+  const cleanBase = params.baseUrl.trim();
+  if (!cleanBase) return null;
+  try {
+    const parsed = new URL(cleanBase);
+    if (parsed.protocol !== 'https:') {
+      return null;
+    }
+    parsed.searchParams.set('s1', params.intentToken);
+    parsed.searchParams.set('sck', params.referenceCode);
+    parsed.searchParams.set('src', 'nexclin');
+    if (params.customerEmail && params.customerEmail.trim()) {
+      parsed.searchParams.set('email', params.customerEmail.trim().toLowerCase());
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -117,7 +142,7 @@ Deno.serve(async (req: Request) => {
       .update({ last_accessed_at: new Date().toISOString() })
       .eq('id', orgId);
 
-    const [orgRes, subRes, invRes] = await Promise.all([
+    const [orgRes, subRes, invRes, intentsRes, mappingsRes] = await Promise.all([
       adminClient.from('organizations').select('*').eq('id', orgId).single(),
       adminClient.from('saas_subscriptions').select('*').eq('organization_id', orgId).maybeSingle(),
       adminClient
@@ -126,6 +151,15 @@ Deno.serve(async (req: Request) => {
         .eq('organization_id', orgId)
         .order('created_at', { ascending: false })
         .limit(20),
+      adminClient
+        .from('saas_checkout_intents')
+        .select('*')
+        .eq('organization_id', orgId)
+        .order('created_at', { ascending: false })
+        .limit(10),
+      adminClient
+        .from('saas_kiwify_plan_mappings')
+        .select('plan_id, billing_cycle, is_active, expected_amount, kiwify_checkout_url'),
     ]);
 
     if (orgRes.error) {
@@ -142,12 +176,22 @@ Deno.serve(async (req: Request) => {
       planData = planRow || null;
     }
 
+    const activeKiwifyOfferStatus = (mappingsRes.data || []).map((m) => ({
+      planId: String(m.plan_id),
+      billingCycle: String(m.billing_cycle),
+      isActive: Boolean(m.is_active),
+      expectedAmount: roundMoney(Number(m.expected_amount || 0)),
+      hasCheckoutUrl: Boolean(m.is_active && m.kiwify_checkout_url && String(m.kiwify_checkout_url).startsWith('https://')),
+    }));
+
     return jsonResponse({
       success: true,
       organization: orgRes.data,
       plan: planData,
       subscription: subRes.data || null,
       invoices: invRes.data || [],
+      checkoutIntents: intentsRes.data || [],
+      kiwifyOfferAvailability: activeKiwifyOfferStatus,
     });
   }
 
@@ -200,8 +244,13 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const planCode = String(body.planCode || '').trim();
+    const planCode = String(body.planCode || '').trim().toLowerCase();
     const billingCycle = String(body.billingCycle || 'monthly').trim().toLowerCase();
+    const rawPaymentMethod = String(body.paymentMethod || 'credit_card').trim().toLowerCase();
+    const preferredPaymentMethod = ['credit_card', 'pix', 'boleto'].includes(rawPaymentMethod)
+      ? rawPaymentMethod
+      : 'credit_card';
+
     if (!planCode || planCode === 'trial') {
       return jsonResponse({ error: 'Selecione um plano pago válido para contratação.' }, 400);
     }
@@ -248,11 +297,33 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Valor calculado para o plano pago é inválido.' }, 400);
     }
 
+    // Busca mapeamento oficial Kiwify por (plan_id, billing_cycle)
+    const { data: mappingRow } = await adminClient
+      .from('saas_kiwify_plan_mappings')
+      .select('*')
+      .eq('plan_id', planRow.id)
+      .eq('billing_cycle', billingCycle)
+      .maybeSingle();
+
+    const intentToken = `NXI-${orgId.slice(0, 8).toUpperCase()}-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
     const referenceCode = `NEX-${orgId.slice(0, 8).toUpperCase()}-${Date.now()}`;
     const dueDate = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
-    const kiwifyBase = (Deno.env.get('KIWIFY_CHECKOUT_BASE_URL') || '').trim();
-    const checkoutUrl = kiwifyBase
-      ? `${kiwifyBase}${kiwifyBase.includes('?') ? '&' : '?'}ref=${encodeURIComponent(referenceCode)}&email=${encodeURIComponent(String(callerProfile.email || ''))}&plan=${encodeURIComponent(planCode)}&cycle=${encodeURIComponent(billingCycle)}`
+    const intentExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+    const mappingCheckoutBase =
+      mappingRow?.is_active && mappingRow?.kiwify_checkout_url
+        ? String(mappingRow.kiwify_checkout_url).trim()
+        : '';
+    const envFallbackBase = (Deno.env.get('KIWIFY_CHECKOUT_BASE_URL') || '').trim();
+    const resolvedBaseUrl = mappingCheckoutBase || envFallbackBase;
+
+    const checkoutUrl = resolvedBaseUrl
+      ? buildTrackedKiwifyCheckoutUrl({
+          baseUrl: resolvedBaseUrl,
+          intentToken,
+          referenceCode,
+          customerEmail: callerProfile.email ? String(callerProfile.email) : authUser.email,
+        })
       : null;
 
     const { data: subRow } = await adminClient
@@ -261,11 +332,50 @@ Deno.serve(async (req: Request) => {
       .eq('organization_id', orgId)
       .maybeSingle();
 
+    // 1. Registrar intenção de checkout rastreável (saas_checkout_intents)
+    const { data: intentRow, error: intentErr } = await adminClient
+      .from('saas_checkout_intents')
+      .insert({
+        organization_id: orgId,
+        requested_by_profile_id: callerProfile.id,
+        requested_by_email: String(callerProfile.email || authUser.email || '').toLowerCase(),
+        plan_id: planRow.id,
+        billing_cycle: billingCycle,
+        intent_token: intentToken,
+        reference_code: referenceCode,
+        expected_gross_amount: grossAmount,
+        expected_discount_percent: discountPercent,
+        expected_amount: finalAmount,
+        currency: 'BRL',
+        kiwify_product_id: mappingRow?.kiwify_product_id || null,
+        kiwify_offer_id: mappingRow?.kiwify_offer_id || null,
+        checkout_url: checkoutUrl,
+        status: 'pending',
+        expires_at: intentExpiresAt,
+        metadata: {
+          plan_code: planCode,
+          plan_name: planRow.name,
+          preferred_payment_method: preferredPaymentMethod,
+          mapping_active: Boolean(mappingRow?.is_active),
+        },
+      })
+      .select()
+      .single();
+
+    if (intentErr || !intentRow) {
+      return jsonResponse(
+        { error: intentErr?.message || 'Falha ao registrar intenção de contratação no servidor.' },
+        500
+      );
+    }
+
+    // 2. Registrar fatura pendente vinculada ao intent (jamais ativa a licença antes do webhook)
     const { data: invoice, error: invErr } = await adminClient
       .from('saas_invoices')
       .insert({
         organization_id: orgId,
         subscription_id: subRow?.id || null,
+        checkout_intent_id: intentRow.id,
         plan_id: planRow.id,
         billing_cycle: billingCycle,
         reference_code: referenceCode,
@@ -274,12 +384,17 @@ Deno.serve(async (req: Request) => {
         final_amount: finalAmount,
         currency: 'BRL',
         status: 'pending',
-        payment_provider: kiwifyBase ? 'kiwify' : 'pending_gateway',
+        payment_method: preferredPaymentMethod,
+        payment_provider: checkoutUrl ? 'kiwify' : 'pending_gateway',
+        kiwify_product_id: mappingRow?.kiwify_product_id || null,
+        kiwify_offer_id: mappingRow?.kiwify_offer_id || null,
         external_checkout_url: checkoutUrl,
         due_date: dueDate,
         metadata: {
           plan_code: planCode,
           plan_name: planRow.name,
+          intent_token: intentToken,
+          preferred_payment_method: preferredPaymentMethod,
           requested_by_profile_id: callerProfile.id,
           requested_by_email: callerProfile.email,
         },
@@ -287,9 +402,14 @@ Deno.serve(async (req: Request) => {
       .select()
       .single();
 
-    if (invErr) {
-      return jsonResponse({ error: invErr.message }, 500);
+    if (invErr || !invoice) {
+      return jsonResponse({ error: invErr?.message || 'Erro ao registrar cobrança pendente.' }, 500);
     }
+
+    await adminClient
+      .from('saas_checkout_intents')
+      .update({ invoice_id: invoice.id, updated_at: new Date().toISOString() })
+      .eq('id', intentRow.id);
 
     // Se a organização já estava expirada/inadimplente, sinaliza PAGAMENTO_PENDENTE sem liberar escrita prematura
     const { data: currentOrg } = await adminClient
@@ -305,7 +425,7 @@ Deno.serve(async (req: Request) => {
           license_status: 'PAGAMENTO_PENDENTE',
           plan_id: planRow.id,
           billing_cycle: billingCycle,
-          status_reason: `Checkout iniciado (${referenceCode}). Aguardando confirmação de pagamento.`,
+          status_reason: `Checkout iniciado (${referenceCode} · ${intentToken}). Aguardando confirmação automática via Kiwify.`,
           updated_at: new Date().toISOString(),
         })
         .eq('id', orgId);
@@ -319,7 +439,9 @@ Deno.serve(async (req: Request) => {
           unit_monthly_price: unitMonthly,
           discount_percent: discountPercent,
           final_cycle_amount: finalAmount,
-          payment_provider: kiwifyBase ? 'kiwify' : 'pending_gateway',
+          payment_provider: checkoutUrl ? 'kiwify' : 'pending_gateway',
+          kiwify_product_id: mappingRow?.kiwify_product_id || null,
+          kiwify_offer_id: mappingRow?.kiwify_offer_id || null,
           updated_by: callerProfile.id,
           updated_at: new Date().toISOString(),
         })
@@ -333,14 +455,18 @@ Deno.serve(async (req: Request) => {
       actor_role: callerProfile.role_code,
       target_organization_id: orgId,
       action: 'checkout_initiated',
-      entity: 'saas_invoices',
-      entity_id: invoice.id,
-      reason: `Solicitação de assinatura ${planRow.name} (${billingCycle}).`,
+      entity: 'saas_checkout_intents',
+      entity_id: intentRow.id,
+      reason: `Solicitação de assinatura ${planRow.name} (${billingCycle}) · ${preferredPaymentMethod}.`,
       new_state: {
+        intent_token: intentToken,
         reference_code: referenceCode,
+        invoice_id: invoice.id,
         plan_code: planCode,
         billing_cycle: billingCycle,
+        payment_method: preferredPaymentMethod,
         final_amount: finalAmount,
+        gateway_configured: Boolean(checkoutUrl),
         status: 'pending',
       },
     });
@@ -348,11 +474,18 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({
       success: true,
       invoice,
-      gatewayConfigured: Boolean(kiwifyBase),
+      intent: { ...intentRow, invoice_id: invoice.id },
+      mappingConfigured: Boolean(mappingRow?.is_active && mappingRow?.kiwify_checkout_url),
+      gatewayConfigured: Boolean(checkoutUrl),
       checkoutUrl,
-      message: kiwifyBase
-        ? 'Cobrança gerada. Conclua o pagamento no link seguro; sua licença será ativada após confirmação automática.'
-        : 'Pedido de assinatura registrado com status Pendente. Conclua o pagamento junto ao financeiro/gateway para ativar a licença.',
+      pricing: {
+        grossAmount,
+        discountPercent,
+        finalAmount,
+      },
+      message: checkoutUrl
+        ? 'Intenção registrada e link oficial da Kiwify gerado. Sua licença será liberada automaticamente após confirmação do pagamento.'
+        : 'Intenção e fatura pendente registradas. O link de checkout Kiwify para este plano/ciclo ainda não foi ativado no painel Super Admin.',
     });
   }
 

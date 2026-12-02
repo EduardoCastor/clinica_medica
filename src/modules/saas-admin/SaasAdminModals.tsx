@@ -5,9 +5,11 @@ import {
   CalendarClock,
   CheckCircle2,
   CreditCard,
+  Globe,
   Info,
   Loader2,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -19,6 +21,8 @@ import {
   LicenseStatus,
   Plan,
   SaasInvoice,
+  SaasKiwifyPlanMapping,
+  SaasPaymentWebhookEvent,
 } from '../../types';
 import {
   calculatePlanCyclePricing,
@@ -918,6 +922,38 @@ export const OrganizationDetailModal: React.FC<OrganizationDetailModalProps> = (
               {org.onboardingCompleted ? 'Concluído' : 'Em andamento'}
             </strong>
           </div>
+          <div>
+            <span className="text-slate-500 block">Acesso Liberado Até</span>
+            <strong className="tabular-nums text-slate-900">
+              {org.accessUntil
+                ? new Date(org.accessUntil).toLocaleDateString('pt-BR')
+                : org.subscriptionRenewsAt
+                ? new Date(org.subscriptionRenewsAt).toLocaleDateString('pt-BR')
+                : org.trialEndsAt
+                ? new Date(org.trialEndsAt).toLocaleDateString('pt-BR')
+                : '—'}
+            </strong>
+          </div>
+          <div>
+            <span className="text-slate-500 block">Tolerância (Grace Period)</span>
+            <strong className="tabular-nums text-slate-900">
+              {org.graceUntil
+                ? new Date(org.graceUntil).toLocaleString('pt-BR')
+                : 'Sem carência'}
+            </strong>
+          </div>
+          <div>
+            <span className="text-slate-500 block">Assinatura Kiwify</span>
+            <strong className="font-mono text-slate-900 break-all">
+              {tenant.subscription?.externalSubscriptionId || '—'}
+            </strong>
+          </div>
+          <div>
+            <span className="text-slate-500 block">Último Evento Gateway</span>
+            <strong className="font-mono text-slate-900">
+              {tenant.subscription?.lastEventType || '—'}
+            </strong>
+          </div>
         </div>
 
         <form onSubmit={handleSaveChanges} className="space-y-4 text-xs">
@@ -1310,6 +1346,511 @@ export const ManualPaymentModal: React.FC<ManualPaymentModalProps> = ({
                 <CheckCircle2 className="w-3.5 h-3.5" />
               )}
               <span>{isSaving ? 'Confirmando...' : 'Confirmar Pagamento e Ativar Licença'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+interface KiwifyMappingModalProps {
+  mapping: SaasKiwifyPlanMapping | null;
+  plans: Plan[];
+  onClose: () => void;
+  onSaved: (message: string) => Promise<void> | void;
+}
+
+const CYCLE_LABEL_MAP: Record<'monthly' | 'quarterly' | 'yearly', string> = {
+  monthly: 'Mensal',
+  quarterly: 'Trimestral (-10%)',
+  yearly: 'Anual (-20%)',
+};
+
+export const KiwifyMappingModal: React.FC<KiwifyMappingModalProps> = ({
+  mapping,
+  plans,
+  onClose,
+  onSaved,
+}) => {
+  const [kiwifyProductId, setKiwifyProductId] = useState('');
+  const [kiwifyOfferId, setKiwifyOfferId] = useState('');
+  const [kiwifyCheckoutUrl, setKiwifyCheckoutUrl] = useState('');
+  const [isActive, setIsActive] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!mapping) return;
+    setKiwifyProductId(mapping.kiwifyProductId || '');
+    setKiwifyOfferId(mapping.kiwifyOfferId || '');
+    setKiwifyCheckoutUrl(mapping.kiwifyCheckoutUrl || '');
+    setIsActive(Boolean(mapping.isActive));
+    setNotes(mapping.notes || '');
+    setErrorMsg(null);
+  }, [mapping]);
+
+  if (!mapping) return null;
+
+  const matchedPlan = plans.find((p) => p.id === mapping.planId);
+  const planDisplayName = mapping.planName || matchedPlan?.name || mapping.planCode || 'Plano';
+  const expectedOfficialAmount = matchedPlan
+    ? calculatePlanCyclePricing(matchedPlan, mapping.billingCycle).finalPeriodAmount
+    : mapping.expectedAmount;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSaving) return;
+    setErrorMsg(null);
+
+    const cleanUrl = kiwifyCheckoutUrl.trim();
+    const cleanOfferId = kiwifyOfferId.trim();
+    const cleanProductId = kiwifyProductId.trim();
+
+    if (cleanUrl && !cleanUrl.startsWith('https://')) {
+      setErrorMsg('A URL de checkout da Kiwify deve iniciar com https://.');
+      return;
+    }
+
+    if (isActive && (!cleanOfferId || !cleanUrl)) {
+      setErrorMsg(
+        'Para ativar esta oferta, informe o Offer ID e a URL oficial de checkout HTTPS da Kiwify.'
+      );
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      const res = await SaasAdminCloudService.upsertKiwifyPlanMapping({
+        planId: mapping.planId,
+        billingCycle: mapping.billingCycle,
+        kiwifyProductId: cleanProductId || null,
+        kiwifyOfferId: cleanOfferId || null,
+        kiwifyCheckoutUrl: cleanUrl || null,
+        isActive,
+        notes: notes.trim() || null,
+      });
+
+      if (!res.success) {
+        setErrorMsg(res.error || 'Falha ao salvar mapeamento da oferta Kiwify.');
+        return;
+      }
+
+      await onSaved(
+        res.message ||
+          `Mapeamento Kiwify (${planDisplayName} · ${CYCLE_LABEL_MAP[mapping.billingCycle]}) atualizado no Supabase.`
+      );
+      onClose();
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4">
+      <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4">
+        <div className="flex items-start justify-between pb-3 border-b border-slate-100">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Globe className="w-4 h-4 text-purple-700" />
+              <span>
+                Configurar Oferta Kiwify · {planDisplayName} ({CYCLE_LABEL_MAP[mapping.billingCycle]})
+              </span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Vincule o Product ID, Offer ID e link HTTPS reais gerados no painel da Kiwify. O valor esperado permanece bloqueado na tabela oficial de planos.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
+            aria-label="Fechar"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+            <div>
+              <span className="text-slate-500 block">Valor Oficial Esperado (Supabase)</span>
+              <strong className="text-base text-slate-900 font-mono tabular-nums">
+                R$ {formatBrl(expectedOfficialAmount)}
+              </strong>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-mono text-[11px] font-semibold text-slate-700">
+              {mapping.planCode || matchedPlan?.code || 'plan'} / {mapping.billingCycle}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Kiwify Product ID
+              </label>
+              <input
+                type="text"
+                placeholder="ID real do produto na Kiwify"
+                value={kiwifyProductId}
+                onChange={(e) => setKiwifyProductId(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Kiwify Offer ID (Único)
+              </label>
+              <input
+                type="text"
+                placeholder="ID real da oferta na Kiwify"
+                value={kiwifyOfferId}
+                onChange={(e) => setKiwifyOfferId(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-slate-900"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              URL Oficial do Checkout Kiwify (HTTPS)
+            </label>
+            <input
+              type="url"
+              placeholder="https://pay.kiwify.com.br/..."
+              value={kiwifyCheckoutUrl}
+              onChange={(e) => setKiwifyCheckoutUrl(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-slate-900"
+            />
+            <span className="text-[11px] text-slate-500 mt-1 block">
+              O NexClin anexa automaticamente os parâmetros de rastreio <code>s1</code> (intentToken), <code>sck</code> (referenceCode) e <code>email</code>.
+            </span>
+          </div>
+
+          <label className="flex items-center gap-2 p-3 rounded-xl border border-emerald-200 bg-emerald-50/50 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isActive}
+              onChange={(e) => setIsActive(e.target.checked)}
+            />
+            <span className="font-semibold text-emerald-900">
+              Oferta pronta e ativa para checkout comercial na Kiwify
+            </span>
+          </label>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Observações Operacionais (Opcional)
+            </label>
+            <input
+              type="text"
+              placeholder="Ex: Oferta trimestral com 10% OFF configurada na conta NexClin"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
+            />
+          </div>
+
+          <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isSaving}
+              className="px-4 py-2 text-slate-600 hover:text-slate-900 font-semibold"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="px-5 py-2 text-xs font-bold text-white bg-purple-700 hover:bg-purple-800 disabled:opacity-60 rounded-xl inline-flex items-center gap-1.5"
+            >
+              {isSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              )}
+              <span>{isSaving ? 'Salvando...' : 'Salvar Mapeamento Kiwify'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+interface ReconcileWebhookModalProps {
+  event: SaasPaymentWebhookEvent | null;
+  tenants: SaasAdminTenantRecord[];
+  plans: Plan[];
+  onClose: () => void;
+  onReconciled: (message: string) => Promise<void> | void;
+}
+
+export const ReconcileWebhookModal: React.FC<ReconcileWebhookModalProps> = ({
+  event,
+  tenants,
+  plans,
+  onClose,
+  onReconciled,
+}) => {
+  const paidPlans = plans.filter((p) => p.priceMonthly > 0);
+  const [organizationId, setOrganizationId] = useState('');
+  const [planId, setPlanId] = useState('');
+  const [billingCycle, setBillingCycle] = useState<'monthly' | 'quarterly' | 'yearly'>('monthly');
+  const [applyLicenseActivation, setApplyLicenseActivation] = useState(true);
+  const [notes, setNotes] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!event) return;
+    setErrorMsg(null);
+    setNotes('');
+    setApplyLicenseActivation(true);
+
+    const matchedByEmail = event.customerEmail
+      ? tenants.find(
+          (t) =>
+            t.organization.contactEmail?.toLowerCase() === event.customerEmail?.toLowerCase() ||
+            t.clinic?.email?.toLowerCase() === event.customerEmail?.toLowerCase()
+        )
+      : undefined;
+
+    setOrganizationId(
+      event.organizationId || matchedByEmail?.organization.id || tenants[0]?.organization.id || ''
+    );
+    setPlanId(paidPlans[0]?.id || '');
+    setBillingCycle('monthly');
+  }, [event, tenants]);
+
+  if (!event) return null;
+
+  const selectedPlan = paidPlans.find((p) => p.id === planId) || paidPlans[0];
+  const expectedAmountPreview = selectedPlan
+    ? calculatePlanCyclePricing(selectedPlan, billingCycle).finalPeriodAmount
+    : 0;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSaving) return;
+
+    if (!organizationId || !planId) {
+      setErrorMsg('Selecione a organização e o plano correspondente ao pagamento.');
+      return;
+    }
+
+    if (notes.trim().length < 5) {
+      setErrorMsg('Informe o motivo / evidência da conciliação manual (mínimo 5 caracteres).');
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsSaving(true);
+    try {
+      const res = await SaasAdminCloudService.reconcileWebhookEvent({
+        webhookEventId: event.id,
+        organizationId,
+        planId,
+        billingCycle,
+        applyLicenseActivation,
+        notes: notes.trim(),
+      });
+
+      if (!res.success) {
+        setErrorMsg(res.error || 'Falha ao conciliar evento webhook.');
+        return;
+      }
+
+      await onReconciled(
+        res.message || `Evento ${event.providerEventId} conciliado e auditado com sucesso.`
+      );
+      onClose();
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4 my-6">
+        <div className="flex items-start justify-between pb-3 border-b border-slate-100">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 text-amber-700" />
+              <span>Conciliação Manual de Evento Kiwify</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Vincule um webhook pendente ou com divergência à clínica correta com registro obrigatório em auditoria.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
+            aria-label="Fechar"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Payload Summary */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-amber-50/60 border border-amber-200 text-xs">
+          <div>
+            <span className="text-slate-500 block">Evento / Provider ID</span>
+            <strong className="font-mono text-slate-900 break-all">{event.providerEventId}</strong>
+          </div>
+          <div>
+            <span className="text-slate-500 block">Tipo de Evento</span>
+            <strong className="font-mono text-slate-900">{event.eventType}</strong>
+          </div>
+          <div>
+            <span className="text-slate-500 block">E-mail Pagador</span>
+            <strong className="text-slate-900 break-all">{event.customerEmail || '—'}</strong>
+          </div>
+          <div>
+            <span className="text-slate-500 block">Pedido / Oferta Kiwify</span>
+            <strong className="font-mono text-slate-900">
+              {event.kiwifyOrderId || '—'} · {event.kiwifyOfferId || '—'}
+            </strong>
+          </div>
+          <div>
+            <span className="text-slate-500 block">Valor Recebido vs. Esperado</span>
+            <strong className="font-mono tabular-nums text-slate-900">
+              {event.paidAmount !== null && event.paidAmount !== undefined
+                ? `R$ ${formatBrl(event.paidAmount)}`
+                : '—'}{' '}
+              /{' '}
+              {event.expectedAmount !== null && event.expectedAmount !== undefined
+                ? `R$ ${formatBrl(event.expectedAmount)}`
+                : '—'}
+            </strong>
+          </div>
+          <div>
+            <span className="text-slate-500 block">Motivo da Pendência</span>
+            <strong className="text-rose-800">{event.errorMessage || 'Sem detalhe'}</strong>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Organização / Clínica Alvo
+            </label>
+            <select
+              value={organizationId}
+              onChange={(e) => setOrganizationId(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-semibold text-slate-900"
+            >
+              {tenants.map((t) => (
+                <option key={t.organization.id} value={t.organization.id}>
+                  {t.clinic?.legalName || t.organization.name} ({t.organization.contactEmail || t.clinic?.email || 'sem e-mail'})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Plano Oficial</label>
+              <select
+                value={planId}
+                onChange={(e) => setPlanId(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 font-semibold"
+              >
+                {paidPlans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Periodicidade</label>
+              <select
+                value={billingCycle}
+                onChange={(e) =>
+                  setBillingCycle(e.target.value as 'monthly' | 'quarterly' | 'yearly')
+                }
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-slate-900 font-semibold"
+              >
+                <option value="monthly">Mensal</option>
+                <option value="quarterly">Trimestral</option>
+                <option value="yearly">Anual</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Valor do Ciclo</label>
+              <div className="px-3 py-2 border border-slate-200 rounded-lg bg-slate-50 font-mono font-bold text-slate-900 tabular-nums">
+                R$ {formatBrl(expectedAmountPreview)}
+              </div>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 p-3 rounded-xl border border-emerald-200 bg-emerald-50/50 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={applyLicenseActivation}
+              onChange={(e) => setApplyLicenseActivation(e.target.checked)}
+            />
+            <span className="font-semibold text-emerald-900">
+              Aplicar liberação imediata da licença (ATIVA) e quitar fatura correspondente
+            </span>
+          </label>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Justificativa da Conciliação (Obrigatória · Auditoria)
+            </label>
+            <input
+              type="text"
+              required
+              minLength={5}
+              placeholder="Ex: Cliente pagou com e-mail pessoal diferente do cadastro da clínica"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-slate-900"
+            />
+          </div>
+
+          <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isSaving}
+              className="px-4 py-2 text-slate-600 hover:text-slate-900 font-semibold"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="px-5 py-2 text-xs font-bold text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-60 rounded-xl inline-flex items-center gap-1.5"
+            >
+              {isSaving ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5" />
+              )}
+              <span>{isSaving ? 'Conciliando...' : 'Conciliar Evento com Auditoria'}</span>
             </button>
           </div>
         </form>

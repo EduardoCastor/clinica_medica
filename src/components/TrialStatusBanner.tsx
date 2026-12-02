@@ -35,6 +35,8 @@ export const TrialStatusBanner: React.FC<TrialStatusBannerProps> = ({
   const shouldRender =
     licenseState.isTrial ||
     licenseState.isBlockedForWrites ||
+    licenseState.isInGracePeriod ||
+    licenseState.isCancelledWithRemainingAccess ||
     licenseState.licenseStatus === 'PAGAMENTO_PENDENTE' ||
     showOnboardingButton;
 
@@ -47,7 +49,7 @@ export const TrialStatusBanner: React.FC<TrialStatusBannerProps> = ({
       licenseState.licenseStatus === 'TESTE_EXPIRADO'
         ? 'Período de teste gratuito encerrado'
         : licenseState.licenseStatus === 'INADIMPLENTE'
-        ? 'Assinatura com pagamento em atraso'
+        ? 'Assinatura com pagamento em atraso (prazo de tolerância expirado)'
         : licenseState.licenseStatus === 'CANCELADA'
         ? 'Assinatura cancelada'
         : 'Licença temporariamente suspensa';
@@ -78,6 +80,52 @@ export const TrialStatusBanner: React.FC<TrialStatusBannerProps> = ({
     );
   }
 
+  if (licenseState.isInGracePeriod) {
+    return (
+      <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2.5 print:hidden">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-start sm:items-center gap-2 text-amber-950">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+            <span>
+              <strong>Pagamento da assinatura em atraso.</strong> O acesso completo continua liberado em período de tolerância até{' '}
+              <strong className="tabular-nums">{licenseState.formattedGraceEndsAt || licenseState.formattedEndsAt}</strong>; após esse prazo o sistema entrará em modo leitura sem perda de dados.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenUpgradeModal}
+            className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            Regularizar Pagamento
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (licenseState.isCancelledWithRemainingAccess) {
+    return (
+      <div className="bg-slate-100 border-b border-slate-300 px-4 sm:px-6 py-2.5 print:hidden">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-start sm:items-center gap-2 text-slate-800">
+            <CalendarClock className="w-4 h-4 text-slate-700 shrink-0 mt-0.5 sm:mt-0" />
+            <span>
+              <strong>Assinatura cancelada.</strong> Seu acesso já pago permanece preservado até o fim do ciclo em{' '}
+              <strong className="tabular-nums">{licenseState.formattedEndsAt}</strong>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenUpgradeModal}
+            className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
+          >
+            Reativar Assinatura
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (licenseState.licenseStatus === 'PAGAMENTO_PENDENTE') {
     return (
       <div className="bg-sky-50 border-b border-sky-200 px-4 sm:px-6 py-2 print:hidden">
@@ -85,7 +133,7 @@ export const TrialStatusBanner: React.FC<TrialStatusBannerProps> = ({
           <div className="flex items-center gap-2 text-sky-900">
             <AlertTriangle className="w-4 h-4 text-sky-700 shrink-0" />
             <span>
-              <strong>Pagamento pendente de confirmação.</strong> Assim que o gateway confirmar o pagamento da fatura, sua licença será marcada como Ativa.
+              <strong>Pagamento pendente de confirmação.</strong> Assim que a Kiwify confirmar o pagamento da fatura, sua licença será marcada como Ativa automaticamente.
             </span>
           </div>
           <button

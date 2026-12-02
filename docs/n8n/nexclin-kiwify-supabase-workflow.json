@@ -1,0 +1,232 @@
+{
+  "name": "NexClin - Kiwify - Supabase via n8n",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "kiwify/nexclin",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "b6d6d26d-5a1e-4d40-9b81-22c81c2b9a01",
+      "name": "Kiwify Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "nexclin-kiwify-webhook"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first();\nconst inputJson = item.json || {};\nconst headers = inputJson.headers || {};\n\nconst normalizedHeaders = {};\nfor (const [k, v] of Object.entries(headers)) {\n  normalizedHeaders[String(k).toLowerCase()] = typeof v === 'string' ? v : String(v ?? '');\n}\n\nlet rawBody = '';\nif (item.binary && item.binary.data && item.binary.data.data) {\n  rawBody = Buffer.from(item.binary.data.data, 'base64').toString('utf8');\n} else if (typeof inputJson.rawBody === 'string') {\n  rawBody = inputJson.rawBody;\n} else if (inputJson.body !== undefined) {\n  rawBody = typeof inputJson.body === 'string' ? inputJson.body : JSON.stringify(inputJson.body);\n} else {\n  rawBody = JSON.stringify(inputJson);\n}\n\nlet parsedBody = inputJson.body;\nif (!parsedBody && typeof rawBody === 'string' && rawBody.trim().startsWith('{')) {\n  try {\n    parsedBody = JSON.parse(rawBody);\n  } catch {\n    parsedBody = inputJson;\n  }\n}\n\nconst kiwifySignature =\n  normalizedHeaders['x-kiwify-signature'] ||\n  normalizedHeaders['x-signature'] ||\n  (parsedBody && typeof parsedBody.signature === 'string' ? parsedBody.signature : '') ||\n  '';\n\nreturn [\n  {\n    json: {\n      rawBody,\n      body: parsedBody || inputJson,\n      headers: normalizedHeaders,\n      kiwifySignature,\n      forwardedBy: 'n8n',\n      receivedAt: new Date().toISOString()\n    }\n  }\n];"
+      },
+      "id": "d21d8b5f-61d7-4f88-8b2f-723a98d6e102",
+      "name": "Normalize Kiwify Envelope",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://knmzzndugadmklzzgtaa.supabase.co/functions/v1/nexclin-kiwify-ingest",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-nexclin-webhook-secret",
+              "value": "={{ $env.NEXCLIN_KIWIFY_INGEST_SECRET }}"
+            },
+            {
+              "name": "x-kiwify-signature",
+              "value": "={{ $json.kiwifySignature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ rawBody: $json.rawBody, body: $json.body, headers: $json.headers, forwardedBy: $json.forwardedBy, receivedAt: $json.receivedAt }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "e480a712-90f3-4d91-8a15-4a20de9b5c03",
+      "name": "Forward to Supabase Edge Function",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a7f2c4e1-9311-41b4-882e-5f34f82e1201",
+              "leftValue": "={{ Number($json.statusCode || 0) }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            },
+            {
+              "id": "a7f2c4e1-9311-41b4-882e-5f34f82e1202",
+              "leftValue": "={{ Number($json.statusCode || 0) }}",
+              "rightValue": 300,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "9f38b41c-1d24-4b75-b2e9-91c2a70a8304",
+      "name": "Verify Supabase Ingest HTTP 2xx",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, forwarded: true, supabaseStatus: $json.statusCode, result: $json.body }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "c394f7b1-b867-420e-9aa1-5b9d12490b05",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, forwarded: false, supabaseStatus: $json.statusCode || 500, detail: $json.body || $json.error || 'Supabase ingest rejected or failed' }) }}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "id": "519c2784-0c8a-4e21-9b34-a9e8b32b8f06",
+      "name": "Respond 500 Error for Retry",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "Kiwify Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Kiwify Envelope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Kiwify Envelope": {
+      "main": [
+        [
+          {
+            "node": "Forward to Supabase Edge Function",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forward to Supabase Edge Function": {
+      "main": [
+        [
+          {
+            "node": "Verify Supabase Ingest HTTP 2xx",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Supabase Ingest HTTP 2xx": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 500 Error for Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "1.0.0",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "NexClin"
+    },
+    {
+      "name": "Kiwify"
+    },
+    {
+      "name": "Billing"
+    }
+  ]
+}

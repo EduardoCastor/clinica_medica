@@ -23,11 +23,16 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  BillingCycle,
   LicenseStatus,
   Plan,
   SaasAuditLog,
+  SaasCheckoutIntent,
   SaasInvoice,
   SaasInvoiceStatus,
+  SaasKiwifyPlanMapping,
+  SaasPaymentWebhookEvent,
+  WebhookProcessingStatus,
 } from '../../types';
 import {
   SaasAdminCloudService,
@@ -44,10 +49,12 @@ import { getSupabaseCredentials } from '../../services/supabaseClient';
 import { useAuth } from '../../contexts/AuthContext';
 import { DomainsManagement } from './DomainsManagement';
 import {
+  KiwifyMappingModal,
   ManualPaymentModal,
   OrganizationDetailModal,
   PlanDeleteConfirmModal,
   PlanEditorModal,
+  ReconcileWebhookModal,
 } from './SaasAdminModals';
 
 interface SaasAdminDashboardProps {
@@ -96,6 +103,9 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
   const [tenants, setTenants] = useState<SaasAdminTenantRecord[]>([]);
   const [invoices, setInvoices] = useState<SaasInvoice[]>([]);
   const [auditLogs, setAuditLogs] = useState<SaasAuditLog[]>([]);
+  const [kiwifyMappings, setKiwifyMappings] = useState<SaasKiwifyPlanMapping[]>([]);
+  const [checkoutIntents, setCheckoutIntents] = useState<SaasCheckoutIntent[]>([]);
+  const [webhookEvents, setWebhookEvents] = useState<SaasPaymentWebhookEvent[]>([]);
 
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -107,8 +117,14 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
   const [overviewStatusFilter, setOverviewStatusFilter] = useState<LicenseFilter>('ALL');
   const [orgSearch, setOrgSearch] = useState('');
   const [orgStatusFilter, setOrgStatusFilter] = useState<LicenseFilter>('ALL');
+  const [orgPlanFilter, setOrgPlanFilter] = useState<string>('ALL');
+  const [orgCycleFilter, setOrgCycleFilter] = useState<'ALL' | BillingCycle>('ALL');
   const [licenseFilter, setLicenseFilter] = useState<LicenseFilter>('ALL');
+  const [licensePlanFilter, setLicensePlanFilter] = useState<string>('ALL');
+  const [licenseCycleFilter, setLicenseCycleFilter] = useState<'ALL' | BillingCycle>('ALL');
+  const [billingSubTab, setBillingSubTab] = useState<'invoices' | 'mappings' | 'intents' | 'webhooks'>('invoices');
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'ALL' | SaasInvoiceStatus>('ALL');
+  const [webhookStatusFilter, setWebhookStatusFilter] = useState<'ALL' | WebhookProcessingStatus>('ALL');
   const [auditSearch, setAuditSearch] = useState('');
 
   // Modals
@@ -118,6 +134,8 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
   const [selectedTenant, setSelectedTenant] = useState<SaasAdminTenantRecord | null>(null);
   const [manualPaymentInvoice, setManualPaymentInvoice] = useState<SaasInvoice | null>(null);
   const [isManualPaymentOpen, setIsManualPaymentOpen] = useState(false);
+  const [editingMapping, setEditingMapping] = useState<SaasKiwifyPlanMapping | null>(null);
+  const [reconcilingEvent, setReconcilingEvent] = useState<SaasPaymentWebhookEvent | null>(null);
 
   // Platform Super Admin Identity Separation & Transfer state
   const [transferStatus, setTransferStatus] = useState<SuperAdminTransferStatusResult | null>(null);
@@ -138,6 +156,9 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
     setTenants(res.data.tenants);
     setInvoices(res.data.invoices);
     setAuditLogs(res.data.auditLogs);
+    setKiwifyMappings(res.data.kiwifyMappings || []);
+    setCheckoutIntents(res.data.checkoutIntents || []);
+    setWebhookEvents(res.data.webhookEvents || []);
     setIsLoading(false);
     return true;
   }, []);
@@ -310,6 +331,14 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
       } else if (orgStatusFilter !== 'ALL') {
         if (t.licenseState.licenseStatus !== orgStatusFilter) return false;
       }
+      if (orgPlanFilter !== 'ALL') {
+        const orgPlanCode = t.plan?.code || t.organization.planId;
+        if (orgPlanCode !== orgPlanFilter && t.organization.planId !== orgPlanFilter) return false;
+      }
+      if (orgCycleFilter !== 'ALL') {
+        const cycle = t.organization.billingCycle || 'trial';
+        if (cycle !== orgCycleFilter) return false;
+      }
       if (!q) return true;
       const haystack = [
         t.organization.name,
@@ -319,23 +348,33 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
         t.clinic?.legalName,
         t.clinic?.tradeName,
         t.clinic?.documentNumber,
+        t.subscription?.externalSubscriptionId,
       ]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [enrichedTenants, orgSearch, orgStatusFilter]);
+  }, [enrichedTenants, orgSearch, orgStatusFilter, orgPlanFilter, orgCycleFilter]);
 
   const filteredLicenses = useMemo(() => {
     return enrichedTenants.filter((t) => {
-      if (licenseFilter === 'ALL') return true;
       if (licenseFilter === 'EXPIRING_SOON') {
-        return t.licenseState.isTrialActive && t.licenseState.daysRemaining <= 3;
+        if (!(t.licenseState.isTrialActive && t.licenseState.daysRemaining <= 3)) return false;
+      } else if (licenseFilter !== 'ALL') {
+        if (t.licenseState.licenseStatus !== licenseFilter) return false;
       }
-      return t.licenseState.licenseStatus === licenseFilter;
+      if (licensePlanFilter !== 'ALL') {
+        const orgPlanCode = t.plan?.code || t.organization.planId;
+        if (orgPlanCode !== licensePlanFilter && t.organization.planId !== licensePlanFilter) return false;
+      }
+      if (licenseCycleFilter !== 'ALL') {
+        const cycle = t.organization.billingCycle || 'trial';
+        if (cycle !== licenseCycleFilter) return false;
+      }
+      return true;
     });
-  }, [enrichedTenants, licenseFilter]);
+  }, [enrichedTenants, licenseFilter, licensePlanFilter, licenseCycleFilter]);
 
   const filteredInvoices = useMemo(() => {
     return invoices.filter((inv) => {
@@ -343,6 +382,69 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
       return isInsidePeriod(inv.paidAt || inv.createdAt, periodFilter);
     });
   }, [invoices, invoiceStatusFilter, periodFilter]);
+
+  const filteredWebhookEvents = useMemo(() => {
+    if (webhookStatusFilter === 'ALL') return webhookEvents;
+    return webhookEvents.filter((evt) => evt.processingStatus === webhookStatusFilter);
+  }, [webhookEvents, webhookStatusFilter]);
+
+  const unreconciledEventsCount = useMemo(
+    () =>
+      webhookEvents.filter(
+        (evt) =>
+          evt.processingStatus === 'unreconciled' ||
+          evt.reconciliationStatus === 'unreconciled'
+      ).length,
+    [webhookEvents]
+  );
+
+  // Garante visualização das 6 combinações Plano Pago x Periodicidade para configuração Kiwify
+  const resolvedKiwifyMappings = useMemo(() => {
+    const paidPlans = plans.filter((p) => p.priceMonthly > 0 && p.code !== 'trial');
+    const cycles: Array<'monthly' | 'quarterly' | 'yearly'> = ['monthly', 'quarterly', 'yearly'];
+    const mapByKey = new Map<string, SaasKiwifyPlanMapping>();
+
+    for (const m of kiwifyMappings) {
+      mapByKey.set(`${m.planId}:${m.billingCycle}`, m);
+    }
+
+    const result: SaasKiwifyPlanMapping[] = [];
+    for (const plan of paidPlans) {
+      for (const cycle of cycles) {
+        const key = `${plan.id}:${cycle}`;
+        const existing = mapByKey.get(key);
+        const calc = calculatePlanCyclePricing(plan, cycle);
+        if (existing) {
+          result.push({
+            ...existing,
+            planCode: existing.planCode || plan.code,
+            planName: existing.planName || plan.name,
+            expectedAmount: calc.finalPeriodAmount,
+          });
+        } else {
+          result.push({
+            id: `pending-${plan.id}-${cycle}`,
+            planId: plan.id,
+            planCode: plan.code,
+            planName: plan.name,
+            billingCycle: cycle,
+            kiwifyProductId: null,
+            kiwifyOfferId: null,
+            kiwifyCheckoutUrl: null,
+            expectedAmount: calc.finalPeriodAmount,
+            isActive: false,
+            notes: null,
+          });
+        }
+      }
+    }
+    return result;
+  }, [plans, kiwifyMappings]);
+
+  const activeKiwifyMappingsCount = useMemo(
+    () => resolvedKiwifyMappings.filter((m) => m.isActive && m.kiwifyOfferId && m.kiwifyCheckoutUrl).length,
+    [resolvedKiwifyMappings]
+  );
 
   const filteredAuditLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -424,15 +526,22 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
 
   const { url: supabaseUrl } = getSupabaseCredentials();
   const webhookEndpoint = supabaseUrl
-    ? `${supabaseUrl}/functions/v1/saas-payment-webhook`
-    : 'https://<seu-projeto>.supabase.co/functions/v1/saas-payment-webhook';
+    ? `${supabaseUrl}/functions/v1/nexclin-kiwify-ingest`
+    : 'https://knmzzndugadmklzzgtaa.supabase.co/functions/v1/nexclin-kiwify-ingest';
 
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'overview', label: 'Dashboard Geral', icon: LayoutDashboard },
     { id: 'organizations', label: 'Organizações / Clientes', icon: Building2 },
     { id: 'licenses', label: 'Licenças', icon: KeyRound },
     { id: 'plans', label: 'Planos e Preços', icon: Sparkles },
-    { id: 'billing', label: 'Financeiro & Pagamentos', icon: CreditCard },
+    {
+      id: 'billing',
+      label:
+        unreconciledEventsCount > 0
+          ? `Financeiro & Kiwify (${unreconciledEventsCount})`
+          : 'Financeiro & Kiwify',
+      icon: CreditCard,
+    },
     { id: 'audit', label: 'Histórico & Auditoria', icon: ClipboardList },
     { id: 'domains', label: 'Domínios & Sites', icon: Globe },
     { id: 'team', label: 'Super Admin SaaS', icon: Users },
@@ -742,33 +851,60 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
       {/* TAB 2: ORGANIZAÇÕES / CLIENTES */}
       {activeTab === 'organizations' && (
         <div className="space-y-4">
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-xs">
-            <div className="relative flex-1 max-w-md">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="relative flex-1 min-w-[240px] max-w-md">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
-                placeholder="Buscar por clínica, responsável, e-mail ou CNPJ..."
+                placeholder="Buscar por clínica, responsável, e-mail, CNPJ ou assinatura..."
                 value={orgSearch}
                 onChange={(e) => setOrgSearch(e.target.value)}
                 className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl"
               />
             </div>
 
-            <select
-              value={orgStatusFilter}
-              onChange={(e) => setOrgStatusFilter(e.target.value as LicenseFilter)}
-              className="px-3 py-2 border border-slate-300 rounded-xl bg-white font-semibold text-slate-800"
-            >
-              <option value="ALL">Todos os status ({enrichedTenants.length})</option>
-              <option value="ATIVA">Assinatura Ativa</option>
-              <option value="TESTE_ATIVO">Teste Ativo</option>
-              <option value="EXPIRING_SOON">Teste Vencendo (&le; 3 dias)</option>
-              <option value="TESTE_EXPIRADO">Teste Expirado</option>
-              <option value="PAGAMENTO_PENDENTE">Pagamento Pendente</option>
-              <option value="INADIMPLENTE">Inadimplente</option>
-              <option value="SUSPENSA">Suspensa</option>
-              <option value="CANCELADA">Cancelada</option>
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={orgPlanFilter}
+                onChange={(e) => setOrgPlanFilter(e.target.value)}
+                className="px-3 py-2 border border-slate-300 rounded-xl bg-white font-semibold text-slate-800"
+              >
+                <option value="ALL">Todos os planos</option>
+                {plans.map((p) => (
+                  <option key={p.id} value={p.code}>
+                    Plano: {p.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={orgCycleFilter}
+                onChange={(e) => setOrgCycleFilter(e.target.value as 'ALL' | BillingCycle)}
+                className="px-3 py-2 border border-slate-300 rounded-xl bg-white font-semibold text-slate-800"
+              >
+                <option value="ALL">Todas periodicidades</option>
+                <option value="trial">Trial (10 dias)</option>
+                <option value="monthly">Mensal</option>
+                <option value="quarterly">Trimestral</option>
+                <option value="yearly">Anual</option>
+              </select>
+
+              <select
+                value={orgStatusFilter}
+                onChange={(e) => setOrgStatusFilter(e.target.value as LicenseFilter)}
+                className="px-3 py-2 border border-slate-300 rounded-xl bg-white font-semibold text-slate-800"
+              >
+                <option value="ALL">Todos os status ({enrichedTenants.length})</option>
+                <option value="ATIVA">Assinatura Ativa</option>
+                <option value="TESTE_ATIVO">Teste Ativo</option>
+                <option value="EXPIRING_SOON">Teste Vencendo (&le; 3 dias)</option>
+                <option value="TESTE_EXPIRADO">Teste Expirado</option>
+                <option value="PAGAMENTO_PENDENTE">Pagamento Pendente</option>
+                <option value="INADIMPLENTE">Inadimplente</option>
+                <option value="SUSPENSA">Suspensa</option>
+                <option value="CANCELADA">Cancelada</option>
+              </select>
+            </div>
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
@@ -778,9 +914,9 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                     <th className="py-3 px-4">Organização / Clínica</th>
                     <th className="py-3 px-4">Responsável & Contato</th>
-                    <th className="py-3 px-4">Plano / Ciclo</th>
+                    <th className="py-3 px-4">Plano / Periodicidade</th>
                     <th className="py-3 px-4">Licença</th>
-                    <th className="py-3 px-4">Cadastro / Expiração</th>
+                    <th className="py-3 px-4">Cadastro / Vencimento</th>
                     <th className="py-3 px-4">Último Acesso</th>
                     <th className="py-3 px-4 text-right">Ações</th>
                   </tr>
@@ -818,6 +954,9 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
                           </div>
                           <div className="text-[11px] text-slate-500 uppercase font-mono">
                             {t.organization.billingCycle || 'trial'}
+                            {t.subscription?.externalSubscriptionId
+                              ? ` · Kiwify ${t.subscription.externalSubscriptionId}`
+                              : ''}
                           </div>
                         </td>
                         <td className="py-3 px-4">
@@ -874,33 +1013,62 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
       {/* TAB 3: LICENÇAS */}
       {activeTab === 'licenses' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-1.5 p-2 bg-white rounded-2xl border border-slate-200 text-xs">
-            {(
-              [
-                { id: 'ALL', label: 'Todas' },
-                { id: 'ATIVA', label: 'Ativas' },
-                { id: 'TESTE_ATIVO', label: 'Em teste' },
-                { id: 'EXPIRING_SOON', label: 'Próx. vencimento (<=3d)' },
-                { id: 'TESTE_EXPIRADO', label: 'Expiradas' },
-                { id: 'PAGAMENTO_PENDENTE', label: 'Pgto. pendente' },
-                { id: 'INADIMPLENTE', label: 'Inadimplentes' },
-                { id: 'SUSPENSA', label: 'Suspensas' },
-                { id: 'CANCELADA', label: 'Canceladas' },
-              ] as Array<{ id: LicenseFilter; label: string }>
-            ).map((pill) => (
-              <button
-                key={pill.id}
-                type="button"
-                onClick={() => setLicenseFilter(pill.id)}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap ${
-                  licenseFilter === pill.id
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-white rounded-2xl border border-slate-200 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'ALL', label: 'Todas' },
+                  { id: 'ATIVA', label: 'Ativas' },
+                  { id: 'TESTE_ATIVO', label: 'Em teste' },
+                  { id: 'EXPIRING_SOON', label: 'Próx. vencimento (<=3d)' },
+                  { id: 'TESTE_EXPIRADO', label: 'Expiradas' },
+                  { id: 'PAGAMENTO_PENDENTE', label: 'Pgto. pendente' },
+                  { id: 'INADIMPLENTE', label: 'Inadimplentes' },
+                  { id: 'SUSPENSA', label: 'Suspensas' },
+                  { id: 'CANCELADA', label: 'Canceladas' },
+                ] as Array<{ id: LicenseFilter; label: string }>
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setLicenseFilter(pill.id)}
+                  className={`px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+                    licenseFilter === pill.id
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={licensePlanFilter}
+                onChange={(e) => setLicensePlanFilter(e.target.value)}
+                className="px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-semibold text-slate-800"
               >
-                {pill.label}
-              </button>
-            ))}
+                <option value="ALL">Todos os planos</option>
+                {plans.map((p) => (
+                  <option key={p.id} value={p.code}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={licenseCycleFilter}
+                onChange={(e) => setLicenseCycleFilter(e.target.value as 'ALL' | BillingCycle)}
+                className="px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-semibold text-slate-800"
+              >
+                <option value="ALL">Todas periodicidades</option>
+                <option value="trial">Trial</option>
+                <option value="monthly">Mensal</option>
+                <option value="quarterly">Trimestral</option>
+                <option value="yearly">Anual</option>
+              </select>
+            </div>
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
@@ -908,12 +1076,12 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <th className="py-3 px-4">Organização</th>
-                    <th className="py-3 px-4">Plano & Ciclo</th>
-                    <th className="py-3 px-4">Status da Licença</th>
-                    <th className="py-3 px-4">Dias Restantes</th>
-                    <th className="py-3 px-4">Último Pagamento</th>
-                    <th className="py-3 px-4">Próximo Vencimento</th>
+                    <th className="py-3 px-4">Organização / Responsável</th>
+                    <th className="py-3 px-4">Plano & Periodicidade</th>
+                    <th className="py-3 px-4">Valor / Desconto</th>
+                    <th className="py-3 px-4">Situação</th>
+                    <th className="py-3 px-4">Ciclo & Vencimento</th>
+                    <th className="py-3 px-4">Kiwify / Último Pagamento</th>
                     <th className="py-3 px-4 text-right">Ações</th>
                   </tr>
                 </thead>
@@ -925,51 +1093,112 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    filteredLicenses.map((t) => (
-                      <tr key={t.organization.id} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-bold text-slate-900">
-                          {t.clinic?.tradeName || t.organization.name}
-                        </td>
-                        <td className="py-3 px-4">
-                          {t.plan?.name || '—'} ·{' '}
-                          <span className="font-mono uppercase text-[11px] text-slate-500">
-                            {t.organization.billingCycle || 'trial'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
-                              STATUS_STYLE_MAP[t.licenseState.licenseStatus]
-                            }`}
-                          >
-                            {t.licenseState.badgeLabel}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 tabular-nums font-semibold">
-                          <span className="inline-flex items-center gap-1">
-                            <CalendarClock className="w-3.5 h-3.5 text-slate-400" />
-                            <span>{t.licenseState.daysRemaining}d</span>
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 tabular-nums text-slate-600">
-                          {t.lastPaidAt
-                            ? new Date(t.lastPaidAt).toLocaleDateString('pt-BR')
-                            : 'Sem pagamento'}
-                        </td>
-                        <td className="py-3 px-4 tabular-nums text-slate-700">
-                          {t.licenseState.formattedEndsAt}
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedTenant(t)}
-                            className="px-3 py-1 bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 font-semibold rounded-lg"
-                          >
-                            Alterar Licença / Prazo
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                    filteredLicenses.map((t) => {
+                      const sub = t.subscription;
+                      const cycle = t.organization.billingCycle || 'trial';
+                      const pricing =
+                        t.plan && cycle !== 'trial'
+                          ? calculatePlanCyclePricing(t.plan, cycle)
+                          : null;
+                      const chargedAmount =
+                        sub && sub.finalCycleAmount > 0
+                          ? sub.finalCycleAmount
+                          : pricing?.finalPeriodAmount ?? 0;
+                      const grossAmount = pricing?.fullPeriodAmount ?? chargedAmount;
+                      const discountPct =
+                        sub && sub.discountPercent > 0
+                          ? sub.discountPercent
+                          : pricing?.discountPercent ?? 0;
+
+                      return (
+                        <tr key={t.organization.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900">
+                              {t.clinic?.tradeName || t.organization.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {t.organization.responsibleName || '—'} ·{' '}
+                              {t.organization.contactEmail || t.clinic?.email || '—'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-slate-900">
+                              {t.plan?.name || '—'}
+                            </div>
+                            <span className="font-mono uppercase text-[11px] text-slate-500">
+                              {cycle}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 tabular-nums">
+                            {cycle === 'trial' || chargedAmount <= 0 ? (
+                              <span className="text-slate-500">Gratuito (R$ 0,00)</span>
+                            ) : (
+                              <div>
+                                <div className="font-bold text-slate-900">
+                                  R$ {formatBrl(chargedAmount)}
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  {discountPct > 0
+                                    ? `Bruto R$ ${formatBrl(grossAmount)} · ${discountPct}% OFF`
+                                    : 'Sem desconto'}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap ${
+                                STATUS_STYLE_MAP[t.licenseState.licenseStatus]
+                              }`}
+                            >
+                              {t.licenseState.badgeLabel}
+                            </span>
+                            {t.licenseState.isInGracePeriod && t.licenseState.formattedGraceEndsAt && (
+                              <span className="block text-[10px] text-amber-700 font-semibold mt-0.5">
+                                Carência até {t.licenseState.formattedGraceEndsAt}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 tabular-nums text-slate-700">
+                            <div>
+                              Início:{' '}
+                              {sub?.currentPeriodStart
+                                ? new Date(sub.currentPeriodStart).toLocaleDateString('pt-BR')
+                                : new Date(
+                                    t.organization.trialStartedAt || t.organization.createdAt
+                                  ).toLocaleDateString('pt-BR')}
+                            </div>
+                            <div className="text-[11px] text-slate-600 flex items-center gap-1">
+                              <CalendarClock className="w-3 h-3 text-slate-400" />
+                              <span>
+                                Vence: {t.licenseState.formattedEndsAt} ({t.licenseState.daysRemaining}d)
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-[11px] text-slate-600">
+                            <div className="font-mono text-slate-800">
+                              {sub?.externalSubscriptionId || 'Sem assinatura externa'}
+                            </div>
+                            <div>
+                              {t.lastPaidAt
+                                ? `Pago ${new Date(t.lastPaidAt).toLocaleDateString('pt-BR')} (${
+                                    sub?.paymentProvider || 'manual/kiwify'
+                                  })`
+                                : 'Sem pagamento confirmado'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedTenant(t)}
+                              className="px-3 py-1 bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 font-semibold rounded-lg whitespace-nowrap"
+                            >
+                              Alterar Licença / Prazo
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1133,18 +1362,18 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
         </div>
       )}
 
-      {/* TAB 5: FINANCEIRO & PAGAMENTOS */}
+      {/* TAB 5: FINANCEIRO & KIWIFY */}
       {activeTab === 'billing' && (
         <div className="space-y-5">
-          {/* Kiwify / Gateway Integration Readiness Card */}
+          {/* Kiwify / n8n / Edge Integration Card */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 text-xs">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">
-                  Integração Gateway de Pagamentos (Kiwify / Webhook Seguro)
+                  Integração Kiwify → n8n → Supabase Edge Function
                 </h2>
                 <p className="text-slate-600">
-                  Recebe confirmações reais de pagamento via assinatura criptográfica HMAC-SHA256 em Edge Function dedicada, com bloqueio fail-closed até confirmação oficial do formato do gateway e sem ativar licenças sem validação transacional.
+                  Recebe eventos transacionais da Kiwify encaminhados pelo n8n, valida o segredo privado do gateway e aplica idempotência, trava de valor/oferta e atualização automática de licenças diretamente no banco.
                 </p>
               </div>
               <button
@@ -1161,132 +1390,514 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
             </div>
 
             <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
-              <div className="font-semibold text-slate-700">Endpoint de Webhook:</div>
+              <div className="font-semibold text-slate-700">
+                Endpoint de Ingestão (n8n → Supabase Edge Function):
+              </div>
               <div className="font-mono text-[11px] text-slate-900 break-all">
                 {webhookEndpoint}
               </div>
               <div className="text-[11px] text-slate-500">
-                Variáveis de servidor requeridas nas Edge Functions: <code>KIWIFY_WEBHOOK_SECRET</code>, <code>PAYMENT_WEBHOOK_SIGNATURE_CONFIRMED=true</code> (após homologar assinatura HMAC oficial) e <code>KIWIFY_CHECKOUT_BASE_URL</code>.
+                Secrets de servidor requeridos nas Edge Functions: <code>NEXCLIN_KIWIFY_INGEST_SECRET</code>, <code>KIWIFY_WEBHOOK_SECRET</code> e <code>KIWIFY_SIGNATURE_ENFORCED</code>. Configure os IDs reais das 6 ofertas abaixo em <strong>Mapeamento Kiwify</strong>.
               </div>
+            </div>
+
+            {/* Sub-tabs Financeiro & Kiwify */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setBillingSubTab('invoices')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition-colors ${
+                  billingSubTab === 'invoices'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Faturas & Cobranças ({filteredInvoices.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setBillingSubTab('mappings')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition-colors ${
+                  billingSubTab === 'mappings'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Mapeamento Kiwify ({activeKiwifyMappingsCount}/{resolvedKiwifyMappings.length || 6})
+              </button>
+              <button
+                type="button"
+                onClick={() => setBillingSubTab('intents')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition-colors ${
+                  billingSubTab === 'intents'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Intenções de Checkout ({checkoutIntents.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setBillingSubTab('webhooks')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition-colors inline-flex items-center gap-1.5 ${
+                  billingSubTab === 'webhooks'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <span>Eventos Webhook Kiwify ({webhookEvents.length})</span>
+                {unreconciledEventsCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] font-extrabold">
+                    {unreconciledEventsCount} pendente(s)
+                  </span>
+                )}
+              </button>
             </div>
           </div>
 
-          {/* Invoice Filters & Table */}
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-            <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <h3 className="font-bold text-slate-900">
-                Faturas & Cobranças SaaS ({filteredInvoices.length})
-              </h3>
-              <select
-                value={invoiceStatusFilter}
-                onChange={(e) =>
-                  setInvoiceStatusFilter(e.target.value as 'ALL' | SaasInvoiceStatus)
-                }
-                className="px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-semibold"
-              >
-                <option value="ALL">Todos os status</option>
-                <option value="paid">Pagas (Confirmadas)</option>
-                <option value="pending">Pendentes</option>
-                <option value="overdue">Em atraso</option>
-                <option value="cancelled">Canceladas</option>
-                <option value="refunded">Estornadas</option>
-              </select>
-            </div>
+          {/* SUB-TAB 5.1: FATURAS */}
+          {billingSubTab === 'invoices' && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <h3 className="font-bold text-slate-900">
+                  Faturas & Cobranças SaaS ({filteredInvoices.length})
+                </h3>
+                <select
+                  value={invoiceStatusFilter}
+                  onChange={(e) =>
+                    setInvoiceStatusFilter(e.target.value as 'ALL' | SaasInvoiceStatus)
+                  }
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-semibold"
+                >
+                  <option value="ALL">Todos os status</option>
+                  <option value="paid">Pagas (Confirmadas)</option>
+                  <option value="pending">Pendentes</option>
+                  <option value="overdue">Em atraso</option>
+                  <option value="cancelled">Canceladas</option>
+                  <option value="refunded">Estornadas</option>
+                </select>
+              </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <th className="py-3 px-4">Referência</th>
-                    <th className="py-3 px-4">Organização</th>
-                    <th className="py-3 px-4">Plano / Ciclo</th>
-                    <th className="py-3 px-4">Valor</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4">Pagamento / Motivo</th>
-                    <th className="py-3 px-4 text-right">Ações</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredInvoices.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-10 text-center text-slate-400">
-                        Nenhuma fatura registrada no período selecionado.
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                      <th className="py-3 px-4">Referência / Pedido Kiwify</th>
+                      <th className="py-3 px-4">Organização</th>
+                      <th className="py-3 px-4">Plano / Ciclo</th>
+                      <th className="py-3 px-4">Bruto / Desconto / Cobrado</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4">Pagamento / Forma / Provedor</th>
+                      <th className="py-3 px-4 text-right">Ações</th>
                     </tr>
-                  ) : (
-                    filteredInvoices.map((inv) => (
-                      <tr key={inv.id} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-mono font-semibold text-slate-800">
-                          {inv.referenceCode}
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredInvoices.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-slate-400">
+                          Nenhuma fatura registrada no período selecionado.
                         </td>
+                      </tr>
+                    ) : (
+                      filteredInvoices.map((inv) => (
+                        <tr key={inv.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4">
+                            <div className="font-mono font-semibold text-slate-800">
+                              {inv.referenceCode}
+                            </div>
+                            {inv.externalOrderId && (
+                              <div className="text-[11px] font-mono text-slate-500">
+                                Order: {inv.externalOrderId}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-bold text-slate-900">
+                            {inv.organizationName || inv.organizationId}
+                          </td>
+                          <td className="py-3 px-4">
+                            {inv.planName || '—'} ·{' '}
+                            <span className="font-mono uppercase text-[11px] text-slate-500">
+                              {inv.billingCycle}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 tabular-nums">
+                            <div className="font-bold text-slate-900">
+                              R$ {formatBrl(inv.finalAmount)}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {inv.discountPercent > 0
+                                ? `Bruto R$ ${formatBrl(inv.grossAmount)} (${inv.discountPercent}% OFF)`
+                                : 'Sem desconto'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                                inv.status === 'paid'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : inv.status === 'overdue'
+                                  ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                  : inv.status === 'pending'
+                                  ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                  : 'bg-slate-100 text-slate-700 border-slate-300'
+                              }`}
+                            >
+                              {inv.status === 'paid'
+                                ? 'Paga'
+                                : inv.status === 'overdue'
+                                ? 'Em atraso'
+                                : inv.status === 'pending'
+                                ? 'Pendente'
+                                : inv.status === 'refunded'
+                                ? 'Estornada'
+                                : inv.status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-[11px] text-slate-600">
+                            {inv.paidAt
+                              ? `Pago em ${new Date(inv.paidAt).toLocaleDateString('pt-BR')} · ${
+                                  inv.paymentMethod || '—'
+                                } (${inv.paymentProvider || 'gateway'})`
+                              : inv.dueDate
+                              ? `Vence ${new Date(inv.dueDate).toLocaleDateString('pt-BR')} · ${
+                                  inv.paymentMethod || inv.paymentProvider || 'Aguardando'
+                                }`
+                              : inv.paymentMethod || '—'}
+                            {inv.manualConfirmationReason && (
+                              <span className="block text-slate-500">
+                                Obs: {inv.manualConfirmationReason}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            {inv.status !== 'paid' && inv.status !== 'refunded' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setManualPaymentInvoice(inv);
+                                  setIsManualPaymentOpen(true);
+                                }}
+                                className="px-3 py-1 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg"
+                              >
+                                Baixa Manual
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* SUB-TAB 5.2: MAPEAMENTO KIWIFY (6 OFERTAS) */}
+          {billingSubTab === 'mappings' && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <h3 className="font-bold text-slate-900">
+                    Mapeamento Oficial de Planos × Ofertas Kiwify ({resolvedKiwifyMappings.length})
+                  </h3>
+                  <p className="text-slate-500">
+                    Vincule os Product IDs, Offer IDs e Links HTTPS reais criados na Kiwify. O checkout só libera uma combinação após o Offer ID e a URL estarem ativos.
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                      <th className="py-3 px-4">Plano</th>
+                      <th className="py-3 px-4">Periodicidade</th>
+                      <th className="py-3 px-4">Valor Oficial (Supabase)</th>
+                      <th className="py-3 px-4">Kiwify Product ID</th>
+                      <th className="py-3 px-4">Kiwify Offer ID</th>
+                      <th className="py-3 px-4">Checkout HTTPS</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {resolvedKiwifyMappings.map((m) => (
+                      <tr key={`${m.planId}-${m.billingCycle}`} className="hover:bg-slate-50">
                         <td className="py-3 px-4 font-bold text-slate-900">
-                          {inv.organizationName || inv.organizationId}
+                          {m.planName || m.planCode}
                         </td>
-                        <td className="py-3 px-4">
-                          {inv.planName || '—'} ·{' '}
-                          <span className="font-mono uppercase text-[11px] text-slate-500">
-                            {inv.billingCycle}
-                          </span>
+                        <td className="py-3 px-4 font-mono uppercase text-[11px] text-slate-700">
+                          {m.billingCycle === 'monthly'
+                            ? 'Mensal'
+                            : m.billingCycle === 'quarterly'
+                            ? 'Trimestral (-10%)'
+                            : 'Anual (-20%)'}
                         </td>
-                        <td className="py-3 px-4 tabular-nums font-bold text-slate-900">
-                          R$ {formatBrl(inv.finalAmount)}
+                        <td className="py-3 px-4 font-mono font-bold tabular-nums text-slate-900">
+                          R$ {formatBrl(m.expectedAmount)}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[11px] text-slate-700">
+                          {m.kiwifyProductId || '—'}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[11px] text-slate-700">
+                          {m.kiwifyOfferId || '—'}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[11px] text-slate-600 max-w-[220px] truncate">
+                          {m.kiwifyCheckoutUrl || 'Não configurada'}
                         </td>
                         <td className="py-3 px-4">
                           <span
-                            className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
-                              inv.status === 'paid'
+                            className={`px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap ${
+                              m.isActive && m.kiwifyOfferId && m.kiwifyCheckoutUrl
                                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                : inv.status === 'overdue'
-                                ? 'bg-rose-50 text-rose-800 border-rose-200'
-                                : inv.status === 'pending'
-                                ? 'bg-sky-50 text-sky-800 border-sky-200'
-                                : 'bg-slate-100 text-slate-700 border-slate-300'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
                             }`}
                           >
-                            {inv.status === 'paid'
-                              ? 'Paga'
-                              : inv.status === 'overdue'
-                              ? 'Em atraso'
-                              : inv.status === 'pending'
-                              ? 'Pendente'
-                              : inv.status}
+                            {m.isActive && m.kiwifyOfferId && m.kiwifyCheckoutUrl
+                              ? 'Ativa'
+                              : 'Aguardando IDs Kiwify'}
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-[11px] text-slate-600">
-                          {inv.paidAt
-                            ? `Pago em ${new Date(inv.paidAt).toLocaleDateString('pt-BR')} (${
-                                inv.paymentMethod || inv.paymentProvider || 'Gateway'
-                              })`
-                            : inv.dueDate
-                            ? `Vence ${new Date(inv.dueDate).toLocaleDateString('pt-BR')}`
-                            : '—'}
-                          {inv.manualConfirmationReason && (
-                            <span className="block text-slate-500">
-                              Obs: {inv.manualConfirmationReason}
-                            </span>
-                          )}
-                        </td>
                         <td className="py-3 px-4 text-right">
-                          {inv.status !== 'paid' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setManualPaymentInvoice(inv);
-                                setIsManualPaymentOpen(true);
-                              }}
-                              className="px-3 py-1 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg"
-                            >
-                              Baixa Manual
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => setEditingMapping(m)}
+                            className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg"
+                          >
+                            Configurar Oferta
+                          </button>
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
+          )}
+
+          {/* SUB-TAB 5.3: INTENÇÕES DE CHECKOUT */}
+          {billingSubTab === 'intents' && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="p-4 border-b border-slate-100 text-xs">
+                <h3 className="font-bold text-slate-900">
+                  Intenções de Contratação / Checkout ({checkoutIntents.length})
+                </h3>
+                <p className="text-slate-500">
+                  Cada tentativa de contratação gera um token único (<code>s1</code> / <code>sck</code>) antes de redirecionar para a Kiwify, sem liberar acesso antecipado.
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                      <th className="py-3 px-4">Token / Referência</th>
+                      <th className="py-3 px-4">Organização / Solicitante</th>
+                      <th className="py-3 px-4">Plano / Periodicidade</th>
+                      <th className="py-3 px-4">Valor Esperado</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4">Criada / Expira em</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {checkoutIntents.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-slate-400">
+                          Nenhuma intenção de checkout registrada ainda.
+                        </td>
+                      </tr>
+                    ) : (
+                      checkoutIntents.map((intent) => {
+                        const preferredMethod =
+                          typeof intent.metadata?.preferredPaymentMethod === 'string'
+                            ? intent.metadata.preferredPaymentMethod
+                            : null;
+                        return (
+                          <tr key={intent.id} className="hover:bg-slate-50">
+                            <td className="py-3 px-4 font-mono">
+                              <div className="font-bold text-slate-900">{intent.intentToken}</div>
+                              <div className="text-[11px] text-slate-500">{intent.referenceCode}</div>
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-bold text-slate-900">
+                                {intent.organizationName || intent.organizationId}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {intent.requestedByEmail}
+                                {preferredMethod ? ` · Pref: ${preferredMethod}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4">
+                              {intent.planName || '—'} ·{' '}
+                              <span className="font-mono uppercase text-[11px] text-slate-500">
+                                {intent.billingCycle}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 font-mono font-bold tabular-nums text-slate-900">
+                              R$ {formatBrl(intent.expectedAmount)}
+                            </td>
+                            <td className="py-3 px-4">
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                                  intent.status === 'completed'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : intent.status === 'failed' || intent.status === 'expired'
+                                    ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                    : 'bg-sky-50 text-sky-800 border-sky-200'
+                                }`}
+                              >
+                                {intent.status}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 tabular-nums text-[11px] text-slate-600">
+                              <div>{new Date(intent.createdAt).toLocaleString('pt-BR')}</div>
+                              {intent.expiresAt && (
+                                <div className="text-slate-500">
+                                  Expira: {new Date(intent.expiresAt).toLocaleString('pt-BR')}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* SUB-TAB 5.4: EVENTOS WEBHOOK KIWIFY & CONCILIAÇÃO */}
+          {billingSubTab === 'webhooks' && (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div>
+                  <h3 className="font-bold text-slate-900">
+                    Eventos Recebidos da Kiwify ({filteredWebhookEvents.length})
+                  </h3>
+                  <p className="text-slate-500">
+                    Auditoria completa de payloads, idempotência, assinaturas e eventos pendentes de conciliação manual.
+                  </p>
+                </div>
+                <select
+                  value={webhookStatusFilter}
+                  onChange={(e) =>
+                    setWebhookStatusFilter(e.target.value as 'ALL' | WebhookProcessingStatus)
+                  }
+                  className="px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-semibold"
+                >
+                  <option value="ALL">Todos ({webhookEvents.length})</option>
+                  <option value="unreconciled">Não conciliados ({unreconciledEventsCount})</option>
+                  <option value="processed">Processados</option>
+                  <option value="rejected">Rejeitados</option>
+                  <option value="ignored">Ignorados</option>
+                </select>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                      <th className="py-3 px-4">Data / Evento</th>
+                      <th className="py-3 px-4">Organização / Pagador</th>
+                      <th className="py-3 px-4">Pedido / Oferta</th>
+                      <th className="py-3 px-4">Pago vs. Esperado</th>
+                      <th className="py-3 px-4">Status / Assinatura</th>
+                      <th className="py-3 px-4">Diagnóstico</th>
+                      <th className="py-3 px-4 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredWebhookEvents.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-slate-400">
+                          Nenhum evento webhook encontrado para o filtro selecionado.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredWebhookEvents.map((evt) => {
+                        const canReconcile =
+                          evt.processingStatus === 'unreconciled' ||
+                          evt.reconciliationStatus === 'unreconciled';
+                        return (
+                          <tr key={evt.id} className="hover:bg-slate-50">
+                            <td className="py-3 px-4">
+                              <div className="font-mono font-bold text-slate-900">
+                                {evt.eventType}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-500">
+                                {evt.providerEventId}
+                              </div>
+                              <div className="text-[11px] text-slate-400 tabular-nums">
+                                {new Date(evt.createdAt).toLocaleString('pt-BR')}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="font-bold text-slate-900">
+                                {evt.organizationName || 'Não vinculada'}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {evt.customerEmail || 'Sem e-mail'}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-[11px] text-slate-700">
+                              <div>Order: {evt.kiwifyOrderId || '—'}</div>
+                              <div>Offer: {evt.kiwifyOfferId || '—'}</div>
+                            </td>
+                            <td className="py-3 px-4 font-mono tabular-nums">
+                              <div className="font-bold text-slate-900">
+                                {evt.paidAmount !== null && evt.paidAmount !== undefined
+                                  ? `R$ ${formatBrl(evt.paidAmount)}`
+                                  : '—'}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                Esp:{' '}
+                                {evt.expectedAmount !== null && evt.expectedAmount !== undefined
+                                  ? `R$ ${formatBrl(evt.expectedAmount)}`
+                                  : '—'}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4">
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[11px] font-semibold inline-block ${
+                                  evt.processingStatus === 'processed'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : evt.processingStatus === 'unreconciled'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : evt.processingStatus === 'rejected'
+                                    ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                    : 'bg-slate-100 text-slate-700 border-slate-300'
+                                }`}
+                              >
+                                {evt.processingStatus}
+                              </span>
+                              <div className="text-[10px] text-slate-500 mt-0.5">
+                                {evt.signatureValid ? 'Assinatura OK' : 'Assinatura inválida'} ·{' '}
+                                {evt.reconciliationStatus}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-[11px] text-slate-600 max-w-[260px]">
+                              {evt.errorMessage || evt.reconciliationNotes || 'Processado normalmente'}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              {canReconcile && (
+                                <button
+                                  type="button"
+                                  onClick={() => setReconcilingEvent(evt)}
+                                  className="px-3 py-1 bg-amber-700 hover:bg-amber-800 text-white font-semibold rounded-lg whitespace-nowrap"
+                                >
+                                  Conciliar Manualmente
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1551,6 +2162,21 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
           setManualPaymentInvoice(null);
         }}
         onConfirmed={showToast}
+      />
+
+      <KiwifyMappingModal
+        mapping={editingMapping}
+        plans={plans}
+        onClose={() => setEditingMapping(null)}
+        onSaved={showToast}
+      />
+
+      <ReconcileWebhookModal
+        event={reconcilingEvent}
+        tenants={tenants}
+        plans={plans}
+        onClose={() => setReconcilingEvent(null)}
+        onReconciled={showToast}
       />
     </div>
   );

@@ -602,7 +602,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                                   isPopular ? 'text-sky-300' : 'text-emerald-700'
                                 }`}
                               >
-                                R$ {formatBrl(pricing.finalPeriodAmount)} / trimestre
+                                Cobrança de R$ {formatBrl(pricing.finalPeriodAmount)} por trimestre
                                 {pricing.discountPercent > 0
                                   ? ` (${pricing.discountPercent}% OFF)`
                                   : ''}
@@ -614,7 +614,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                                   isPopular ? 'text-sky-300' : 'text-emerald-700'
                                 }`}
                               >
-                                R$ {formatBrl(pricing.finalPeriodAmount)} / ano
+                                Cobrança de R$ {formatBrl(pricing.finalPeriodAmount)} por ano
                                 {pricing.discountPercent > 0
                                   ? ` (${pricing.discountPercent}% OFF)`
                                   : ''}

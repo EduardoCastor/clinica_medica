@@ -87,6 +87,9 @@ export interface Organization {
   trialStartedAt?: string;
   trialEndsAt: string;
   subscriptionRenewsAt: string;
+  accessUntil?: string;
+  graceUntil?: string;
+  cancelAtPeriodEnd?: boolean;
   createdAt: string;
 }
 
@@ -103,13 +106,21 @@ export interface SaasSubscription {
   currentPeriodStart?: string;
   currentPeriodEnd?: string;
   nextDueDate?: string;
+  accessUntil?: string;
+  graceUntil?: string;
   unitMonthlyPrice: number;
   discountPercent: number;
   finalCycleAmount: number;
   paymentProvider?: string;
   externalSubscriptionId?: string;
+  kiwifyProductId?: string;
+  kiwifyOfferId?: string;
+  lastKiwifyOrderId?: string;
+  cancelAtPeriodEnd?: boolean;
   cancelledAt?: string;
   cancellationReason?: string;
+  lastEventType?: string;
+  lastEventAt?: string;
   updatedAt?: string;
 }
 
@@ -120,6 +131,7 @@ export interface SaasInvoice {
   organizationId: string;
   organizationName?: string;
   subscriptionId?: string;
+  checkoutIntentId?: string;
   planId?: string;
   planName?: string;
   billingCycle: BillingCycle;
@@ -132,11 +144,108 @@ export interface SaasInvoice {
   paymentMethod?: string;
   paymentProvider?: string;
   externalOrderId?: string;
+  kiwifySubscriptionId?: string;
+  kiwifyProductId?: string;
+  kiwifyOfferId?: string;
   externalCheckoutUrl?: string;
   dueDate?: string;
   paidAt?: string;
   manualConfirmationReason?: string;
   confirmedByEmail?: string;
+  createdAt: string;
+}
+
+export interface SaasKiwifyPlanMapping {
+  id: string;
+  planId: string;
+  planCode?: string;
+  planName?: string;
+  billingCycle: 'monthly' | 'quarterly' | 'yearly';
+  kiwifyProductId?: string | null;
+  kiwifyOfferId?: string | null;
+  kiwifyCheckoutUrl?: string | null;
+  expectedAmount: number;
+  isActive: boolean;
+  notes?: string | null;
+  updatedAt?: string;
+}
+
+export type SaasCheckoutIntentStatus =
+  | 'pending'
+  | 'awaiting_payment'
+  | 'completed'
+  | 'failed'
+  | 'expired'
+  | 'cancelled';
+
+export interface SaasCheckoutIntent {
+  id: string;
+  organizationId: string;
+  organizationName?: string;
+  requestedByProfileId?: string;
+  requestedByEmail: string;
+  planId: string;
+  planName?: string;
+  billingCycle: 'monthly' | 'quarterly' | 'yearly';
+  intentToken: string;
+  referenceCode: string;
+  expectedGrossAmount: number;
+  expectedDiscountPercent: number;
+  expectedAmount: number;
+  currency: string;
+  kiwifyProductId?: string | null;
+  kiwifyOfferId?: string | null;
+  checkoutUrl?: string | null;
+  invoiceId?: string | null;
+  status: SaasCheckoutIntentStatus;
+  expiresAt?: string;
+  completedAt?: string | null;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export type WebhookProcessingStatus =
+  | 'received'
+  | 'processed'
+  | 'ignored'
+  | 'rejected'
+  | 'unreconciled';
+
+export type WebhookReconciliationStatus =
+  | 'not_needed'
+  | 'matched'
+  | 'unreconciled'
+  | 'reconciled_manually'
+  | 'rejected'
+  | 'ignored';
+
+export interface SaasPaymentWebhookEvent {
+  id: string;
+  provider: string;
+  providerEventId: string;
+  eventType: string;
+  signatureValid: boolean;
+  processingStatus: WebhookProcessingStatus;
+  reconciliationStatus: WebhookReconciliationStatus;
+  organizationId?: string | null;
+  organizationName?: string;
+  checkoutIntentId?: string | null;
+  invoiceId?: string | null;
+  kiwifyOrderId?: string | null;
+  kiwifySubscriptionId?: string | null;
+  kiwifyProductId?: string | null;
+  kiwifyOfferId?: string | null;
+  customerEmail?: string | null;
+  paymentMethod?: string | null;
+  paidAmount?: number | null;
+  expectedAmount?: number | null;
+  currency: string;
+  intentToken?: string | null;
+  errorMessage?: string | null;
+  reconciliationNotes?: string | null;
+  reconciledByEmail?: string | null;
+  reconciledAt?: string | null;
+  processedAt?: string | null;
   createdAt: string;
 }
 

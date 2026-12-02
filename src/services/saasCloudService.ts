@@ -6,9 +6,15 @@ import {
   Organization,
   Plan,
   SaasAuditLog,
+  SaasCheckoutIntent,
+  SaasCheckoutIntentStatus,
   SaasInvoice,
   SaasInvoiceStatus,
+  SaasKiwifyPlanMapping,
+  SaasPaymentWebhookEvent,
   SaasSubscription,
+  WebhookProcessingStatus,
+  WebhookReconciliationStatus,
 } from '../types';
 import { getSupabase, getSupabaseCredentials } from './supabaseClient';
 import {
@@ -51,12 +57,22 @@ export interface TrialSignupResult {
   error?: string;
 }
 
+export interface KiwifyOfferAvailabilityItem {
+  planId: string;
+  billingCycle: 'monthly' | 'quarterly' | 'yearly';
+  isActive: boolean;
+  expectedAmount: number;
+  hasCheckoutUrl: boolean;
+}
+
 export interface ClinicBillingStatusResult {
   success: boolean;
   organization?: Organization;
   plan?: Plan | null;
   subscription?: SaasSubscription | null;
   invoices?: SaasInvoice[];
+  checkoutIntents?: SaasCheckoutIntent[];
+  kiwifyOfferAvailability?: KiwifyOfferAvailabilityItem[];
   error?: string;
 }
 
@@ -78,6 +94,9 @@ export interface SaasAdminDashboardPayload {
   subscriptions: SaasSubscription[];
   invoices: SaasInvoice[];
   auditLogs: SaasAuditLog[];
+  kiwifyMappings: SaasKiwifyPlanMapping[];
+  checkoutIntents: SaasCheckoutIntent[];
+  webhookEvents: SaasPaymentWebhookEvent[];
   serverTime?: string;
 }
 
@@ -243,6 +262,12 @@ export function mapDbOrgRowToOrganization(
     trialStartedAt: row.trial_started_at ? String(row.trial_started_at) : fallbackOrg?.trialStartedAt,
     trialEndsAt,
     subscriptionRenewsAt,
+    accessUntil: row.access_until ? String(row.access_until) : fallbackOrg?.accessUntil,
+    graceUntil: row.grace_until ? String(row.grace_until) : fallbackOrg?.graceUntil,
+    cancelAtPeriodEnd:
+      row.cancel_at_period_end !== undefined
+        ? Boolean(row.cancel_at_period_end)
+        : fallbackOrg?.cancelAtPeriodEnd,
     createdAt: row.created_at ? String(row.created_at) : fallbackOrg?.createdAt || new Date().toISOString(),
   };
 }
@@ -261,13 +286,21 @@ export function mapDbSubscriptionRow(row: Record<string, unknown>): SaasSubscrip
     currentPeriodStart: row.current_period_start ? String(row.current_period_start) : undefined,
     currentPeriodEnd: row.current_period_end ? String(row.current_period_end) : undefined,
     nextDueDate: row.next_due_date ? String(row.next_due_date) : undefined,
+    accessUntil: row.access_until ? String(row.access_until) : undefined,
+    graceUntil: row.grace_until ? String(row.grace_until) : undefined,
     unitMonthlyPrice: roundMoney(Number(row.unit_monthly_price ?? 0)),
     discountPercent: roundMoney(Number(row.discount_percent ?? 0)),
     finalCycleAmount: roundMoney(Number(row.final_cycle_amount ?? 0)),
     paymentProvider: row.payment_provider ? String(row.payment_provider) : undefined,
     externalSubscriptionId: row.external_subscription_id ? String(row.external_subscription_id) : undefined,
+    kiwifyProductId: row.kiwify_product_id ? String(row.kiwify_product_id) : undefined,
+    kiwifyOfferId: row.kiwify_offer_id ? String(row.kiwify_offer_id) : undefined,
+    lastKiwifyOrderId: row.last_kiwify_order_id ? String(row.last_kiwify_order_id) : undefined,
+    cancelAtPeriodEnd: row.cancel_at_period_end !== undefined ? Boolean(row.cancel_at_period_end) : undefined,
     cancelledAt: row.cancelled_at ? String(row.cancelled_at) : undefined,
     cancellationReason: row.cancellation_reason ? String(row.cancellation_reason) : undefined,
+    lastEventType: row.last_event_type ? String(row.last_event_type) : undefined,
+    lastEventAt: row.last_event_at ? String(row.last_event_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
   };
 }
@@ -278,6 +311,7 @@ export function mapDbInvoiceRow(row: Record<string, unknown>): SaasInvoice {
     organizationId: String(row.organization_id),
     organizationName: row.organization_name ? String(row.organization_name) : undefined,
     subscriptionId: row.subscription_id ? String(row.subscription_id) : undefined,
+    checkoutIntentId: row.checkout_intent_id ? String(row.checkout_intent_id) : undefined,
     planId: row.plan_id ? String(row.plan_id) : undefined,
     planName: row.plan_name ? String(row.plan_name) : undefined,
     billingCycle: (String(row.billing_cycle || 'monthly') as BillingCycle),
@@ -290,6 +324,9 @@ export function mapDbInvoiceRow(row: Record<string, unknown>): SaasInvoice {
     paymentMethod: row.payment_method ? String(row.payment_method) : undefined,
     paymentProvider: row.payment_provider ? String(row.payment_provider) : undefined,
     externalOrderId: row.external_order_id ? String(row.external_order_id) : undefined,
+    kiwifySubscriptionId: row.kiwify_subscription_id ? String(row.kiwify_subscription_id) : undefined,
+    kiwifyProductId: row.kiwify_product_id ? String(row.kiwify_product_id) : undefined,
+    kiwifyOfferId: row.kiwify_offer_id ? String(row.kiwify_offer_id) : undefined,
     externalCheckoutUrl: row.external_checkout_url ? String(row.external_checkout_url) : undefined,
     dueDate: row.due_date ? String(row.due_date) : undefined,
     paidAt: row.paid_at ? String(row.paid_at) : undefined,
@@ -297,6 +334,86 @@ export function mapDbInvoiceRow(row: Record<string, unknown>): SaasInvoice {
       ? String(row.manual_confirmation_reason)
       : undefined,
     confirmedByEmail: row.confirmed_by_email ? String(row.confirmed_by_email) : undefined,
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+export function mapDbKiwifyMappingRow(row: Record<string, unknown>): SaasKiwifyPlanMapping {
+  return {
+    id: String(row.id),
+    planId: String(row.plan_id),
+    planCode: row.plan_code ? String(row.plan_code) : undefined,
+    planName: row.plan_name ? String(row.plan_name) : undefined,
+    billingCycle: (String(row.billing_cycle || 'monthly') as 'monthly' | 'quarterly' | 'yearly'),
+    kiwifyProductId: row.kiwify_product_id ? String(row.kiwify_product_id) : null,
+    kiwifyOfferId: row.kiwify_offer_id ? String(row.kiwify_offer_id) : null,
+    kiwifyCheckoutUrl: row.kiwify_checkout_url ? String(row.kiwify_checkout_url) : null,
+    expectedAmount: roundMoney(Number(row.expected_amount ?? 0)),
+    isActive: Boolean(row.is_active),
+    notes: row.notes ? String(row.notes) : null,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
+export function mapDbCheckoutIntentRow(row: Record<string, unknown>): SaasCheckoutIntent {
+  return {
+    id: String(row.id),
+    organizationId: String(row.organization_id),
+    organizationName: row.organization_name ? String(row.organization_name) : undefined,
+    requestedByProfileId: row.requested_by_profile_id ? String(row.requested_by_profile_id) : undefined,
+    requestedByEmail: String(row.requested_by_email || ''),
+    planId: String(row.plan_id),
+    planName: row.plan_name ? String(row.plan_name) : undefined,
+    billingCycle: (String(row.billing_cycle || 'monthly') as 'monthly' | 'quarterly' | 'yearly'),
+    intentToken: String(row.intent_token || ''),
+    referenceCode: String(row.reference_code || ''),
+    expectedGrossAmount: roundMoney(Number(row.expected_gross_amount ?? 0)),
+    expectedDiscountPercent: roundMoney(Number(row.expected_discount_percent ?? 0)),
+    expectedAmount: roundMoney(Number(row.expected_amount ?? 0)),
+    currency: String(row.currency || 'BRL'),
+    kiwifyProductId: row.kiwify_product_id ? String(row.kiwify_product_id) : null,
+    kiwifyOfferId: row.kiwify_offer_id ? String(row.kiwify_offer_id) : null,
+    checkoutUrl: row.checkout_url ? String(row.checkout_url) : null,
+    invoiceId: row.invoice_id ? String(row.invoice_id) : null,
+    status: (String(row.status || 'pending') as SaasCheckoutIntentStatus),
+    expiresAt: row.expires_at ? String(row.expires_at) : undefined,
+    completedAt: row.completed_at ? String(row.completed_at) : null,
+    metadata:
+      row.metadata && typeof row.metadata === 'object'
+        ? (row.metadata as Record<string, unknown>)
+        : undefined,
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+export function mapDbWebhookEventRow(row: Record<string, unknown>): SaasPaymentWebhookEvent {
+  return {
+    id: String(row.id),
+    provider: String(row.provider || 'kiwify'),
+    providerEventId: String(row.provider_event_id || ''),
+    eventType: String(row.event_type || ''),
+    signatureValid: Boolean(row.signature_valid),
+    processingStatus: (String(row.processing_status || 'received') as WebhookProcessingStatus),
+    reconciliationStatus: (String(row.reconciliation_status || 'not_needed') as WebhookReconciliationStatus),
+    organizationId: row.organization_id ? String(row.organization_id) : null,
+    organizationName: row.organization_name ? String(row.organization_name) : undefined,
+    checkoutIntentId: row.checkout_intent_id ? String(row.checkout_intent_id) : null,
+    invoiceId: row.invoice_id ? String(row.invoice_id) : null,
+    kiwifyOrderId: row.kiwify_order_id ? String(row.kiwify_order_id) : null,
+    kiwifySubscriptionId: row.kiwify_subscription_id ? String(row.kiwify_subscription_id) : null,
+    kiwifyProductId: row.kiwify_product_id ? String(row.kiwify_product_id) : null,
+    kiwifyOfferId: row.kiwify_offer_id ? String(row.kiwify_offer_id) : null,
+    customerEmail: row.customer_email ? String(row.customer_email) : null,
+    paymentMethod: row.payment_method ? String(row.payment_method) : null,
+    paidAmount: row.paid_amount !== null && row.paid_amount !== undefined ? roundMoney(Number(row.paid_amount)) : null,
+    expectedAmount: row.expected_amount !== null && row.expected_amount !== undefined ? roundMoney(Number(row.expected_amount)) : null,
+    currency: String(row.currency || 'BRL'),
+    intentToken: row.intent_token ? String(row.intent_token) : null,
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    reconciliationNotes: row.reconciliation_notes ? String(row.reconciliation_notes) : null,
+    reconciledByEmail: row.reconciled_by_email ? String(row.reconciled_by_email) : null,
+    reconciledAt: row.reconciled_at ? String(row.reconciled_at) : null,
+    processedAt: row.processed_at ? String(row.processed_at) : null,
     createdAt: String(row.created_at || new Date().toISOString()),
   };
 }
@@ -548,6 +665,8 @@ export const ClinicBillingCloudService = {
       plan?: Record<string, unknown> | null;
       subscription?: Record<string, unknown> | null;
       invoices?: Array<Record<string, unknown>>;
+      checkoutIntents?: Array<Record<string, unknown>>;
+      kiwifyOfferAvailability?: KiwifyOfferAvailabilityItem[];
     }>('saas-billing', {
       action: 'get_org_billing_status',
       organizationId,
@@ -563,6 +682,8 @@ export const ClinicBillingCloudService = {
       plan: res.data.plan ? mapDbPlanRowToPlan(res.data.plan) : null,
       subscription: res.data.subscription ? mapDbSubscriptionRow(res.data.subscription) : null,
       invoices: (res.data.invoices || []).map(mapDbInvoiceRow),
+      checkoutIntents: (res.data.checkoutIntents || []).map(mapDbCheckoutIntentRow),
+      kiwifyOfferAvailability: res.data.kiwifyOfferAvailability || [],
     };
   },
 
@@ -598,20 +719,24 @@ export const ClinicBillingCloudService = {
     organizationId?: string;
     planCode: string;
     billingCycle: 'monthly' | 'quarterly' | 'yearly';
-    paymentMethod?: string;
+    paymentMethod?: 'credit_card' | 'pix' | 'boleto' | string;
   }): Promise<{
     success: boolean;
     invoice?: SaasInvoice;
+    intent?: SaasCheckoutIntent;
     checkoutUrl?: string | null;
     gatewayConfigured?: boolean;
+    mappingConfigured?: boolean;
     message?: string;
     error?: string;
   }> {
     const res = await callAuthenticatedEdgeFunction<{
       success: boolean;
       invoice?: Record<string, unknown>;
+      intent?: Record<string, unknown>;
       checkoutUrl?: string | null;
       gatewayConfigured?: boolean;
+      mappingConfigured?: boolean;
       message?: string;
     }>('saas-billing', {
       action: 'create_checkout_session',
@@ -625,8 +750,10 @@ export const ClinicBillingCloudService = {
     return {
       success: true,
       invoice: res.data.invoice ? mapDbInvoiceRow(res.data.invoice) : undefined,
+      intent: res.data.intent ? mapDbCheckoutIntentRow(res.data.intent) : undefined,
       checkoutUrl: res.data.checkoutUrl ?? null,
       gatewayConfigured: Boolean(res.data.gatewayConfigured),
+      mappingConfigured: Boolean(res.data.mappingConfigured),
       message: res.data.message ? String(res.data.message) : undefined,
     };
   },
@@ -646,6 +773,9 @@ export const SaasAdminCloudService = {
       subscriptions?: Array<Record<string, unknown>>;
       invoices?: Array<Record<string, unknown>>;
       auditLogs?: Array<Record<string, unknown>>;
+      kiwifyMappings?: Array<Record<string, unknown>>;
+      checkoutIntents?: Array<Record<string, unknown>>;
+      webhookEvents?: Array<Record<string, unknown>>;
       counts?: {
         branchesByOrg?: Record<string, number>;
         usersByOrg?: Record<string, number>;
@@ -734,7 +864,7 @@ export const SaasAdminCloudService = {
         activeUsersCount: usersByOrg[org.id] || 0,
         patientsCount: patientsByOrg[org.id] || 0,
         lastPaidAt: lastPaidByOrg.get(org.id),
-        nextDueDate: sub?.nextDueDate || org.subscriptionRenewsAt || org.trialEndsAt,
+        nextDueDate: sub?.nextDueDate || org.accessUntil || org.subscriptionRenewsAt || org.trialEndsAt,
       };
     });
 
@@ -748,6 +878,34 @@ export const SaasAdminCloudService = {
       };
     });
 
+    const kiwifyMappings = (res.data.kiwifyMappings || []).map((row) => {
+      const mapping = mapDbKiwifyMappingRow(row);
+      const matchedPlan = planById.get(mapping.planId);
+      return {
+        ...mapping,
+        planCode: matchedPlan?.code,
+        planName: matchedPlan?.name,
+      };
+    });
+
+    const checkoutIntents = (res.data.checkoutIntents || []).map((row) => {
+      const intent = mapDbCheckoutIntentRow(row);
+      const matchedPlan = planById.get(intent.planId);
+      return {
+        ...intent,
+        organizationName: orgNameById.get(intent.organizationId),
+        planName: matchedPlan?.name,
+      };
+    });
+
+    const webhookEvents = (res.data.webhookEvents || []).map((row) => {
+      const evt = mapDbWebhookEventRow(row);
+      return {
+        ...evt,
+        organizationName: evt.organizationId ? orgNameById.get(evt.organizationId) : undefined,
+      };
+    });
+
     return {
       success: true,
       data: {
@@ -756,6 +914,9 @@ export const SaasAdminCloudService = {
         subscriptions,
         invoices,
         auditLogs,
+        kiwifyMappings,
+        checkoutIntents,
+        webhookEvents,
         serverTime: res.data.serverTime,
       },
     };
@@ -1102,5 +1263,75 @@ export const SaasAdminCloudService = {
     }
 
     return { success: true };
+  },
+
+  async upsertKiwifyPlanMapping(payload: {
+    planId: string;
+    billingCycle: 'monthly' | 'quarterly' | 'yearly';
+    kiwifyProductId?: string | null;
+    kiwifyOfferId?: string | null;
+    kiwifyCheckoutUrl?: string | null;
+    isActive: boolean;
+    notes?: string | null;
+  }): Promise<{
+    success: boolean;
+    mapping?: SaasKiwifyPlanMapping;
+    message?: string;
+    error?: string;
+  }> {
+    const res = await callAuthenticatedEdgeFunction<{
+      success: boolean;
+      mapping?: Record<string, unknown>;
+      message?: string;
+    }>('saas-platform-admin', {
+      action: 'upsert_kiwify_plan_mapping',
+      ...payload,
+    });
+
+    if (res.error || !res.data?.mapping) {
+      return {
+        success: false,
+        error: res.error || 'Não foi possível salvar o mapeamento da Kiwify.',
+      };
+    }
+
+    return {
+      success: true,
+      mapping: mapDbKiwifyMappingRow(res.data.mapping),
+      message: res.data.message,
+    };
+  },
+
+  async reconcileWebhookEvent(payload: {
+    webhookEventId: string;
+    organizationId: string;
+    planId: string;
+    billingCycle: 'monthly' | 'quarterly' | 'yearly';
+    applyLicenseActivation: boolean;
+    notes: string;
+  }): Promise<{
+    success: boolean;
+    message?: string;
+    error?: string;
+  }> {
+    const res = await callAuthenticatedEdgeFunction<{
+      success: boolean;
+      message?: string;
+    }>('saas-platform-admin', {
+      action: 'reconcile_webhook_event',
+      ...payload,
+    });
+
+    if (res.error || !res.data?.success) {
+      return {
+        success: false,
+        error: res.error || 'Não foi possível conciliar o evento Kiwify.',
+      };
+    }
+
+    return {
+      success: true,
+      message: res.data.message,
+    };
   },
 };

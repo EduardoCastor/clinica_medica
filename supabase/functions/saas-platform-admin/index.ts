@@ -278,33 +278,59 @@ Deno.serve(async (req: Request) => {
   // 1. DASHBOARD GERAL SAAS (ZERO DADOS CLÍNICOS / ZERO PRONTUÁRIOS)
   // =========================================================================
   if (action === 'get_saas_dashboard_data') {
-    const [orgsRes, plansRes, clinicsRes, branchesRes, usersRes, patientsCountRes, subsRes, invoicesRes, auditRes] =
-      await Promise.all([
-        adminClient.from('organizations').select('*').order('created_at', { ascending: false }),
-        adminClient
-          .from('plans')
-          .select('*')
-          .order('display_order', { ascending: true })
-          .order('price_monthly', { ascending: true }),
-        adminClient
-          .from('clinics')
-          .select('id, organization_id, legal_name, trade_name, document_number, email, phone, whatsapp, created_at'),
-        adminClient.from('branches').select('id, organization_id, is_active'),
-        adminClient.from('user_profiles').select('id, organization_id, is_active'),
-        // Apenas contagem agregada por organização (nunca acessa dados clínicos, prontuários ou PII de pacientes)
-        adminClient.from('patients').select('organization_id, is_active'),
-        adminClient.from('saas_subscriptions').select('*'),
-        adminClient
-          .from('saas_invoices')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(300),
-        adminClient
-          .from('saas_audit_logs')
-          .select('*')
-          .order('created_at', { ascending: false })
-          .limit(200),
-      ]);
+    const [
+      orgsRes,
+      plansRes,
+      clinicsRes,
+      branchesRes,
+      usersRes,
+      patientsCountRes,
+      subsRes,
+      invoicesRes,
+      auditRes,
+      mappingsRes,
+      intentsRes,
+      webhookEventsRes,
+    ] = await Promise.all([
+      adminClient.from('organizations').select('*').order('created_at', { ascending: false }),
+      adminClient
+        .from('plans')
+        .select('*')
+        .order('display_order', { ascending: true })
+        .order('price_monthly', { ascending: true }),
+      adminClient
+        .from('clinics')
+        .select('id, organization_id, legal_name, trade_name, document_number, email, phone, whatsapp, created_at'),
+      adminClient.from('branches').select('id, organization_id, is_active'),
+      adminClient.from('user_profiles').select('id, organization_id, is_active'),
+      // Apenas contagem agregada por organização (nunca acessa dados clínicos, prontuários ou PII de pacientes)
+      adminClient.from('patients').select('organization_id, is_active'),
+      adminClient.from('saas_subscriptions').select('*'),
+      adminClient
+        .from('saas_invoices')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(300),
+      adminClient
+        .from('saas_audit_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(200),
+      adminClient
+        .from('saas_kiwify_plan_mappings')
+        .select('*')
+        .order('billing_cycle', { ascending: true }),
+      adminClient
+        .from('saas_checkout_intents')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(200),
+      adminClient
+        .from('saas_payment_webhook_events')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(300),
+    ]);
 
     if (orgsRes.error) return jsonResponse({ error: orgsRes.error.message }, 500);
     if (plansRes.error) return jsonResponse({ error: plansRes.error.message }, 500);
@@ -347,6 +373,9 @@ Deno.serve(async (req: Request) => {
       subscriptions: subsRes.data || [],
       invoices: invoicesRes.data || [],
       auditLogs: auditRes.data || [],
+      kiwifyMappings: mappingsRes.data || [],
+      checkoutIntents: intentsRes.data || [],
+      webhookEvents: webhookEventsRes.data || [],
     });
   }
 
@@ -823,6 +852,17 @@ Deno.serve(async (req: Request) => {
         : prevOrg.subscription_renews_at;
 
     const nextLegacyStatus = mapLegacyOrgStatus(nextLicenseStatus);
+    const nextAccessUntil =
+      nextLicenseStatus === 'ATIVA' || nextLicenseStatus === 'CANCELADA'
+        ? nextRenewsAt || prevOrg.access_until || null
+        : nextLicenseStatus === 'TESTE_ATIVO'
+        ? nextTrialEndsAt || null
+        : nextLicenseStatus === 'SUSPENSA'
+        ? new Date().toISOString()
+        : prevOrg.access_until || null;
+    const nextCancelAtPeriodEnd =
+      nextLicenseStatus === 'CANCELADA' &&
+      Boolean(nextAccessUntil && new Date(nextAccessUntil).getTime() > Date.now());
 
     const { data: updatedOrg, error: updateErr } = await adminClient
       .from('organizations')
@@ -833,6 +873,9 @@ Deno.serve(async (req: Request) => {
         status: nextLegacyStatus,
         trial_ends_at: nextTrialEndsAt,
         subscription_renews_at: nextRenewsAt,
+        access_until: nextAccessUntil,
+        grace_until: null,
+        cancel_at_period_end: nextCancelAtPeriodEnd,
         status_reason: reason,
         updated_at: new Date().toISOString(),
       })
@@ -873,6 +916,9 @@ Deno.serve(async (req: Request) => {
         trial_ends_at: nextTrialEndsAt,
         current_period_end: nextRenewsAt || nextTrialEndsAt,
         next_due_date: nextRenewsAt || nextTrialEndsAt,
+        access_until: nextAccessUntil,
+        grace_until: null,
+        cancel_at_period_end: nextCancelAtPeriodEnd,
         unit_monthly_price: unitMonthly,
         discount_percent: discountPercent,
         final_cycle_amount: finalAmount,
@@ -1043,6 +1089,9 @@ Deno.serve(async (req: Request) => {
         billing_cycle: resolvedCycle,
         license_status: 'ATIVA',
         status: 'active',
+        access_until: nextRenewalIso,
+        grace_until: null,
+        cancel_at_period_end: false,
         subscription_renews_at: nextRenewalIso,
         status_reason: `Pagamento confirmado manualmente: ${reason}`,
         updated_at: nowIso,
@@ -1062,6 +1111,11 @@ Deno.serve(async (req: Request) => {
         current_period_start: nowIso,
         current_period_end: nextRenewalIso,
         next_due_date: nextRenewalIso,
+        access_until: nextRenewalIso,
+        grace_until: null,
+        cancel_at_period_end: false,
+        cancelled_at: null,
+        cancellation_reason: null,
         final_cycle_amount: Number(settledInvoice?.final_amount || 0),
         payment_provider: 'manual',
         updated_by: callerProfile.id,
@@ -1313,6 +1367,197 @@ Deno.serve(async (req: Request) => {
       status: 'transferred',
       transfer: transferRes,
       message: `Transferência concluída: ${PLATFORM_SUPER_ADMIN_EMAIL} agora é o único Super Admin da plataforma SaaS e ${LEGACY_CLINIC_ADMIN_EMAIL} foi preservado como clinic_admin da Clínica Dr. Newton Mureb.`,
+    });
+  }
+
+  // =========================================================================
+  // 6. MAPEAMENTO DE PRODUTOS E OFERTAS KIWIFY (POR PLANO E PERIODICIDADE)
+  // =========================================================================
+  if (action === 'upsert_kiwify_plan_mapping') {
+    const planId = String(body.planId || '').trim();
+    const billingCycle = String(body.billingCycle || '').trim().toLowerCase();
+    const kiwifyProductId = body.kiwifyProductId ? String(body.kiwifyProductId).trim() : null;
+    const kiwifyOfferId = body.kiwifyOfferId ? String(body.kiwifyOfferId).trim() : null;
+    const kiwifyCheckoutUrl = body.kiwifyCheckoutUrl ? String(body.kiwifyCheckoutUrl).trim() : null;
+    const notes = body.notes ? String(body.notes).trim() : null;
+    const requestedActive = Boolean(body.isActive);
+
+    if (!planId || !['monthly', 'quarterly', 'yearly'].includes(billingCycle)) {
+      return jsonResponse({ error: 'Plano e ciclo de cobrança válidos são obrigatórios.' }, 400);
+    }
+
+    const { data: planRow, error: planErr } = await adminClient
+      .from('plans')
+      .select('*')
+      .eq('id', planId)
+      .maybeSingle();
+
+    if (planErr || !planRow || String(planRow.code) === 'trial' || Number(planRow.price_monthly || 0) <= 0) {
+      return jsonResponse({ error: 'Mapeamento Kiwify permitido apenas para planos comerciais pagos.' }, 400);
+    }
+
+    if (kiwifyCheckoutUrl) {
+      let validHttps = false;
+      try {
+        const parsed = new URL(kiwifyCheckoutUrl);
+        validHttps = parsed.protocol === 'https:';
+      } catch {
+        validHttps = false;
+      }
+      if (!validHttps) {
+        return jsonResponse(
+          { error: 'URL de checkout da Kiwify inválida. Utilize um link HTTPS completo (ex.: https://pay.kiwify.com.br/...).' },
+          400
+        );
+      }
+    }
+
+    if (requestedActive && (!kiwifyOfferId || !kiwifyCheckoutUrl)) {
+      return jsonResponse(
+        {
+          error:
+            'Para ativar este mapeamento Kiwify, informe o Offer ID real da Kiwify e a URL HTTPS do checkout.',
+        },
+        400
+      );
+    }
+
+    if (kiwifyOfferId) {
+      const { data: conflictingMapping } = await adminClient
+        .from('saas_kiwify_plan_mappings')
+        .select('id, plan_id, billing_cycle')
+        .eq('kiwify_offer_id', kiwifyOfferId)
+        .maybeSingle();
+
+      if (
+        conflictingMapping &&
+        (String(conflictingMapping.plan_id) !== planId || String(conflictingMapping.billing_cycle) !== billingCycle)
+      ) {
+        return jsonResponse(
+          { error: `O Offer ID "${kiwifyOfferId}" já está vinculado a outro plano/ciclo.` },
+          409
+        );
+      }
+    }
+
+    const { data: sqlPricingRows, error: pricingErr } = await adminClient.rpc(
+      'medsync_compute_plan_pricing',
+      {
+        p_price_monthly: roundMoney(Number(planRow.price_monthly || 0)),
+        p_quarterly_discount: Math.max(0, Math.min(95, Number(planRow.quarterly_discount_percent ?? 10))),
+        p_yearly_discount: Math.max(0, Math.min(95, Number(planRow.yearly_discount_percent ?? 20))),
+        p_cycle: billingCycle,
+      }
+    );
+
+    if (pricingErr || !Array.isArray(sqlPricingRows) || sqlPricingRows.length === 0) {
+      return jsonResponse({ error: 'Falha ao calcular valor oficial esperado para o mapeamento.' }, 500);
+    }
+
+    const expectedAmount = roundMoney(Number((sqlPricingRows[0] as Record<string, unknown>).final_amount ?? 0));
+
+    const { data: prevMapping } = await adminClient
+      .from('saas_kiwify_plan_mappings')
+      .select('*')
+      .eq('plan_id', planId)
+      .eq('billing_cycle', billingCycle)
+      .maybeSingle();
+
+    const { data: savedMapping, error: upsertErr } = await adminClient
+      .from('saas_kiwify_plan_mappings')
+      .upsert(
+        {
+          plan_id: planId,
+          billing_cycle: billingCycle,
+          kiwify_product_id: kiwifyProductId || null,
+          kiwify_offer_id: kiwifyOfferId || null,
+          kiwify_checkout_url: kiwifyCheckoutUrl || null,
+          expected_amount: expectedAmount,
+          is_active: requestedActive,
+          notes: notes || null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'plan_id,billing_cycle' }
+      )
+      .select()
+      .single();
+
+    if (upsertErr || !savedMapping) {
+      return jsonResponse({ error: upsertErr?.message || 'Erro ao salvar mapeamento Kiwify.' }, 500);
+    }
+
+    await adminClient.from('saas_audit_logs').insert({
+      actor_user_id: authUser.id,
+      actor_profile_id: callerProfile.id,
+      actor_email: callerProfile.email,
+      actor_role: callerProfile.role_code,
+      action: 'upsert_kiwify_plan_mapping',
+      entity: 'saas_kiwify_plan_mappings',
+      entity_id: String(savedMapping.id),
+      reason: `Configuração Kiwify para ${planRow.name} (${billingCycle}).`,
+      previous_state: prevMapping || null,
+      new_state: savedMapping,
+    });
+
+    return jsonResponse({
+      success: true,
+      mapping: savedMapping,
+      message: `Mapeamento Kiwify salvo para ${planRow.name} (${billingCycle}).`,
+    });
+  }
+
+  // =========================================================================
+  // 7. CONCILIAÇÃO MANUAL AUDITADA DE EVENTOS KIWIFY NÃO CORRELACIONADOS
+  // =========================================================================
+  if (action === 'reconcile_webhook_event') {
+    const webhookEventId = String(body.webhookEventId || '').trim();
+    const targetOrgId = String(body.organizationId || '').trim();
+    const planId = String(body.planId || '').trim();
+    const billingCycle = String(body.billingCycle || 'monthly').trim().toLowerCase();
+    const applyLicenseActivation = body.applyLicenseActivation !== false;
+    const notes = String(body.notes || '').trim();
+
+    if (!webhookEventId || !targetOrgId || !planId) {
+      return jsonResponse(
+        { error: 'Evento de webhook, organização e plano são obrigatórios para conciliação.' },
+        400
+      );
+    }
+    if (!['monthly', 'quarterly', 'yearly'].includes(billingCycle)) {
+      return jsonResponse({ error: 'Ciclo de cobrança inválido para conciliação.' }, 400);
+    }
+    if (notes.length < 5) {
+      return jsonResponse(
+        { error: 'Informe uma justificativa obrigatória de conciliação (mínimo 5 caracteres).' },
+        400
+      );
+    }
+
+    const { data: reconcileRes, error: reconcileErr } = await adminClient.rpc(
+      'medsync_reconcile_webhook_event',
+      {
+        p_webhook_event_id: webhookEventId,
+        p_organization_id: targetOrgId,
+        p_plan_id: planId,
+        p_billing_cycle: billingCycle,
+        p_apply_license_activation: applyLicenseActivation,
+        p_actor_user_id: authUser.id,
+        p_actor_profile_id: callerProfile.id,
+        p_actor_email: callerProfile.email,
+        p_notes: notes,
+      }
+    );
+
+    if (reconcileErr) {
+      return jsonResponse({ error: reconcileErr.message }, 400);
+    }
+
+    return jsonResponse({
+      success: true,
+      reconciliation: reconcileRes,
+      message: applyLicenseActivation
+        ? 'Evento conciliado e licença da organização ativada com auditoria.'
+        : 'Evento conciliado e vinculado à organização sem alteração automática da licença.',
     });
   }
 

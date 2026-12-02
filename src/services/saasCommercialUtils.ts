@@ -20,10 +20,14 @@ export interface TrialLicenseState {
   isTrialActive: boolean;
   isTrialExpired: boolean;
   isActivePaid: boolean;
+  isInGracePeriod: boolean;
+  isCancelledWithRemainingAccess: boolean;
   isBlockedForWrites: boolean;
   daysRemaining: number;
   endsAt?: string;
   formattedEndsAt: string;
+  graceEndsAt?: string;
+  formattedGraceEndsAt?: string;
   badgeLabel: string;
   badgeTone: 'emerald' | 'amber' | 'rose' | 'slate' | 'sky';
 }
@@ -263,15 +267,17 @@ export function computeTrialLicenseState(
   org: Organization,
   nowDate: Date = new Date()
 ): TrialLicenseState {
+  const nowMs = nowDate.getTime();
   const licenseStatus = resolveCanonicalLicenseStatus(org, nowDate);
+  const accessEndIso = org.accessUntil || org.subscriptionRenewsAt;
   const endsAt =
     licenseStatus === 'TESTE_ATIVO' || licenseStatus === 'TESTE_EXPIRADO'
       ? org.trialEndsAt
-      : org.subscriptionRenewsAt || org.trialEndsAt;
+      : accessEndIso || org.trialEndsAt;
 
   let daysRemaining = 0;
   if (endsAt) {
-    const diffMs = new Date(endsAt).getTime() - nowDate.getTime();
+    const diffMs = new Date(endsAt).getTime() - nowMs;
     daysRemaining = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
   }
 
@@ -279,22 +285,37 @@ export function computeTrialLicenseState(
     ? new Date(endsAt).toLocaleDateString('pt-BR')
     : 'Não definida';
 
+  const graceEndsAt = org.graceUntil;
+  const graceMs = graceEndsAt ? new Date(graceEndsAt).getTime() : 0;
+  const isInGracePeriod =
+    licenseStatus === 'INADIMPLENTE' && Number.isFinite(graceMs) && graceMs > nowMs;
+  const formattedGraceEndsAt =
+    graceEndsAt && Number.isFinite(graceMs)
+      ? new Date(graceEndsAt).toLocaleDateString('pt-BR')
+      : undefined;
+
+  const accessEndMs = accessEndIso ? new Date(accessEndIso).getTime() : 0;
+  const isCancelledWithRemainingAccess =
+    licenseStatus === 'CANCELADA' &&
+    Boolean(org.cancelAtPeriodEnd) &&
+    Number.isFinite(accessEndMs) &&
+    accessEndMs > nowMs;
+
   const isTrial = licenseStatus === 'TESTE_ATIVO' || licenseStatus === 'TESTE_EXPIRADO';
   const isTrialActive = licenseStatus === 'TESTE_ATIVO';
   const isTrialExpired = licenseStatus === 'TESTE_EXPIRADO';
   const isActivePaid = licenseStatus === 'ATIVA';
 
   let isBlockedForWrites = false;
-  if (
-    licenseStatus === 'TESTE_EXPIRADO' ||
-    licenseStatus === 'INADIMPLENTE' ||
-    licenseStatus === 'SUSPENSA' ||
-    licenseStatus === 'CANCELADA'
-  ) {
+  if (licenseStatus === 'TESTE_EXPIRADO' || licenseStatus === 'SUSPENSA') {
     isBlockedForWrites = true;
+  } else if (licenseStatus === 'INADIMPLENTE') {
+    isBlockedForWrites = !isInGracePeriod;
+  } else if (licenseStatus === 'CANCELADA') {
+    isBlockedForWrites = !isCancelledWithRemainingAccess;
   } else if (licenseStatus === 'PAGAMENTO_PENDENTE') {
-    const graceMs = endsAt ? new Date(endsAt).getTime() : 0;
-    isBlockedForWrites = graceMs > 0 ? graceMs <= nowDate.getTime() : true;
+    const pendingEndMs = endsAt ? new Date(endsAt).getTime() : 0;
+    isBlockedForWrites = pendingEndMs > 0 ? pendingEndMs <= nowMs : true;
   }
 
   const badgeMap: Record<
@@ -305,9 +326,17 @@ export function computeTrialLicenseState(
     TESTE_EXPIRADO: { label: 'Teste Expirado', tone: 'rose', legacy: 'overdue' },
     ATIVA: { label: 'Assinatura Ativa', tone: 'emerald', legacy: 'active' },
     PAGAMENTO_PENDENTE: { label: 'Pagamento Pendente', tone: 'sky', legacy: 'overdue' },
-    INADIMPLENTE: { label: 'Inadimplente', tone: 'rose', legacy: 'overdue' },
+    INADIMPLENTE: {
+      label: isInGracePeriod ? 'Inadimplente (Tolerância)' : 'Inadimplente',
+      tone: isInGracePeriod ? 'amber' : 'rose',
+      legacy: 'overdue',
+    },
     SUSPENSA: { label: 'Licença Suspensa', tone: 'rose', legacy: 'suspended' },
-    CANCELADA: { label: 'Licença Cancelada', tone: 'slate', legacy: 'suspended' },
+    CANCELADA: {
+      label: isCancelledWithRemainingAccess ? 'Cancelada (Ciclo Vigente)' : 'Licença Cancelada',
+      tone: isCancelledWithRemainingAccess ? 'amber' : 'slate',
+      legacy: isCancelledWithRemainingAccess ? 'active' : 'suspended',
+    },
   };
 
   const meta = badgeMap[licenseStatus];
@@ -319,10 +348,14 @@ export function computeTrialLicenseState(
     isTrialActive,
     isTrialExpired,
     isActivePaid,
+    isInGracePeriod,
+    isCancelledWithRemainingAccess,
     isBlockedForWrites,
     daysRemaining,
     endsAt,
     formattedEndsAt,
+    graceEndsAt,
+    formattedGraceEndsAt,
     badgeLabel: meta.label,
     badgeTone: meta.tone,
   };
