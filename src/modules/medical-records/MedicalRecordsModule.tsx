@@ -61,6 +61,7 @@ import { StructuredAnamnesisTab } from './StructuredAnamnesisTab';
 import { AnthropometryBioimpedanceTab } from './AnthropometryBioimpedanceTab';
 import { PatientFormModal } from '../patients/PatientFormModal';
 import { DocumentPrintModal, PrintableDocumentType } from '../../components/medical-documents/DocumentPrintModal';
+import { resolvePatientClinicalTabsPermissions } from '../../services/clinicalAccess';
 
 interface MedicalRecordsModuleProps {
   initialPatient?: Patient | null;
@@ -79,6 +80,8 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   const {
     currentUser,
     canEditMedicalRecords,
+    canViewMenu,
+    canConsultMenu,
     canCreateInMenu,
     canEditInMenu,
     canDeleteInMenu,
@@ -104,6 +107,17 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   const selectedPatient = patients.find(p => p.id === selectedPatientId) || patients[0] || null;
   const isSelectedPatientInactive = selectedPatient?.isActive === false;
   const canWriteClinicalForSelected = !isSelectedPatientInactive;
+  const patientClinicalTabPerms = resolvePatientClinicalTabsPermissions({
+    isPatientActive: canWriteClinicalForSelected,
+    canViewPatients: canViewMenu('patients'),
+    canConsultPatients: canConsultMenu('patients'),
+    canCreatePatients: canCreatePatientRecord,
+    canEditPatients: canEditPatientRecord,
+    canViewMedicalRecords: canViewMenu('medical_records'),
+    canConsultMedicalRecords: canConsultMenu('medical_records'),
+    canCreateMedicalRecords: canCreateClinicalDoc && canEditMedicalRecords,
+    canEditMedicalRecords: canEditClinicalDoc && canEditMedicalRecords,
+  });
 
   // Active Tab within Medical Records
   const [activeTab, setActiveTab] = useState<
@@ -1315,16 +1329,10 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
           professionalName={currentUser.fullName}
           professionalCouncil={councilNumber}
           anamnesisRecords={anamnesisRecords}
-          canCreate={
-            ((canCreateClinicalDoc && canEditMedicalRecords) ||
-              canCreatePatientRecord ||
-              canEditPatientRecord) &&
-            canWriteClinicalForSelected
-          }
-          canEdit={
-            ((canEditClinicalDoc && canEditMedicalRecords) || canEditPatientRecord) &&
-            canWriteClinicalForSelected
-          }
+          canCreate={patientClinicalTabPerms.canCreate}
+          canEdit={patientClinicalTabPerms.canEdit}
+          canSign={patientClinicalTabPerms.canSignOnCreate}
+          canSignExisting={patientClinicalTabPerms.canSignOnEdit}
           onRefreshBundle={() => loadPatientBundle(selectedPatient)}
           onEditPatientRegistration={
             canEditPatientRecord ? () => setIsPatientEditModalOpen(true) : undefined
@@ -1350,16 +1358,8 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
           professionalId={activeProf?.id || currentUser.id}
           professionalName={currentUser.fullName}
           measurements={anthropometryMeasurements}
-          canCreate={
-            ((canCreateClinicalDoc && canEditMedicalRecords) ||
-              canCreatePatientRecord ||
-              canEditPatientRecord) &&
-            canWriteClinicalForSelected
-          }
-          canEdit={
-            ((canEditClinicalDoc && canEditMedicalRecords) || canEditPatientRecord) &&
-            canWriteClinicalForSelected
-          }
+          canCreate={patientClinicalTabPerms.canCreate}
+          canEdit={patientClinicalTabPerms.canEdit}
           onRefreshBundle={() => loadPatientBundle(selectedPatient)}
           onPrintHistory={(orderedMeasurements) =>
             setPrintableDoc({
@@ -2374,6 +2374,9 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
         isOpen={isPatientEditModalOpen}
         onClose={() => setIsPatientEditModalOpen(false)}
         existingPatient={selectedPatient}
+        onClinicalDataChanged={(updatedPat) => {
+          void loadPatientBundle(updatedPat);
+        }}
         onSaveSuccess={(savedPatient) => {
           if (savedPatient) {
             setPatients((prev) =>

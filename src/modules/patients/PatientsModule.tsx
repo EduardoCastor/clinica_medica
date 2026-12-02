@@ -133,6 +133,12 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
   const refreshList = (savedPatient?: Patient) => {
     if (savedPatient) {
       setSelectedPatientId(savedPatient.id);
+      if (selectedPatientForEdit?.id === savedPatient.id) {
+        setSelectedPatientForEdit(savedPatient);
+      }
+      if (selectedPatientForDetails?.id === savedPatient.id) {
+        setSelectedPatientForDetails(savedPatient);
+      }
     }
     void loadPatients(showInactive);
   };

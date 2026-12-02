@@ -238,7 +238,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
   return (
     <>
       {/* Modal de Pré-Visualização na Tela (Oculto durante window.print via print:hidden e body.medsync-printing-doc) */}
-      <div className="print:hidden fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4 overflow-y-auto">
+      <div className="print:hidden fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4 overflow-y-auto">
         <div className="w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col my-6 max-h-[90vh]">
           {/* Modal Toolbar */}
           <div

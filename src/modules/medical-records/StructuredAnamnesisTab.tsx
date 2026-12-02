@@ -37,9 +37,12 @@ interface StructuredAnamnesisTabProps {
   anamnesisRecords: PatientAnamnesisEntry[];
   canCreate: boolean;
   canEdit: boolean;
+  canSign?: boolean;
+  canSignExisting?: boolean;
   onRefreshBundle: () => Promise<void>;
   onPrintAnamnesis: (entry: PatientAnamnesisEntry) => void;
   onEditPatientRegistration?: () => void;
+  onDirtyChange?: (isDirty: boolean) => void;
 }
 
 const TriStateSelector: React.FC<{
@@ -93,9 +96,12 @@ export const StructuredAnamnesisTab: React.FC<StructuredAnamnesisTabProps> = ({
   anamnesisRecords,
   canCreate,
   canEdit,
+  canSign = false,
+  canSignExisting,
   onRefreshBundle,
   onPrintAnamnesis,
   onEditPatientRegistration,
+  onDirtyChange,
 }) => {
   const [selectedId, setSelectedId] = useState<string>('new');
   const [formData, setFormData] = useState<StructuredAnamnesis>({
@@ -103,6 +109,12 @@ export const StructuredAnamnesisTab: React.FC<StructuredAnamnesisTabProps> = ({
   });
   const [evaluationDate, setEvaluationDate] = useState<string>(
     toLocalDateTimeInputValue()
+  );
+  const [baselineSnapshot, setBaselineSnapshot] = useState<string>(() =>
+    JSON.stringify({
+      selectedId: 'new',
+      data: normalizeStructuredAnamnesis({ ...EMPTY_STRUCTURED_ANAMNESIS }),
+    })
   );
   const [showMaleReproductiveFields, setShowMaleReproductiveFields] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -116,13 +128,27 @@ export const StructuredAnamnesisTab: React.FC<StructuredAnamnesisTabProps> = ({
     setShowMaleReproductiveFields(false);
     if (anamnesisRecords.length > 0) {
       const latest = anamnesisRecords[0];
+      const normalized = normalizeStructuredAnamnesis(latest.structuredData);
       setSelectedId(latest.id);
-      setFormData(normalizeStructuredAnamnesis(latest.structuredData));
+      setFormData(normalized);
       setEvaluationDate(toLocalDateTimeInputValue(latest.evaluationDate));
+      setBaselineSnapshot(
+        JSON.stringify({
+          selectedId: latest.id,
+          data: normalized,
+        })
+      );
     } else {
+      const emptyNormalized = normalizeStructuredAnamnesis({ ...EMPTY_STRUCTURED_ANAMNESIS });
       setSelectedId('new');
       setFormData({ ...EMPTY_STRUCTURED_ANAMNESIS });
       setEvaluationDate(toLocalDateTimeInputValue());
+      setBaselineSnapshot(
+        JSON.stringify({
+          selectedId: 'new',
+          data: emptyNormalized,
+        })
+      );
     }
   }, [patient.id, anamnesisRecords]);
 
@@ -132,6 +158,21 @@ export const StructuredAnamnesisTab: React.FC<StructuredAnamnesisTabProps> = ({
   const isSignedReadOnly = Boolean(selectedEntry && (selectedEntry.isSigned || selectedEntry.status === 'signed'));
   const canModifyCurrent =
     !isSignedReadOnly && (selectedId === 'new' ? canCreate : canEdit);
+  const canSignCurrent =
+    canModifyCurrent && (selectedId === 'new' ? canSign : Boolean(canSignExisting ?? canSign));
+
+  useEffect(() => {
+    if (!onDirtyChange) return;
+    if (!canModifyCurrent) {
+      onDirtyChange(false);
+      return;
+    }
+    const currentSnapshot = JSON.stringify({
+      selectedId,
+      data: normalizeStructuredAnamnesis(formData),
+    });
+    onDirtyChange(currentSnapshot !== baselineSnapshot);
+  }, [onDirtyChange, canModifyCurrent, selectedId, formData, baselineSnapshot]);
 
   const hasAnyReproductiveData = Boolean(
     (formData.cicloMenstrual && formData.cicloMenstrual.trim().length > 0) ||
@@ -147,14 +188,28 @@ export const StructuredAnamnesisTab: React.FC<StructuredAnamnesisTabProps> = ({
     setFeedback(null);
     setSelectedId(id);
     if (id === 'new') {
+      const emptyNormalized = normalizeStructuredAnamnesis({ ...EMPTY_STRUCTURED_ANAMNESIS });
       setFormData({ ...EMPTY_STRUCTURED_ANAMNESIS });
       setEvaluationDate(toLocalDateTimeInputValue());
+      setBaselineSnapshot(
+        JSON.stringify({
+          selectedId: 'new',
+          data: emptyNormalized,
+        })
+      );
       return;
     }
     const found = anamnesisRecords.find((r) => r.id === id);
     if (found) {
-      setFormData(normalizeStructuredAnamnesis(found.structuredData));
+      const normalized = normalizeStructuredAnamnesis(found.structuredData);
+      setFormData(normalized);
       setEvaluationDate(toLocalDateTimeInputValue(found.evaluationDate));
+      setBaselineSnapshot(
+        JSON.stringify({
+          selectedId: found.id,
+          data: normalized,
+        })
+      );
     }
   };
 
@@ -164,9 +219,22 @@ export const StructuredAnamnesisTab: React.FC<StructuredAnamnesisTabProps> = ({
     setEvaluationDate(toLocalDateTimeInputValue());
     const sourceEntry = selectedEntry || anamnesisRecords[0];
     if (copyCurrentOrLatest && sourceEntry) {
-      setFormData(normalizeStructuredAnamnesis(sourceEntry.structuredData));
+      const copied = normalizeStructuredAnamnesis(sourceEntry.structuredData);
+      setFormData(copied);
+      setBaselineSnapshot(
+        JSON.stringify({
+          selectedId: 'new',
+          data: normalizeStructuredAnamnesis({ ...EMPTY_STRUCTURED_ANAMNESIS }),
+        })
+      );
     } else {
       setFormData({ ...EMPTY_STRUCTURED_ANAMNESIS });
+      setBaselineSnapshot(
+        JSON.stringify({
+          selectedId: 'new',
+          data: normalizeStructuredAnamnesis({ ...EMPTY_STRUCTURED_ANAMNESIS }),
+        })
+      );
     }
   };
 
@@ -192,6 +260,14 @@ export const StructuredAnamnesisTab: React.FC<StructuredAnamnesisTabProps> = ({
   const handleSave = async (targetStatus: 'draft' | 'signed') => {
     if (isSaving || !canModifyCurrent) return;
     setFeedback(null);
+
+    if (targetStatus === 'signed' && !canSignCurrent) {
+      setFeedback({
+        type: 'error',
+        text: 'Seu perfil permite salvar rascunhos de anamnese, mas não possui permissão clínica para assinatura definitiva.',
+      });
+      return;
+    }
 
     const normalized = normalizeStructuredAnamnesis(formData);
     if (targetStatus === 'signed' && !hasStructuredAnamnesisContent(normalized)) {
@@ -237,6 +313,13 @@ export const StructuredAnamnesisTab: React.FC<StructuredAnamnesisTabProps> = ({
 
       await onRefreshBundle();
       setSelectedId(res.record.id);
+      setBaselineSnapshot(
+        JSON.stringify({
+          selectedId: res.record.id,
+          data: normalizeStructuredAnamnesis(res.record.structuredData),
+        })
+      );
+      onDirtyChange?.(false);
       setFeedback({
         type: 'success',
         text: isSigned
@@ -1006,7 +1089,9 @@ export const StructuredAnamnesisTab: React.FC<StructuredAnamnesisTabProps> = ({
               <span>Persistência de Anamnese Estruturada</span>
             </span>
             <p className="text-[11px] text-emerald-800 mt-0.5">
-              Você pode salvar parcialmente como rascunho ou assinar para selar esta avaliação no prontuário.
+              {canSignCurrent
+                ? 'Você pode salvar parcialmente como rascunho ou assinar para selar esta avaliação no prontuário.'
+                : 'Você pode registrar e salvar como rascunho. A assinatura definitiva é exclusiva de profissionais com acesso de assinatura no Prontuário Eletrônico.'}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -1019,15 +1104,17 @@ export const StructuredAnamnesisTab: React.FC<StructuredAnamnesisTabProps> = ({
               {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
               <span>Salvar Rascunho</span>
             </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => void handleSave('signed')}
-              className="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-xs transition inline-flex items-center gap-1.5 disabled:opacity-60"
-            >
-              {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-              <span>Finalizar e Assinar</span>
-            </button>
+            {canSignCurrent && (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => void handleSave('signed')}
+                className="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-xs transition inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                <span>Finalizar e Assinar</span>
+              </button>
+            )}
           </div>
         </div>
       )}

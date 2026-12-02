@@ -44,6 +44,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { calculateBmi, calculateAge } from '../../services/brazilianFormatters';
 import { DocumentPrintModal, PrintableDocumentType } from '../../components/medical-documents/DocumentPrintModal';
 import { FinancialCloudService } from '../../services/financialCloudService';
+import { resolvePatientClinicalTabsPermissions } from '../../services/clinicalAccess';
 import {
   PAYMENT_METHOD_LABELS,
   computeFinancialEffectiveStatus,
@@ -81,22 +82,26 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
     canAdminMenu,
     canEditMedicalRecords,
   } = useAuth();
+  const isPatientActive = patient ? patient.isActive !== false : true;
+  const clinicalTabsPerms = resolvePatientClinicalTabsPermissions({
+    isPatientActive,
+    canViewPatients: canViewMenu('patients'),
+    canConsultPatients: canConsultMenu('patients'),
+    canCreatePatients: canCreateInMenu('patients'),
+    canEditPatients: canEditInMenu('patients'),
+    canViewMedicalRecords: canViewMenu('medical_records'),
+    canConsultMedicalRecords: canConsultMenu('medical_records'),
+    canCreateMedicalRecords: canCreateInMenu('medical_records') && canEditMedicalRecords,
+    canEditMedicalRecords: canEditInMenu('medical_records') && canEditMedicalRecords,
+  });
   const hasPatientsAccess = canViewMenu('patients') || canConsultMenu('patients');
   const canViewClinicalTabs = canViewMenu('medical_records') || canConsultMenu('medical_records');
-  const canViewAnamnesisAnthropometry = hasPatientsAccess || canViewClinicalTabs;
+  const canViewAnamnesisAnthropometry = clinicalTabsPerms.canView;
   const canViewFinancialTab = canViewMenu('financial');
   const canManagePatientStatus = canAdminMenu('patients');
 
-  const isPatientActive = patient ? patient.isActive !== false : true;
-  const canCreateAnamnesisAnthropometry =
-    isPatientActive &&
-    (canCreateInMenu('patients') ||
-      canEditInMenu('patients') ||
-      (canCreateInMenu('medical_records') && canEditMedicalRecords));
-  const canEditAnamnesisAnthropometry =
-    isPatientActive &&
-    (canEditInMenu('patients') ||
-      (canEditInMenu('medical_records') && canEditMedicalRecords));
+  const canCreateAnamnesisAnthropometry = clinicalTabsPerms.canCreate;
+  const canEditAnamnesisAnthropometry = clinicalTabsPerms.canEdit;
 
   const [activeTab, setActiveTab] = useState<
     | 'personal'
@@ -849,6 +854,8 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
               anamnesisRecords={anamnesisRecords}
               canCreate={canCreateAnamnesisAnthropometry}
               canEdit={canEditAnamnesisAnthropometry}
+              canSign={clinicalTabsPerms.canSignOnCreate}
+              canSignExisting={clinicalTabsPerms.canSignOnEdit}
               onRefreshBundle={() => loadClinicalAndAnamnesis(patient)}
               onEditPatientRegistration={
                 onEdit
