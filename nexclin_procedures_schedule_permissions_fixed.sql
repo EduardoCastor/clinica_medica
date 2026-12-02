@@ -155,12 +155,13 @@ SET search_path = public
 AS $$
 DECLARE
   v_srv_org_id UUID;
+  v_srv_default_prof_id UUID;
   v_prof_org_id UUID;
 BEGIN
   NEW.is_primary := COALESCE(NEW.is_primary, false);
 
-  SELECT s.organization_id
-  INTO v_srv_org_id
+  SELECT s.organization_id, s.default_professional_id
+  INTO v_srv_org_id, v_srv_default_prof_id
   FROM public.services s
   WHERE s.id = NEW.service_id
   LIMIT 1;
@@ -187,6 +188,10 @@ BEGIN
     NEW.organization_id := v_srv_org_id;
   ELSIF NEW.organization_id <> v_srv_org_id THEN
     RAISE EXCEPTION 'TENANT_FORBIDDEN: organization_id do vínculo diverge da organização do procedimento.';
+  END IF;
+
+  IF TG_OP = 'INSERT' AND v_srv_default_prof_id IS NOT NULL AND v_srv_default_prof_id = NEW.professional_id THEN
+    NEW.is_primary := true;
   END IF;
 
   RETURN NEW;
