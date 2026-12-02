@@ -1479,6 +1479,123 @@ export const ClinicalCloudService = {
     }
   },
 
+  /**
+   * Busca dedicada de Anamnese Estruturada e Antropometria/Bioimpedância para a Ficha do Paciente.
+   * Permite que usuários autorizados em Gestão de Pacientes (mesmo sem permissão em Prontuário Eletrônico)
+   * consultem e registrem Anamnese/Antropometria/Bioimpedância em conformidade com as políticas RLS.
+   */
+  fetchPatientAnamnesisAndAnthropometryFromCloud: async (
+    patient: Patient
+  ): Promise<{
+    resolvedPatientId: string;
+    anamnesisRecords: PatientAnamnesisEntry[];
+    anthropometryMeasurements: AnthropometricMeasurement[];
+    error?: string;
+  }> => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      return {
+        resolvedPatientId: patient.id,
+        anamnesisRecords: StorageService.getAnamnesisRecords(patient.id),
+        anthropometryMeasurements: StorageService.getAnthropometryMeasurements(patient.id),
+      };
+    }
+
+    try {
+      const ctxRes = await resolveCloudContext(supabase, { organizationId: patient.organizationId });
+      if (!ctxRes.context) {
+        return {
+          resolvedPatientId: patient.id,
+          anamnesisRecords: [],
+          anthropometryMeasurements: [],
+          error: ctxRes.error,
+        };
+      }
+
+      const { organizationId } = ctxRes.context;
+      const patRes = await resolveCloudPatientUuid(supabase, organizationId, patient);
+      if (!patRes.patientUuid) {
+        return {
+          resolvedPatientId: patient.id,
+          anamnesisRecords: [],
+          anthropometryMeasurements: [],
+          error: patRes.error,
+        };
+      }
+
+      const patientUuid = patRes.patientUuid;
+
+      const [profRes, anamnesisRes, anthropometryRes] = await Promise.all([
+        supabase
+          .from('professionals')
+          .select('id, full_name, council_number')
+          .eq('organization_id', organizationId),
+        supabase
+          .from('patient_anamnesis_records')
+          .select('*')
+          .eq('organization_id', organizationId)
+          .eq('patient_id', patientUuid)
+          .order('evaluation_date', { ascending: false }),
+        supabase
+          .from('patient_anthropometric_measurements')
+          .select('*')
+          .eq('organization_id', organizationId)
+          .eq('patient_id', patientUuid)
+          .order('measured_at', { ascending: false }),
+      ]);
+
+      const profMap = new Map<string, { fullName: string; councilNumber: string }>();
+      for (const p of (profRes.data || []) as Array<Record<string, unknown>>) {
+        profMap.set(String(p.id), {
+          fullName: String(p.full_name || 'Profissional Responsável'),
+          councilNumber: String(p.council_number || ''),
+        });
+      }
+
+      const firstErr = anamnesisRes.error || anthropometryRes.error;
+      if (firstErr) {
+        return {
+          resolvedPatientId: patientUuid,
+          anamnesisRecords: [],
+          anthropometryMeasurements: [],
+          error: formatPgError(firstErr, 'Erro ao carregar anamnese e antropometria do paciente.'),
+        };
+      }
+
+      const anamnesisRecords = (
+        (anamnesisRes.data || []) as Array<Record<string, unknown>>
+      ).map((row) => mapAnamnesisRecordRow(row, profMap));
+
+      const anthropometryMeasurements = (
+        (anthropometryRes.data || []) as Array<Record<string, unknown>>
+      ).map((row) => mapAnthropometricMeasurementRow(row, profMap));
+
+      StorageService.replacePatientClinicalCache(patientUuid, {
+        records: StorageService.getMedicalRecords(patientUuid),
+        prescriptions: StorageService.getPrescriptions(patientUuid),
+        certificates: StorageService.getCertificates(patientUuid),
+        labOrders: StorageService.getLabOrders(patientUuid),
+        examResults: StorageService.getExamResults(patientUuid),
+        documents: StorageService.getMedicalDocuments(patientUuid),
+        anamnesisRecords,
+        anthropometryMeasurements,
+      });
+
+      return {
+        resolvedPatientId: patientUuid,
+        anamnesisRecords,
+        anthropometryMeasurements,
+      };
+    } catch (err) {
+      return {
+        resolvedPatientId: patient.id,
+        anamnesisRecords: [],
+        anthropometryMeasurements: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+
   // =========================================================================
   // 3. INDIVIDUAL DOCUMENT WRITES (STRICT ERROR HANDLING, NO FAKE SUCCESS)
   // =========================================================================

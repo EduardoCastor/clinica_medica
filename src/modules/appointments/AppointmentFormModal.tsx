@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Calendar,
@@ -8,10 +8,27 @@ import {
   Users,
   RefreshCw,
   CheckCircle2,
+  Clock,
+  ShieldAlert,
 } from 'lucide-react';
-import { Appointment, AppointmentStatus, Patient } from '../../types';
+import {
+  Appointment,
+  AppointmentStatus,
+  Patient,
+  Professional,
+  ProfessionalAvailabilityRule,
+  ProfessionalTimeBlock,
+  Service,
+} from '../../types';
 import { StorageService } from '../../services/storage';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
+import {
+  ServicesCloudService,
+  buildAvailableSlotSuggestions,
+  calculateEndTimeFromStart,
+  evaluateLocalSlotAvailability,
+  resolveProfessionalSelectionOnServiceChange,
+} from '../../services/servicesCloudService';
 import { useTenant } from '../../contexts/TenantContext';
 import { fetchAvailableSlots, N8nAvailableSlot } from '../../services/n8nService';
 import { formatCpf, formatPhone } from '../../services/brazilianFormatters';
@@ -48,8 +65,15 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   const [patients, setPatients] = useState<Patient[]>(() =>
     StorageService.getPatients(undefined, { includeInactive: false })
   );
-  const professionals = StorageService.getProfessionals();
-  const services = StorageService.getServices();
+  const [professionals, setProfessionals] = useState<Professional[]>(() =>
+    StorageService.getProfessionals().filter((p) => p.isActive !== false)
+  );
+  const [allServices, setAllServices] = useState<Service[]>(() => StorageService.getServices());
+  const [cloudAppointments, setCloudAppointments] = useState<Appointment[]>(() =>
+    StorageService.getAppointments()
+  );
+  const [availabilityRules, setAvailabilityRules] = useState<ProfessionalAvailabilityRule[]>([]);
+  const [timeBlocks, setTimeBlocks] = useState<ProfessionalTimeBlock[]>([]);
   const rooms = StorageService.getRooms();
 
   const defaultBranch = activeBranchId !== 'all' ? activeBranchId : branches[0]?.id || '';
@@ -58,7 +82,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   const [branchId, setBranchId] = useState(defaultBranch);
   const [patientId, setPatientId] = useState(patients[0]?.id || '');
   const [professionalId, setProfessionalId] = useState(professionals[0]?.id || '');
-  const [serviceId, setServiceId] = useState(services[0]?.id || '');
+  const [serviceId, setServiceId] = useState('');
   const [roomId, setRoomId] = useState(rooms[0]?.id || '');
 
   // New inline patient fields
@@ -69,14 +93,14 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
 
   const [date, setDate] = useState(defaultDate || getLocalTodayIso());
   const [time, setTime] = useState('09:00');
-  const [durationMinutes, setDurationMinutes] = useState(50);
+  const [durationMinutes, setDurationMinutes] = useState(30);
   const [status, setStatus] = useState<AppointmentStatus>('scheduled');
   const [appointmentType, setAppointmentType] = useState<'presencial' | 'telemedicina'>('presencial');
   const [notes, setNotes] = useState('');
   const [isOverbook, setIsOverbook] = useState(false);
   const [sendToN8n, setSendToN8n] = useState(true);
 
-  // n8n slots state
+  // n8n slots state (mantido quando webhook configurado)
   const [n8nSlots, setN8nSlots] = useState<N8nAvailableSlot[]>([]);
   const [selectedN8nInicio, setSelectedN8nInicio] = useState<string>('');
   const [slotsLoading, setSlotsLoading] = useState(false);
@@ -90,7 +114,13 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     let cancelled = false;
 
     const latestPatients = StorageService.getPatients(undefined, { includeInactive: false });
+    const latestProfs = StorageService.getProfessionals().filter((p) => p.isActive !== false);
+    const latestServices = StorageService.getServices();
+    const activeServicesInit = latestServices.filter((s) => s.isActive !== false);
+
     setPatients(latestPatients);
+    setProfessionals(latestProfs);
+    setAllServices(latestServices);
     setErrorMessage('');
 
     if (existingAppointment) {
@@ -98,34 +128,49 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       const localDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
       const localTime = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
       const endDt = new Date(existingAppointment.endTime);
-      const diffMins = Math.max(15, Math.round((endDt.getTime() - dt.getTime()) / 60000));
+      const diffMins =
+        existingAppointment.serviceDurationMinutesSnapshot ||
+        Math.max(5, Math.round((endDt.getTime() - dt.getTime()) / 60000));
 
       setPatientMode('existing');
       setBranchId(existingAppointment.branchId || defaultBranch);
       setPatientId(existingAppointment.patientId || latestPatients[0]?.id || '');
-      setProfessionalId(existingAppointment.professionalId || professionals[0]?.id || '');
-      setServiceId(existingAppointment.serviceId || services[0]?.id || '');
+      setServiceId(existingAppointment.serviceId || activeServicesInit[0]?.id || '');
+      setProfessionalId(existingAppointment.professionalId || latestProfs[0]?.id || '');
       setRoomId(existingAppointment.roomId || rooms[0]?.id || '');
       setDate(localDate);
       setTime(localTime);
-      setDurationMinutes(diffMins || 50);
+      setDurationMinutes(diffMins || 30);
       setStatus(existingAppointment.status);
       setAppointmentType(existingAppointment.appointmentType || 'presencial');
       setNotes(existingAppointment.notes || '');
       setIsOverbook(Boolean(existingAppointment.isOverbook));
       setSendToN8n(false);
     } else {
+      const initialSrv = activeServicesInit[0] || latestServices[0];
+      const profResolution = resolveProfessionalSelectionOnServiceChange(
+        initialSrv,
+        latestProfs,
+        preselectedProfessionalId || latestProfs[0]?.id || '',
+        defaultBranch
+      );
       const preselectedIsActive =
         preselectedPatientId && latestPatients.some((p) => p.id === preselectedPatientId);
+
       setPatientMode(latestPatients.length > 0 ? 'existing' : 'new');
       setBranchId(defaultBranch);
       setPatientId(preselectedIsActive ? preselectedPatientId || '' : latestPatients[0]?.id || '');
-      setProfessionalId(preselectedProfessionalId || professionals[0]?.id || '');
-      setServiceId(services[0]?.id || '');
+      setServiceId(initialSrv?.id || '');
+      setProfessionalId(
+        preselectedProfessionalId &&
+          profResolution.compatibleProfessionals.some((p) => p.id === preselectedProfessionalId)
+          ? preselectedProfessionalId
+          : profResolution.selectedProfessionalId
+      );
       setRoomId(rooms[0]?.id || '');
       setDate(defaultDate || getLocalTodayIso());
       setTime('09:00');
-      setDurationMinutes(services[0]?.durationMinutes || 50);
+      setDurationMinutes(initialSrv?.durationMinutes || 30);
       setStatus('scheduled');
       setAppointmentType('presencial');
       setNotes(preselectedNotes || '');
@@ -138,10 +183,54 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     }
     setSelectedN8nInicio('');
 
-    ClinicalCloudService.fetchPatientsFromCloud(defaultBranch, { includeInactive: false }).then((res) => {
+    Promise.all([
+      ClinicalCloudService.fetchPatientsFromCloud(defaultBranch, { includeInactive: false }),
+      ServicesCloudService.fetchServicesWithProfessionalsFromCloud({
+        organizationId: organization.id,
+        includeInactive: true,
+      }),
+      ServicesCloudService.fetchAvailabilityAndBlocksFromCloud({
+        organizationId: organization.id,
+      }),
+      StorageService.fetchAppointmentsFromCloudDetailed(),
+    ]).then(([patRes, srvRes, schedRes, aptRes]) => {
       if (cancelled) return;
-      const activeList = res.patients.filter((p) => p.isActive !== false);
+
+      const activeList = patRes.patients.filter((p) => p.isActive !== false);
       setPatients(activeList);
+
+      if (srvRes.services.length > 0) {
+        setAllServices(srvRes.services);
+        const activeSrvs = srvRes.services.filter((s) => s.isActive !== false);
+        if (!existingAppointment) {
+          setServiceId((prevSrvId) => {
+            const kept = activeSrvs.find((s) => s.id === prevSrvId) || activeSrvs[0];
+            if (kept) {
+              setDurationMinutes(kept.durationMinutes);
+              const profRes = resolveProfessionalSelectionOnServiceChange(
+                kept,
+                latestProfs,
+                preselectedProfessionalId || '',
+                defaultBranch
+              );
+              setProfessionalId((prevP) =>
+                profRes.compatibleProfessionals.some((p) => p.id === prevP)
+                  ? prevP
+                  : profRes.selectedProfessionalId
+              );
+              return kept.id;
+            }
+            return prevSrvId;
+          });
+        }
+      }
+
+      setAvailabilityRules(schedRes.rules);
+      setTimeBlocks(schedRes.blocks);
+      if (aptRes.appointments.length > 0) {
+        setCloudAppointments(aptRes.appointments);
+      }
+
       if (!existingAppointment) {
         if (activeList.length > 0) {
           setPatientMode((prev) => (prev === 'new' && !newPatientName ? 'existing' : prev));
@@ -168,30 +257,152 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     defaultOverbook,
     defaultDate,
     defaultBranch,
+    organization.id,
   ]);
 
-  const loadN8nSlots = async (targetDate: string) => {
+  // Procedimentos selecionáveis: ativos para novos agendamentos (e o histórico preservado na edição)
+  const selectableServices = useMemo(() => {
+    return allServices.filter((s) => {
+      if (s.isActive !== false) return true;
+      return Boolean(existingAppointment && existingAppointment.serviceId === s.id);
+    });
+  }, [allServices, existingAppointment]);
+
+  const selectedService = useMemo(
+    () => allServices.find((s) => s.id === serviceId),
+    [allServices, serviceId]
+  );
+
+  // Profissionais compatíveis com o procedimento + filial
+  const professionalMatch = useMemo(
+    () =>
+      resolveProfessionalSelectionOnServiceChange(
+        selectedService,
+        professionals,
+        professionalId,
+        branchId
+      ),
+    [selectedService, professionals, professionalId, branchId]
+  );
+
+  const compatibleProfessionals = professionalMatch.compatibleProfessionals;
+  const isSingleCompatibleProf = professionalMatch.isAutoSelectedSingle;
+
+  const handleSelectService = (nextServiceId: string) => {
+    setServiceId(nextServiceId);
+    const srv = allServices.find((s) => s.id === nextServiceId);
+    if (srv) {
+      setDurationMinutes(srv.durationMinutes);
+      const profRes = resolveProfessionalSelectionOnServiceChange(
+        srv,
+        professionals,
+        professionalId,
+        branchId
+      );
+      setProfessionalId(profRes.selectedProfessionalId);
+    }
+  };
+
+  // Cálculo automático do horário previsto de término
+  const computedWindow = useMemo(
+    () => calculateEndTimeFromStart(date, time, durationMinutes),
+    [date, time, durationMinutes]
+  );
+
+  // Sugestões reais da agenda local (respeitando expediente, intervalos, bloqueios e cancelados livres)
+  const localSlotSuggestions = useMemo(
+    () =>
+      buildAvailableSlotSuggestions({
+        dateYmd: date,
+        branchId,
+        professionalId,
+        service: selectedService,
+        durationMinutes,
+        excludeAppointmentId: existingAppointment?.id,
+        appointments: cloudAppointments,
+        availabilityRules,
+        timeBlocks,
+      }),
+    [
+      date,
+      branchId,
+      professionalId,
+      selectedService,
+      durationMinutes,
+      existingAppointment?.id,
+      cloudAppointments,
+      availabilityRules,
+      timeBlocks,
+    ]
+  );
+
+  // Avaliação instantânea de conflito/bloqueio/expediente do horário selecionado
+  const slotValidation = useMemo(() => {
+    if (status === 'cancelled') return { available: true };
+    return evaluateLocalSlotAvailability({
+      branchId,
+      professionalId,
+      service: selectedService,
+      startIso: computedWindow.startIso,
+      endIso: computedWindow.endIso,
+      excludeAppointmentId: existingAppointment?.id,
+      isOverbook,
+      isNewAppointment: !existingAppointment,
+      appointments: cloudAppointments,
+      availabilityRules,
+      timeBlocks,
+    });
+  }, [
+    status,
+    branchId,
+    professionalId,
+    selectedService,
+    computedWindow.startIso,
+    computedWindow.endIso,
+    existingAppointment,
+    isOverbook,
+    cloudAppointments,
+    availabilityRules,
+    timeBlocks,
+  ]);
+
+  const loadSlots = async (targetDate: string) => {
     if (!targetDate) return;
     setSlotsLoading(true);
     setSlotsInfo('');
-    const res = await fetchAvailableSlots(targetDate, {
-      webhookDisponibilidade: clinic.n8nWebhookDisponibilidade,
-      tenantSlug: organization.slug,
-    });
-    setN8nSlots(res.slots);
-    if (res.slots.length > 0 && !existingAppointment) {
-      setTime(res.slots[0].hora);
-      setSelectedN8nInicio(res.slots[0].inicio);
-    } else if (res.slots.length === 0) {
-      setSlotsInfo(res.mensagem || 'Nenhum horário livre encontrado nesta data.');
-      setSelectedN8nInicio('');
+    try {
+      const [aptRes, schedRes] = await Promise.all([
+        StorageService.fetchAppointmentsFromCloudDetailed(),
+        ServicesCloudService.fetchAvailabilityAndBlocksFromCloud({
+          organizationId: organization.id,
+        }),
+      ]);
+      if (aptRes.appointments.length > 0) {
+        setCloudAppointments(aptRes.appointments);
+      }
+      setAvailabilityRules(schedRes.rules);
+      setTimeBlocks(schedRes.blocks);
+
+      if (clinic.n8nWebhookDisponibilidade) {
+        const res = await fetchAvailableSlots(targetDate, {
+          webhookDisponibilidade: clinic.n8nWebhookDisponibilidade,
+          tenantSlug: organization.slug,
+        });
+        setN8nSlots(res.slots);
+        if (res.slots.length === 0 && res.mensagem) {
+          setSlotsInfo(res.mensagem);
+        }
+      } else {
+        setN8nSlots([]);
+      }
+    } finally {
+      setSlotsLoading(false);
     }
-    setSlotsLoading(false);
   };
 
   useEffect(() => {
     if (isOpen && date) {
-      void loadN8nSlots(date);
+      void loadSlots(date);
     }
   }, [isOpen, date]);
 
@@ -221,14 +432,24 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       return;
     }
 
-    const service = services.find((s) => s.id === serviceId);
+    if (!professionalId) {
+      setErrorMessage('Selecione um profissional habilitado para este procedimento.');
+      return;
+    }
+
+    if (selectableServices.length > 0 && !selectedService) {
+      setErrorMessage('Selecione um procedimento para calcular a duração do atendimento.');
+      return;
+    }
+
+    if (!slotValidation.available) {
+      setErrorMessage(
+        slotValidation.reason || 'O horário selecionado não está disponível para agendamento.'
+      );
+      return;
+    }
+
     const room = rooms.find((r) => r.id === roomId);
-
-    const [y, m, d] = date.split('-').map(Number);
-    const [hh, mm] = time.split(':').map(Number);
-    const startDateTime = new Date(y, (m || 1) - 1, d || 1, hh || 0, mm || 0, 0, 0);
-    const endDateTime = new Date(startDateTime.getTime() + durationMinutes * 60 * 1000);
-
     setIsSubmitting(true);
 
     const res = await StorageService.createAppointmentInCloud({
@@ -246,19 +467,19 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
           : undefined,
       branchId,
       professionalId,
-      serviceId: service?.id,
-      serviceName: service?.name,
+      serviceId: selectedService?.id,
+      serviceName: selectedService?.name || existingAppointment?.serviceName,
       roomId: room?.id,
       roomName: room?.name,
-      startTime: startDateTime.toISOString(),
-      endTime: endDateTime.toISOString(),
+      startTime: computedWindow.startIso,
+      endTime: computedWindow.endIso,
       status,
       appointmentType,
       notes,
       isOverbook,
       dateYmd: date,
       horaFormatada: time,
-      n8nInicio: selectedN8nInicio || startDateTime.toISOString(),
+      n8nInicio: selectedN8nInicio || computedWindow.startIso,
       sendToN8n: Boolean(sendToN8n && !existingAppointment),
     });
 
@@ -276,6 +497,19 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   const matchedBranchRooms = rooms.filter((r) => r.branchId === branchId);
   const branchRooms = matchedBranchRooms.length > 0 ? matchedBranchRooms : rooms;
 
+  const displayedSlots =
+    localSlotSuggestions.length > 0
+      ? localSlotSuggestions
+      : n8nSlots.map((s) => {
+          const calc = calculateEndTimeFromStart(date, s.hora, durationMinutes);
+          return {
+            hora: s.hora,
+            endHm: calc.endHm,
+            startIso: s.inicio,
+            endIso: calc.endIso,
+          };
+        });
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
       <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-6">
@@ -290,7 +524,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                 {existingAppointment ? 'Editar Consulta Médica' : 'Novo Agendamento'}
               </h3>
               <p className="text-xs text-slate-400">
-                Verificação automática de horários disponíveis e confirmação de consulta
+                Duração automática por procedimento, filtro de profissional habilitado e validação anti-conflito
               </p>
             </div>
           </div>
@@ -450,45 +684,61 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
             )}
           </div>
 
+          {/* Procedimento / Serviço (SOMENTE Nome + Duração; SEM preço/valor) & Profissional Habilitado */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Médico Responsável</label>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Procedimento / Serviço
+              </label>
               <select
-                value={professionalId}
-                onChange={(e) => setProfessionalId(e.target.value)}
+                value={serviceId}
+                onChange={(e) => handleSelectService(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
-                {professionals.map((pr) => (
+                {selectableServices.length === 0 && (
+                  <option value="">Nenhum procedimento ativo cadastrado</option>
+                )}
+                {selectableServices.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.durationMinutes} min)
+                    {s.isActive === false ? ' [Inativo]' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block font-semibold text-slate-700">
+                  Profissional Responsável
+                </label>
+                {isSingleCompatibleProf && (
+                  <span className="text-[10px] font-semibold text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded border border-sky-200">
+                    Seleção automática
+                  </span>
+                )}
+              </div>
+              <select
+                value={professionalId}
+                disabled={isSingleCompatibleProf && compatibleProfessionals.length === 1}
+                onChange={(e) => setProfessionalId(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500"
+              >
+                {compatibleProfessionals.length === 0 && (
+                  <option value="">Nenhum profissional habilitado</option>
+                )}
+                {compatibleProfessionals.map((pr) => (
                   <option key={pr.id} value={pr.id}>
                     {pr.fullName} ({pr.councilNumber})
                   </option>
                 ))}
               </select>
             </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Procedimento / Serviço</label>
-              <select
-                value={serviceId}
-                onChange={(e) => {
-                  setServiceId(e.target.value);
-                  const selectedSrv = services.find((s) => s.id === e.target.value);
-                  if (selectedSrv) setDurationMinutes(selectedSrv.durationMinutes);
-                }}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
-              >
-                {services.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.durationMinutes} min)
-                  </option>
-                ))}
-              </select>
-            </div>
           </div>
 
-          {/* Date, Time & n8n Available Slots */}
+          {/* Date, Start Time, Duration & Computed End Time */}
           <div className="space-y-2.5">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Data</label>
                 <input
@@ -514,27 +764,42 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Duração (min)</label>
-                <input
-                  type="number"
-                  min="15"
-                  step="5"
-                  value={durationMinutes}
-                  onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500"
-                />
+                <label className="block font-semibold text-slate-700 mb-1">Duração</label>
+                <div className="w-full px-3 py-2 border border-slate-200 bg-slate-50 rounded-lg font-mono tabular-nums font-bold text-slate-800 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  <span>{durationMinutes} min</span>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Término Previsto
+                </label>
+                <div className="w-full px-3 py-2 border border-sky-200 bg-sky-50 rounded-lg font-mono tabular-nums font-bold text-sky-900">
+                  {computedWindow.endHm}
+                </div>
               </div>
             </div>
+
+            {/* Real-time conflict / availability feedback */}
+            {!slotValidation.available && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 text-xs text-rose-800">
+                <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="font-bold block">Horário Indisponível</strong>
+                  <span>{slotValidation.reason}</span>
+                </div>
+              </div>
+            )}
 
             {/* Availability Bar */}
             <div className="p-3 bg-sky-50/70 rounded-xl border border-sky-200/80 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold text-sky-900">
-                  Horários Disponíveis
+                  Horários Disponíveis na Agenda ({durationMinutes} min)
                 </span>
                 <button
                   type="button"
-                  onClick={() => void loadN8nSlots(date)}
+                  onClick={() => void loadSlots(date)}
                   disabled={slotsLoading}
                   className="text-[11px] font-semibold text-sky-700 hover:text-sky-900 inline-flex items-center gap-1"
                 >
@@ -548,29 +813,31 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>Consultando agenda em tempo real...</span>
                 </div>
-              ) : n8nSlots.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {n8nSlots.map((slot) => (
+              ) : displayedSlots.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {displayedSlots.map((slot) => (
                     <button
-                      key={slot.inicio}
+                      key={`${slot.hora}_${slot.startIso}`}
                       type="button"
                       onClick={() => {
                         setTime(slot.hora);
-                        setSelectedN8nInicio(slot.inicio);
+                        setSelectedN8nInicio(slot.startIso);
                       }}
+                      title={`Início ${slot.hora} · Término ${slot.endHm}`}
                       className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-semibold border transition tabular-nums ${
                         time === slot.hora
                           ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
                           : 'bg-white text-slate-700 border-slate-300 hover:border-sky-400 hover:text-sky-800'
                       }`}
                     >
-                      {slot.hora}
+                      {slot.hora} – {slot.endHm}
                     </button>
                   ))}
                 </div>
               ) : (
                 <p className="text-[11px] text-slate-600">
-                  {slotsInfo || 'Nenhum horário disponível sugerido — você ainda pode definir um horário manual ou encaixe acima.'}
+                  {slotsInfo ||
+                    'Nenhum horário livre encontrado para esta data e duração com as regras de expediente/bloqueios atuais.'}
                 </p>
               )}
             </div>
@@ -626,7 +893,9 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
             <label className="p-3 bg-amber-50 rounded-xl border border-amber-200 flex items-center justify-between gap-2 cursor-pointer">
               <div className="text-xs text-amber-800">
                 <span className="font-bold block">Permitir Encaixe</span>
-                <span className="text-[11px] text-amber-700">Ignora alertas de sobreposição.</span>
+                <span className="text-[11px] text-amber-700">
+                  Permite sobreposição de horários (mantém bloqueios/expediente).
+                </span>
               </div>
               <input
                 type="checkbox"
@@ -644,7 +913,9 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                     Enviar Confirmação Automática
                   </span>
-                  <span className="text-[11px] text-emerald-700">Notifica o paciente sobre a consulta via WhatsApp.</span>
+                  <span className="text-[11px] text-emerald-700">
+                    Notifica o paciente sobre a consulta via WhatsApp.
+                  </span>
                 </div>
                 <input
                   type="checkbox"
@@ -668,8 +939,8 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="px-5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-60 rounded-lg shadow-sm transition inline-flex items-center gap-2"
+              disabled={isSubmitting || !slotValidation.available}
+              className="px-5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 rounded-lg shadow-sm transition inline-flex items-center gap-2"
             >
               {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>{isSubmitting ? 'Salvando...' : 'Salvar Agendamento'}</span>

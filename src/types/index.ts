@@ -228,6 +228,7 @@ export interface Room {
 export type MenuKey =
   | 'dashboard'
   | 'appointments'
+  | 'services'
   | 'call_panel'
   | 'patients'
   | 'medical_records'
@@ -308,7 +309,42 @@ export interface Service {
   price: number;
   description?: string;
   specialtyId?: string;
+  defaultProfessionalId?: string;
+  professionalIds?: string[];
   isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ProfessionalAvailabilityRule {
+  id: string;
+  organizationId: string;
+  branchId?: string | null;
+  professionalId: string;
+  dayOfWeek: number; // 0 = Domingo .. 6 = Sábado
+  startTime: string; // HH:mm
+  endTime: string;   // HH:mm
+  breakStartTime?: string | null; // HH:mm
+  breakEndTime?: string | null;   // HH:mm
+  slotIntervalMinutes?: number;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ProfessionalTimeBlock {
+  id: string;
+  organizationId: string;
+  branchId?: string | null;
+  professionalId: string;
+  blockType: 'block' | 'absence' | 'vacation' | 'maintenance';
+  title: string;
+  startTime: string; // ISO
+  endTime: string;   // ISO
+  notes?: string;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Patient {
@@ -409,8 +445,12 @@ export interface Appointment {
   patientPhone: string;
   professionalId: string;
   professionalName: string;
+  professionalNameSnapshot?: string;
   serviceId?: string;
   serviceName?: string;
+  serviceNameSnapshot?: string;
+  serviceDurationMinutesSnapshot?: number;
+  servicePriceSnapshot?: number;
   roomId?: string;
   roomName?: string;
   startTime: string; // ISO String

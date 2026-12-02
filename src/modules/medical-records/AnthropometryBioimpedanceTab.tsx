@@ -1,12 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  CheckSquare,
   Edit3,
   Loader2,
   Plus,
   Printer,
   Scale,
+  Square,
   TrendingDown,
   TrendingUp,
   X,
@@ -18,9 +20,15 @@ import {
 } from '../../types';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import {
+  AnthropometricMetricKey,
+  extractAvailableAnthropometryMetrics,
+  extractMultiMetricSeries,
   extractRealWeightSeries,
   formatMetricDisplay,
+  groupSeriesByUnit,
   hasAnyAnthropometricMetric,
+  MultiMetricChartPoint,
+  MultiMetricSeries,
   parseOptionalPositiveMetric,
   sortAnthropometryDesc,
   toLocalDateTimeInputValue,
@@ -36,6 +44,9 @@ interface AnthropometryBioimpedanceTabProps {
   measurements: AnthropometricMeasurement[];
   canCreate: boolean;
   canEdit: boolean;
+  defaultSourceType?: 'manual' | 'bioimpedance';
+  panelTitle?: string;
+  panelSubtitle?: string;
   onRefreshBundle: () => Promise<void>;
   onPrintHistory: (orderedMeasurements: AnthropometricMeasurement[]) => void;
 }
@@ -64,16 +75,22 @@ export const AnthropometryBioimpedanceTab: React.FC<AnthropometryBioimpedanceTab
   measurements,
   canCreate,
   canEdit,
+  defaultSourceType = 'manual',
+  panelTitle,
+  panelSubtitle,
   onRefreshBundle,
   onPrintHistory,
 }) => {
   const [period, setPeriod] = useState<WeightChartPeriod>('all');
+  const [selectedMetricKeys, setSelectedMetricKeys] = useState<AnthropometricMetricKey[]>([
+    'weightKg',
+  ]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<AnthropometricMeasurement | null>(null);
 
   // Modal Form States (string inputs so blank stays blank -> null, NEVER 0)
   const [measuredAt, setMeasuredAt] = useState('');
-  const [sourceType, setSourceType] = useState<'manual' | 'bioimpedance'>('manual');
+  const [sourceType, setSourceType] = useState<'manual' | 'bioimpedance'>(defaultSourceType);
   const [weightInput, setWeightInput] = useState('');
   const [abdominalInput, setAbdominalInput] = useState('');
   const [rightArmInput, setRightArmInput] = useState('');
@@ -91,10 +108,33 @@ export const AnthropometryBioimpedanceTab: React.FC<AnthropometryBioimpedanceTab
     [measurements]
   );
 
-  const weightSeries = useMemo(
-    () => extractRealWeightSeries(orderedMeasurements, period),
-    [orderedMeasurements, period]
+  const availableMetrics = useMemo(
+    () => extractAvailableAnthropometryMetrics(orderedMeasurements, patient),
+    [orderedMeasurements, patient]
   );
+
+  useEffect(() => {
+    const validKeys = new Set(availableMetrics.map((m) => m.key));
+    setSelectedMetricKeys((prev) => {
+      const filtered = prev.filter((k) => validKeys.has(k));
+      if (filtered.length > 0) return filtered;
+      if (availableMetrics.length === 0) return [];
+      return [validKeys.has('weightKg') ? 'weightKg' : availableMetrics[0].key];
+    });
+  }, [availableMetrics]);
+
+  const activeSeries = useMemo(
+    () =>
+      extractMultiMetricSeries(
+        orderedMeasurements,
+        patient,
+        selectedMetricKeys,
+        period
+      ),
+    [orderedMeasurements, patient, selectedMetricKeys, period]
+  );
+
+  const unitGroups = useMemo(() => groupSeriesByUnit(activeSeries), [activeSeries]);
 
   const allWeightRecords = useMemo(
     () => extractRealWeightSeries(orderedMeasurements, 'all'),
@@ -109,10 +149,16 @@ export const AnthropometryBioimpedanceTab: React.FC<AnthropometryBioimpedanceTab
       ? Math.round((latestWeightPoint.weightKg - previousWeightPoint.weightKg) * 10) / 10
       : null;
 
+  const toggleMetricKey = (key: AnthropometricMetricKey) => {
+    setSelectedMetricKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
   const openNewModal = () => {
     setEditingEntry(null);
     setMeasuredAt(toLocalDateTimeInputValue());
-    setSourceType('manual');
+    setSourceType(defaultSourceType);
     setWeightInput('');
     setAbdominalInput('');
     setRightArmInput('');
@@ -239,10 +285,13 @@ export const AnthropometryBioimpedanceTab: React.FC<AnthropometryBioimpedanceTab
         <div>
           <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
             <Scale className="w-4 h-4 text-sky-600" />
-            <span>Histórico de Antropometria e Bioimpedância ({orderedMeasurements.length})</span>
+            <span>
+              {panelTitle || 'Histórico de Antropometria e Bioimpedância'} ({orderedMeasurements.length})
+            </span>
           </h3>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            Registro cronológico unificado: Peso (kg) e 7 circunferências corporais (cm), integrado às evoluções SOAP assinadas.
+            {panelSubtitle ||
+              'Registro cronológico unificado: Peso (kg) e 7 circunferências corporais (cm), integrado às evoluções SOAP assinadas.'}
           </p>
         </div>
 
@@ -350,15 +399,15 @@ export const AnthropometryBioimpedanceTab: React.FC<AnthropometryBioimpedanceTab
         </div>
       </div>
 
-      {/* Weight Evolution Real Time-Series SVG Chart */}
+      {/* Dynamic Multi-Metric Time-Series SVG Charts */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h4 className="text-xs font-bold text-slate-900">
-              Gráfico de Evolução de Peso (Dados Reais)
+              Evolução Antropométrica &amp; Bioimpedância (Dados Reais)
             </h4>
             <p className="text-[11px] text-slate-500">
-              Exibe exclusivamente datas e pesos aferidos no banco de dados (sem pontos sintéticos).
+              Exibe exclusivamente métricas e datas aferidas no banco de dados (sem preenchimento com zero ou pontos sintéticos).
             </p>
           </div>
           <div className="inline-flex flex-wrap gap-1 bg-slate-100 p-1 rounded-xl text-[11px] font-semibold">
@@ -387,7 +436,95 @@ export const AnthropometryBioimpedanceTab: React.FC<AnthropometryBioimpedanceTab
           </div>
         </div>
 
-        <WeightEvolutionSvgChart series={weightSeries} />
+        {/* Dynamic Metric Selector (only metrics with positive stored values) */}
+        {availableMetrics.length > 0 && (
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                Métricas Disponíveis neste Paciente ({availableMetrics.length})
+              </span>
+              <div className="flex items-center gap-2 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setSelectedMetricKeys(availableMetrics.map((m) => m.key))}
+                  className="text-sky-700 hover:underline"
+                >
+                  Selecionar todas
+                </button>
+                <span className="text-slate-300">|</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMetricKeys([])}
+                  className="text-slate-500 hover:text-slate-800 hover:underline"
+                >
+                  Limpar
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {availableMetrics.map((metric) => {
+                const isSelected = selectedMetricKeys.includes(metric.key);
+                return (
+                  <button
+                    key={metric.key}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => toggleMetricKey(metric.key)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition inline-flex items-center gap-1.5 ${
+                      isSelected
+                        ? 'bg-white border-slate-300 text-slate-900 shadow-xs'
+                        : 'bg-slate-100/60 border-slate-200 text-slate-500 hover:bg-white hover:text-slate-800'
+                    }`}
+                  >
+                    {isSelected ? (
+                      <CheckSquare className="w-3.5 h-3.5 shrink-0" style={{ color: metric.color }} />
+                    ) : (
+                      <Square className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                    )}
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: metric.color }}
+                    />
+                    <span>{metric.shortLabel}</span>
+                    <span className="text-[10px] text-slate-400">({metric.unit})</span>
+                    {metric.count != null && (
+                      <span className="px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">
+                        {metric.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Unit-grouped SVG Charts or Empty State */}
+        {availableMetrics.length === 0 ? (
+          <div className="h-36 rounded-xl bg-slate-50 border border-dashed border-slate-200 flex items-center justify-center text-xs text-slate-400 px-4 text-center">
+            Nenhuma métrica antropométrica ou de bioimpedância aferida para gerar gráficos ainda.
+          </div>
+        ) : selectedMetricKeys.length === 0 ? (
+          <div className="h-36 rounded-xl bg-slate-50 border border-dashed border-slate-200 flex items-center justify-center text-xs text-slate-500 px-4 text-center">
+            Selecione ao menos uma métrica acima para visualizar sua evolução temporal.
+          </div>
+        ) : unitGroups.length === 0 ? (
+          <div className="h-36 rounded-xl bg-slate-50 border border-dashed border-slate-200 flex items-center justify-center text-xs text-slate-400 px-4 text-center">
+            Nenhum registro encontrado no período selecionado para as métricas marcadas.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {unitGroups.map((group) => (
+              <UnitSeriesSvgChart
+                key={group.unit}
+                title={group.title}
+                unit={group.unit}
+                series={group.series}
+              />
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Unified Chronological Table (Pages 3 & 9) */}
@@ -741,153 +878,274 @@ export const AnthropometryBioimpedanceTab: React.FC<AnthropometryBioimpedanceTab
   );
 };
 
-const WeightEvolutionSvgChart: React.FC<{
-  series: Array<{ id: string; measuredAt: string; weightKg: number }>;
-}> = ({ series }) => {
-  if (series.length === 0) {
-    return (
-      <div className="h-40 rounded-xl bg-slate-50 border border-dashed border-slate-200 flex items-center justify-center text-xs text-slate-400">
-        Nenhum registro de peso encontrado no período selecionado.
-      </div>
-    );
+const UnitSeriesSvgChart: React.FC<{
+  title: string;
+  unit: string;
+  series: MultiMetricSeries[];
+}> = ({ title, unit, series }) => {
+  const [hoveredPoint, setHoveredPoint] = useState<{
+    point: MultiMetricChartPoint;
+    color: string;
+    label: string;
+  } | null>(null);
+
+  const allPoints = series.flatMap((s) => s.points);
+  if (allPoints.length === 0) {
+    return null;
   }
 
-  const width = 760;
-  const height = 180;
-  const padLeft = 46;
-  const padRight = 24;
-  const padTop = 20;
-  const padBottom = 32;
+  const width = 780;
+  const height = 210;
+  const padLeft = 52;
+  const padRight = 28;
+  const padTop = 22;
+  const padBottom = 34;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
-  const weights = series.map((s) => s.weightKg);
-  const rawMin = Math.min(...weights);
-  const rawMax = Math.max(...weights);
-  const paddingRange = Math.max(1.5, (rawMax - rawMin) * 0.25);
-  const minY = Math.max(0, Math.floor((rawMin - paddingRange) * 10) / 10);
-  const maxY = Math.ceil((rawMax + paddingRange) * 10) / 10;
+  const allValues = allPoints.map((p) => p.value);
+  const rawMinY = Math.min(...allValues);
+  const rawMaxY = Math.max(...allValues);
+  const yPadding = Math.max(1.2, (rawMaxY - rawMinY) * 0.2);
+  const minY = Math.max(0, Math.floor((rawMinY - yPadding) * 10) / 10);
+  const maxY = Math.ceil((rawMaxY + yPadding) * 10) / 10;
   const spanY = Math.max(1, maxY - minY);
 
-  const coords = series.map((pt, idx) => {
-    const x =
-      series.length === 1
-        ? padLeft + plotW / 2
-        : padLeft + (idx / (series.length - 1)) * plotW;
-    const y = padTop + plotH - ((pt.weightKg - minY) / spanY) * plotH;
-    return { ...pt, x, y };
-  });
+  const uniqueTimestamps = Array.from(new Set(allPoints.map((p) => p.timestampMs))).sort(
+    (a, b) => a - b
+  );
+  const minTs = uniqueTimestamps[0];
+  const maxTs = uniqueTimestamps[uniqueTimestamps.length - 1];
+  const spanTs = Math.max(1, maxTs - minTs);
 
-  const polylinePoints = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
-  const areaPath =
-    coords.length > 1
-      ? `M ${coords[0].x.toFixed(1)},${(padTop + plotH).toFixed(1)} ` +
-        coords.map((c) => `L ${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ') +
-        ` L ${coords[coords.length - 1].x.toFixed(1)},${(padTop + plotH).toFixed(1)} Z`
-      : '';
+  const computeX = (ts: number) =>
+    uniqueTimestamps.length <= 1
+      ? padLeft + plotW / 2
+      : padLeft + ((ts - minTs) / spanTs) * plotW;
+
+  const computeY = (val: number) => padTop + plotH - ((val - minY) / spanY) * plotH;
 
   const yTicks = [minY, minY + spanY / 2, maxY];
 
-  return (
-    <div className="w-full overflow-x-auto">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="w-full h-44 min-w-[480px]"
-        role="img"
-        aria-label="Gráfico de evolução de peso do paciente"
-      >
-        <defs>
-          <linearGradient id="medsyncWeightArea" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#0284c7" stopOpacity="0.22" />
-            <stop offset="100%" stopColor="#0284c7" stopOpacity="0.02" />
-          </linearGradient>
-        </defs>
+  const xTickIndices =
+    uniqueTimestamps.length <= 6
+      ? uniqueTimestamps.map((_, idx) => idx)
+      : Array.from(
+          new Set([
+            0,
+            Math.floor((uniqueTimestamps.length - 1) / 3),
+            Math.floor(((uniqueTimestamps.length - 1) * 2) / 3),
+            uniqueTimestamps.length - 1,
+          ])
+        );
 
-        {yTicks.map((val, i) => {
-          const y = padTop + plotH - ((val - minY) / spanY) * plotH;
-          return (
-            <g key={i}>
-              <line
-                x1={padLeft}
-                y1={y}
-                x2={width - padRight}
-                y2={y}
-                stroke="#e2e8f0"
-                strokeDasharray="3 3"
-              />
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold text-slate-800">{title}</span>
+          <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-600">
+            {unit}
+          </span>
+        </div>
+
+        {/* Accessible Color Legend */}
+        <div className="flex flex-wrap items-center gap-3 text-[11px]">
+          {series.map((s) => {
+            const latest = s.points[s.points.length - 1];
+            return (
+              <span key={s.definition.key} className="inline-flex items-center gap-1.5 text-slate-700 font-semibold">
+                <span
+                  className="w-2.5 h-2.5 rounded-full inline-block"
+                  style={{ backgroundColor: s.definition.color }}
+                />
+                <span>{s.definition.shortLabel}:</span>
+                <span className="tabular-nums font-bold text-slate-900">
+                  {latest.value.toLocaleString('pt-BR', {
+                    minimumFractionDigits: s.definition.decimals,
+                    maximumFractionDigits: s.definition.decimals,
+                  })}{' '}
+                  {unit}
+                </span>
+              </span>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Interactive Tooltip Banner (accessible without overlap) */}
+      <div className="min-h-[26px] flex items-center justify-between text-[11px] px-2.5 py-1 rounded-lg bg-white border border-slate-200/80">
+        {hoveredPoint ? (
+          <div className="flex flex-wrap items-center gap-2 text-slate-700">
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: hoveredPoint.color }}
+            />
+            <span className="font-bold text-slate-900">{hoveredPoint.label}</span>
+            <span className="tabular-nums font-extrabold text-sky-700">
+              {hoveredPoint.point.value.toLocaleString('pt-BR', {
+                minimumFractionDigits: 1,
+                maximumFractionDigits: 1,
+              })}{' '}
+              {hoveredPoint.point.unit}
+            </span>
+            <span className="text-slate-400">&bull;</span>
+            <span>
+              {new Date(hoveredPoint.point.measuredAt).toLocaleDateString('pt-BR')}{' '}
+              {new Date(hoveredPoint.point.measuredAt).toLocaleTimeString('pt-BR', {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </span>
+            <span className="text-slate-400">&bull;</span>
+            <span className="text-slate-600">
+              Origem: {SOURCE_LABELS[hoveredPoint.point.sourceType]?.label || 'Antropometria'}
+            </span>
+          </div>
+        ) : (
+          <span className="text-slate-400">
+            Passe o mouse ou foque sobre qualquer ponto para ver data, métrica, valor e origem da aferição.
+          </span>
+        )}
+      </div>
+
+      <div className="w-full overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="w-full h-48 min-w-[480px]"
+          role="img"
+          aria-label={`Gráfico multi-métrica (${title})`}
+        >
+          {yTicks.map((val, i) => {
+            const y = computeY(val);
+            return (
+              <g key={i}>
+                <line
+                  x1={padLeft}
+                  y1={y}
+                  x2={width - padRight}
+                  y2={y}
+                  stroke="#e2e8f0"
+                  strokeDasharray="3 3"
+                />
+                <text
+                  x={padLeft - 8}
+                  y={y + 3.5}
+                  textAnchor="end"
+                  fontSize="10"
+                  fill="#64748b"
+                >
+                  {val.toFixed(1)}
+                </text>
+              </g>
+            );
+          })}
+
+          {xTickIndices.map((idx) => {
+            const ts = uniqueTimestamps[idx];
+            const x = computeX(ts);
+            const dateLabel = new Date(ts).toLocaleDateString('pt-BR', {
+              day: '2-digit',
+              month: '2-digit',
+            });
+            return (
               <text
-                x={padLeft - 6}
-                y={y + 3}
-                textAnchor="end"
-                fontSize="10"
+                key={ts}
+                x={x}
+                y={height - 10}
+                textAnchor="middle"
+                fontSize="9.5"
                 fill="#64748b"
               >
-                {val.toFixed(1)}
+                {dateLabel}
               </text>
-            </g>
-          );
-        })}
+            );
+          })}
 
-        {areaPath && <path d={areaPath} fill="url(#medsyncWeightArea)" />}
+          {series.map((s) => {
+            const coords = s.points.map((pt) => ({
+              pt,
+              x: computeX(pt.timestampMs),
+              y: computeY(pt.value),
+            }));
+            const polylinePoints = coords
+              .map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+              .join(' ');
 
-        {coords.length > 1 && (
-          <polyline
-            fill="none"
-            stroke="#0284c7"
-            strokeWidth="2.5"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            points={polylinePoints}
-          />
-        )}
+            return (
+              <g key={s.definition.key}>
+                {coords.length > 1 && (
+                  <polyline
+                    fill="none"
+                    stroke={s.definition.color}
+                    strokeWidth="2.4"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                    points={polylinePoints}
+                  />
+                )}
 
-        {coords.map((pt, idx) => {
-          const showLabel =
-            coords.length <= 10 ||
-            idx === 0 ||
-            idx === coords.length - 1 ||
-            idx % Math.ceil(coords.length / 8) === 0;
-          const dateLabel = new Date(pt.measuredAt).toLocaleDateString('pt-BR', {
-            day: '2-digit',
-            month: '2-digit',
-          });
-          return (
-            <g key={pt.id}>
-              <circle cx={pt.x} cy={pt.y} r="4.5" fill="#ffffff" stroke="#0284c7" strokeWidth="2.5" />
-              <title>
-                {new Date(pt.measuredAt).toLocaleDateString('pt-BR')} —{' '}
-                {pt.weightKg.toLocaleString('pt-BR', { minimumFractionDigits: 1 })} kg
-              </title>
-              {showLabel && (
-                <>
-                  <text
-                    x={pt.x}
-                    y={Math.max(12, pt.y - 9)}
-                    textAnchor="middle"
-                    fontSize="10"
-                    fontWeight="700"
-                    fill="#0f172a"
-                  >
-                    {pt.weightKg.toLocaleString('pt-BR', {
-                      minimumFractionDigits: 1,
-                      maximumFractionDigits: 1,
-                    })}
-                  </text>
-                  <text
-                    x={pt.x}
-                    y={height - 10}
-                    textAnchor="middle"
-                    fontSize="9.5"
-                    fill="#64748b"
-                  >
-                    {dateLabel}
-                  </text>
-                </>
-              )}
-            </g>
-          );
-        })}
-      </svg>
+                {coords.map(({ pt, x, y }) => {
+                  const isFocused = hoveredPoint?.point.id === pt.id;
+                  const formattedVal = pt.value.toLocaleString('pt-BR', {
+                    minimumFractionDigits: s.definition.decimals,
+                    maximumFractionDigits: s.definition.decimals,
+                  });
+                  return (
+                    <g
+                      key={pt.id}
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`${s.definition.label}: ${formattedVal} ${unit} em ${new Date(
+                        pt.measuredAt
+                      ).toLocaleDateString('pt-BR')}`}
+                      className="cursor-pointer outline-none"
+                      onMouseEnter={() =>
+                        setHoveredPoint({
+                          point: pt,
+                          color: s.definition.color,
+                          label: s.definition.label,
+                        })
+                      }
+                      onFocus={() =>
+                        setHoveredPoint({
+                          point: pt,
+                          color: s.definition.color,
+                          label: s.definition.label,
+                        })
+                      }
+                      onMouseLeave={() =>
+                        setHoveredPoint((curr) => (curr?.point.id === pt.id ? null : curr))
+                      }
+                      onBlur={() =>
+                        setHoveredPoint((curr) => (curr?.point.id === pt.id ? null : curr))
+                      }
+                    >
+                      <circle cx={x} cy={y} r="10" fill="transparent" />
+                      <circle
+                        cx={x}
+                        cy={y}
+                        r={isFocused ? 5.5 : 4}
+                        fill="#ffffff"
+                        stroke={s.definition.color}
+                        strokeWidth={isFocused ? 3 : 2.2}
+                      />
+                      <title>
+                        {`${s.definition.label}: ${formattedVal} ${unit} — ${new Date(
+                          pt.measuredAt
+                        ).toLocaleDateString('pt-BR')} (${
+                          SOURCE_LABELS[pt.sourceType]?.label || 'Antropometria'
+                        })`}
+                      </title>
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
     </div>
   );
 };
+

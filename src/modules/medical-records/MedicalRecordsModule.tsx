@@ -86,6 +86,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   const canCreateClinicalDoc = canCreateInMenu('medical_records');
   const canEditClinicalDoc = canEditInMenu('medical_records');
   const canDeleteClinicalDoc = canDeleteInMenu('medical_records') || canEditInMenu('medical_records');
+  const canCreatePatientRecord = canCreateInMenu('patients');
   const canEditPatientRecord = canEditInMenu('patients');
   const { organization, activeBranchId, branches } = useTenant();
 
@@ -1314,8 +1315,16 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
           professionalName={currentUser.fullName}
           professionalCouncil={councilNumber}
           anamnesisRecords={anamnesisRecords}
-          canCreate={canCreateClinicalDoc && canEditMedicalRecords && canWriteClinicalForSelected}
-          canEdit={canEditClinicalDoc && canEditMedicalRecords && canWriteClinicalForSelected}
+          canCreate={
+            ((canCreateClinicalDoc && canEditMedicalRecords) ||
+              canCreatePatientRecord ||
+              canEditPatientRecord) &&
+            canWriteClinicalForSelected
+          }
+          canEdit={
+            ((canEditClinicalDoc && canEditMedicalRecords) || canEditPatientRecord) &&
+            canWriteClinicalForSelected
+          }
           onRefreshBundle={() => loadPatientBundle(selectedPatient)}
           onEditPatientRegistration={
             canEditPatientRecord ? () => setIsPatientEditModalOpen(true) : undefined
@@ -1341,8 +1350,16 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
           professionalId={activeProf?.id || currentUser.id}
           professionalName={currentUser.fullName}
           measurements={anthropometryMeasurements}
-          canCreate={canCreateClinicalDoc && canEditMedicalRecords && canWriteClinicalForSelected}
-          canEdit={canEditClinicalDoc && canEditMedicalRecords && canWriteClinicalForSelected}
+          canCreate={
+            ((canCreateClinicalDoc && canEditMedicalRecords) ||
+              canCreatePatientRecord ||
+              canEditPatientRecord) &&
+            canWriteClinicalForSelected
+          }
+          canEdit={
+            ((canEditClinicalDoc && canEditMedicalRecords) || canEditPatientRecord) &&
+            canWriteClinicalForSelected
+          }
           onRefreshBundle={() => loadPatientBundle(selectedPatient)}
           onPrintHistory={(orderedMeasurements) =>
             setPrintableDoc({

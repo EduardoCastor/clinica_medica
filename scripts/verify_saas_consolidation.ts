@@ -61,6 +61,22 @@ import {
   resolveEffectiveTemplateConfig,
 } from '../src/services/websiteTemplateService';
 import { Clinic, WebsiteConfig } from '../src/types';
+import { MENU_DEFINITIONS, DEFAULT_ROLE_PERMISSIONS } from '../src/services/rbacConfig';
+import {
+  calculateEndTimeFromStart,
+  getCompatibleProfessionalsForService,
+  resolveProfessionalSelectionOnServiceChange,
+  evaluateLocalSlotAvailability,
+  buildAvailableSlotSuggestions,
+  parseBrlPriceInput,
+  formatDurationLabel,
+  translateSchedulingErrorMessage,
+} from '../src/services/servicesCloudService';
+import {
+  extractAvailableAnthropometryMetrics,
+  extractMultiMetricSeries,
+  groupSeriesByUnit,
+} from '../src/services/pepClinicalUtils';
 
 function makeJwt(payload: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -2050,6 +2066,444 @@ async function runTests() {
         domainResolverCode.includes('SITE_UNAVAILABLE'),
       true,
       'Camadas frontend devem integrar isResolvingDomain, UnknownClinicDomainPage, SEO JSON-LD, editor completo e zero fallback para Newton Mureb'
+    );
+  }
+
+  // 20. Procedimentos & Serviços, Agendamento Inteligente, Snapshots, RBAC Unificado e Gráficos Multi-Métrica
+  {
+    const procMigrationSql = fs.readFileSync(
+      path.join(root, 'supabase/migrations/20261204000000_procedures_scheduling_and_unified_pep_rbac.sql'),
+      'utf8'
+    );
+    const sidebarCode = fs.readFileSync(path.join(root, 'src/components/Sidebar.tsx'), 'utf8');
+    const appCode = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+    const servicesModuleCode = fs.readFileSync(
+      path.join(root, 'src/modules/services/ServicesModule.tsx'),
+      'utf8'
+    );
+    const servicesCloudCode = fs.readFileSync(
+      path.join(root, 'src/services/servicesCloudService.ts'),
+      'utf8'
+    );
+    const appointmentFormCode = fs.readFileSync(
+      path.join(root, 'src/modules/appointments/AppointmentFormModal.tsx'),
+      'utf8'
+    );
+    const callPanelCode = fs.readFileSync(
+      path.join(root, 'src/modules/call-panel/CallPanelModule.tsx'),
+      'utf8'
+    );
+    const publicDisplayCode = fs.readFileSync(
+      path.join(root, 'src/modules/call-panel/PublicAttendanceDisplayPage.tsx'),
+      'utf8'
+    );
+    const patientDetailsCode = fs.readFileSync(
+      path.join(root, 'src/modules/patients/PatientDetailsModal.tsx'),
+      'utf8'
+    );
+    const patientFormCode = fs.readFileSync(
+      path.join(root, 'src/modules/patients/PatientFormModal.tsx'),
+      'utf8'
+    );
+    const medicalRecordsModuleCode = fs.readFileSync(
+      path.join(root, 'src/modules/medical-records/MedicalRecordsModule.tsx'),
+      'utf8'
+    );
+    const anthropometryTabCode = fs.readFileSync(
+      path.join(root, 'src/modules/medical-records/AnthropometryBioimpedanceTab.tsx'),
+      'utf8'
+    );
+
+    // 20.1 Menu "Procedimentos e Serviços" & RBAC
+    const servicesMenuDef = MENU_DEFINITIONS.find((m) => m.key === 'services');
+    assert.ok(servicesMenuDef, 'MENU_DEFINITIONS deve conter o item services');
+    assert.equal(servicesMenuDef?.label, 'Procedimentos e Serviços');
+    assert.ok(
+      DEFAULT_ROLE_PERMISSIONS.clinic_admin.services?.canAdmin === true &&
+        DEFAULT_ROLE_PERMISSIONS.branch_admin.services?.canCreate === true &&
+        DEFAULT_ROLE_PERMISSIONS.receptionist.services?.canView === true &&
+        DEFAULT_ROLE_PERMISSIONS.patient.services?.canView === false,
+      'Permissões RBAC de services devem contemplar perfis clínicos/administrativos e negar paciente'
+    );
+    assert.equal(
+      sidebarCode.includes("id: 'services'") &&
+        sidebarCode.includes('Procedimentos e Serviços') &&
+        appCode.includes("activeClinicTab === 'services'") &&
+        appCode.includes('ServicesModule'),
+      true,
+      'Sidebar e App.tsx devem rotear o menu Procedimentos e Serviços para ServicesModule'
+    );
+    assert.equal(
+      servicesModuleCode.includes('deleteServiceInCloud') &&
+        servicesCloudCode.includes('checkServiceUsageInCloud') &&
+        servicesCloudCode.includes('PROCEDURE_IN_USE'),
+      true,
+      'ServicesModule e ServicesCloudService devem suportar CRUD completo e bloquear exclusão física de procedimento utilizado'
+    );
+
+    // 20.2 Cálculo de horário final, vínculo de profissionais e conflitos de agenda
+    const calc45 = calculateEndTimeFromStart('2026-12-07', '09:30', 45);
+    assert.equal(calc45.valid, true);
+    assert.equal(calc45.endHm, '10:15');
+    assert.equal(formatDurationLabel(90), '1h30 (90 min)');
+    assert.equal(parseBrlPriceInput('1.250,50').value, 1250.5);
+
+    const mockProfs = [
+      {
+        id: 'prof-1',
+        organizationId: 'org-1',
+        fullName: 'Dra. Ana Silva',
+        specialtyId: 'spec-1',
+        specialtyName: 'Clínica Médica',
+        councilNumber: 'CRM 12345/SP',
+        phone: '11999990001',
+        email: 'ana@clinica.com',
+        bio: '',
+        color: '#0284c7',
+        isActive: true,
+        branchIds: ['br-1'],
+      },
+      {
+        id: 'prof-2',
+        organizationId: 'org-1',
+        fullName: 'Dr. Bruno Costa',
+        specialtyId: 'spec-2',
+        specialtyName: 'Nutrologia',
+        councilNumber: 'CRM 67890/SP',
+        phone: '11999990002',
+        email: 'bruno@clinica.com',
+        bio: '',
+        color: '#0d9488',
+        isActive: true,
+        branchIds: ['br-1'],
+      },
+    ];
+    const singleProfService = {
+      id: 'svc-1',
+      organizationId: 'org-1',
+      name: 'Bioimpedância Tetrapolar',
+      durationMinutes: 40,
+      price: 250,
+      isActive: true,
+      professionalIds: ['prof-2'],
+    };
+    const multiProfService = {
+      id: 'svc-2',
+      organizationId: 'org-1',
+      name: 'Consulta Clínica',
+      durationMinutes: 30,
+      price: 380,
+      isActive: true,
+      professionalIds: ['prof-1', 'prof-2'],
+    };
+    assert.equal(getCompatibleProfessionalsForService(singleProfService, mockProfs).length, 1);
+    const singleSel = resolveProfessionalSelectionOnServiceChange(
+      singleProfService,
+      mockProfs,
+      'prof-1'
+    );
+    assert.equal(
+      singleSel.selectedProfessionalId,
+      'prof-2',
+      'Com exatamente 1 profissional habilitado, deve pré-selecionar automaticamente'
+    );
+    assert.equal(singleSel.isAutoSelectedSingle, true);
+
+    const multiKeepSel = resolveProfessionalSelectionOnServiceChange(
+      multiProfService,
+      mockProfs,
+      'prof-1'
+    );
+    assert.equal(
+      multiKeepSel.selectedProfessionalId,
+      'prof-1',
+      'Com múltiplos profissionais habilitados, deve preservar escolha compatível'
+    );
+    assert.equal(multiKeepSel.isAutoSelectedSingle, false);
+
+    const multiResetSel = resolveProfessionalSelectionOnServiceChange(
+      multiProfService,
+      mockProfs,
+      'prof-999'
+    );
+    assert.equal(
+      multiResetSel.selectedProfessionalId,
+      'prof-1',
+      'Com profissional incompatível, deve redirecionar para profissional compatível'
+    );
+
+    const mondayRules = [
+      {
+        id: 'rule-1',
+        organizationId: 'org-1',
+        professionalId: 'prof-1',
+        dayOfWeek: 1, // Segunda
+        startTime: '08:00',
+        endTime: '18:00',
+        breakStartTime: '12:00',
+        breakEndTime: '13:00',
+        isActive: true,
+      },
+    ];
+    const blocks = [
+      {
+        id: 'blk-1',
+        organizationId: 'org-1',
+        professionalId: 'prof-1',
+        blockType: 'absence' as const,
+        title: 'Reunião clínica',
+        startTime: new Date(2026, 11, 7, 15, 0, 0).toISOString(),
+        endTime: new Date(2026, 11, 7, 16, 0, 0).toISOString(),
+        isActive: true,
+      },
+    ];
+    const appts = [
+      {
+        id: 'apt-active',
+        organizationId: 'org-1',
+        branchId: 'br-1',
+        patientId: 'pat-1',
+        patientName: 'Maria',
+        patientPhone: '11999991111',
+        professionalId: 'prof-1',
+        professionalName: 'Dra. Ana Silva',
+        serviceId: 'svc-2',
+        appointmentType: 'presencial' as const,
+        startTime: new Date(2026, 11, 7, 9, 0, 0).toISOString(),
+        endTime: new Date(2026, 11, 7, 9, 30, 0).toISOString(),
+        status: 'scheduled' as const,
+        createdAt: '2026-12-01T10:00:00Z',
+      },
+      {
+        id: 'apt-cancelled',
+        organizationId: 'org-1',
+        branchId: 'br-1',
+        patientId: 'pat-2',
+        patientName: 'João',
+        patientPhone: '11999992222',
+        professionalId: 'prof-1',
+        professionalName: 'Dra. Ana Silva',
+        serviceId: 'svc-2',
+        appointmentType: 'presencial' as const,
+        startTime: new Date(2026, 11, 7, 10, 0, 0).toISOString(),
+        endTime: new Date(2026, 11, 7, 10, 30, 0).toISOString(),
+        status: 'cancelled' as const,
+        createdAt: '2026-12-01T10:00:00Z',
+      },
+    ];
+
+    // Conflito com consulta ativa
+    const slotConflict = calculateEndTimeFromStart('2026-12-07', '09:15', 30);
+    const conflictRes = evaluateLocalSlotAvailability({
+      startIso: slotConflict.startIso,
+      endIso: slotConflict.endIso,
+      professionalId: 'prof-1',
+      service: multiProfService,
+      appointments: appts,
+      availabilityRules: mondayRules,
+      timeBlocks: blocks,
+    });
+    assert.equal(conflictRes.available, false);
+    assert.equal(conflictRes.code, 'APPOINTMENT_CONFLICT');
+
+    // Horário cancelado NÃO deve bloquear novo agendamento
+    const slotFreed = calculateEndTimeFromStart('2026-12-07', '10:00', 30);
+    const freedRes = evaluateLocalSlotAvailability({
+      startIso: slotFreed.startIso,
+      endIso: slotFreed.endIso,
+      professionalId: 'prof-1',
+      service: multiProfService,
+      appointments: appts,
+      availabilityRules: mondayRules,
+      timeBlocks: blocks,
+    });
+    assert.equal(freedRes.available, true);
+
+    // Intervalo de almoço deve bloquear
+    const slotBreak = calculateEndTimeFromStart('2026-12-07', '12:00', 30);
+    const breakRes = evaluateLocalSlotAvailability({
+      startIso: slotBreak.startIso,
+      endIso: slotBreak.endIso,
+      professionalId: 'prof-1',
+      service: multiProfService,
+      appointments: appts,
+      availabilityRules: mondayRules,
+      timeBlocks: blocks,
+    });
+    assert.equal(breakRes.available, false);
+    assert.equal(breakRes.code, 'OUTSIDE_WORKING_HOURS');
+
+    // Bloqueio pontual deve bloquear
+    const slotBlocked = calculateEndTimeFromStart('2026-12-07', '15:15', 30);
+    const blockRes = evaluateLocalSlotAvailability({
+      startIso: slotBlocked.startIso,
+      endIso: slotBlocked.endIso,
+      professionalId: 'prof-1',
+      service: multiProfService,
+      appointments: appts,
+      availabilityRules: mondayRules,
+      timeBlocks: blocks,
+    });
+    assert.equal(blockRes.available, false);
+    assert.equal(blockRes.code, 'PROFESSIONAL_BLOCKED');
+
+    const slotSuggestions = buildAvailableSlotSuggestions({
+      dateYmd: '2026-12-07',
+      durationMinutes: 30,
+      professionalId: 'prof-1',
+      service: multiProfService,
+      appointments: appts,
+      availabilityRules: mondayRules,
+      timeBlocks: blocks,
+    });
+    const suggestionHours = slotSuggestions.map((s) => s.hora);
+    assert.equal(suggestionHours.includes('10:00'), true);
+    assert.equal(suggestionHours.includes('09:00'), false);
+    assert.equal(suggestionHours.includes('12:00'), false);
+    assert.equal(suggestionHours.includes('15:00'), false);
+
+    assert.equal(
+      translateSchedulingErrorMessage('SLOT_CONFLICT: conflito de horário').includes('conflito'),
+      true
+    );
+
+    // 20.3 Regra crítica: zero exibição de Valor/R$ na tela de Agendamento e Painel de Chamadas intacto
+    assert.equal(
+      appointmentFormCode.includes('formatBrlCurrency') ||
+        appointmentFormCode.includes('R$') ||
+        appointmentFormCode.includes('service.price'),
+      false,
+      'AppointmentFormModal NÃO deve exibir valor/preço do procedimento'
+    );
+    assert.equal(
+      appointmentFormCode.includes('durationMinutes} min') &&
+        appointmentFormCode.includes('Término Previsto'),
+      true,
+      'AppointmentFormModal deve exibir apenas Nome (XX min) e calcular Término Previsto'
+    );
+    assert.equal(
+      !callPanelCode.includes('servicePrice') &&
+        !callPanelCode.includes('service_price') &&
+        !publicDisplayCode.includes('servicePrice') &&
+        !publicDisplayCode.includes('service_price'),
+      true,
+      'Painel de Chamadas e Tela Pública não devem exibir preços de procedimentos'
+    );
+
+    // 20.4 Migration SQL 20261204000000 — triggers, snapshots, bloqueio transacional e RLS unificada
+    assert.equal(
+      procMigrationSql.includes('CREATE TABLE IF NOT EXISTS public.service_professionals') &&
+        procMigrationSql.includes('CREATE TABLE IF NOT EXISTS public.professional_availability_rules') &&
+        procMigrationSql.includes('CREATE TABLE IF NOT EXISTS public.professional_time_blocks') &&
+        procMigrationSql.includes('trg_services_prevent_used_delete') &&
+        procMigrationSql.includes('service_name_snapshot') &&
+        procMigrationSql.includes('service_duration_minutes_snapshot') &&
+        procMigrationSql.includes('service_price_snapshot') &&
+        procMigrationSql.includes('trg_appointments_snapshot_and_guard') &&
+        procMigrationSql.includes('pg_advisory_xact_lock') &&
+        procMigrationSql.includes('trg_attendance_calls_procedure_snapshot') &&
+        procMigrationSql.includes('medsync_check_professional_availability'),
+      true,
+      'Migration 20261204000000 deve criar tabelas N:N/regras/bloqueios, snapshots imutáveis e locks transacionais'
+    );
+    assert.equal(
+      procMigrationSql.includes("medsync_has_menu_permission('patients', 'view')") &&
+        procMigrationSql.includes("medsync_has_menu_permission('patients', 'edit')") &&
+        procMigrationSql.includes("source_type <> 'soap_evolution'") &&
+        procMigrationSql.includes("is_signed = false") &&
+        procMigrationSql.includes("status = 'draft'"),
+      true,
+      'Migration 20261204000000 deve unificar RLS de Anamnese e Antropometria para patients+medical_records mantendo imutabilidade de assinados e SOAP'
+    );
+
+    // 20.5 Ficha do Paciente ampliada, abas semânticas e permissões unificadas
+    assert.equal(
+      patientDetailsCode.includes('max-w-6xl') &&
+        patientFormCode.includes('max-w-5xl') &&
+        patientDetailsCode.includes('StructuredAnamnesisTab') &&
+        patientDetailsCode.includes('AnthropometryBioimpedanceTab') &&
+        patientDetailsCode.includes("setActiveTab('anamnesis')") &&
+        patientDetailsCode.includes("setActiveTab('anthropometry')") &&
+        patientDetailsCode.includes("setActiveTab('bioimpedance')") &&
+        patientDetailsCode.includes('fetchPatientAnamnesisAndAnthropometryFromCloud') &&
+        medicalRecordsModuleCode.includes("canEditInMenu('patients')"),
+      true,
+      'PatientDetailsModal, PatientFormModal e MedicalRecordsModule devem integrar Anamnese/Antropometria/Bioimpedância com largura ampliada e RBAC unificado'
+    );
+
+    // 20.6 Gráficos Dinâmicos Multi-Métrica de Antropometria & Bioimpedância (sem dados fictícios/zero-fill)
+    const sampleMeasurements = [
+      {
+        id: 'm1',
+        organizationId: 'org-1',
+        branchId: 'br-1',
+        patientId: 'pat-1',
+        professionalId: 'prof-1',
+        professionalName: 'Dra. Ana',
+        measuredAt: '2026-10-01T10:00:00Z',
+        weightKg: 80.5,
+        abdominalCircumferenceCm: 98.0,
+        rightArmCircumferenceCm: null,
+        leftArmCircumferenceCm: null,
+        rightLegCircumferenceCm: null,
+        leftLegCircumferenceCm: null,
+        thoracicCircumferenceCm: null,
+        hipCircumferenceCm: null,
+        sourceType: 'manual' as const,
+        createdAt: '2026-10-01T10:00:00Z',
+      },
+      {
+        id: 'm2',
+        organizationId: 'org-1',
+        branchId: 'br-1',
+        patientId: 'pat-1',
+        professionalId: 'prof-1',
+        professionalName: 'Dra. Ana',
+        measuredAt: '2026-11-15T10:00:00Z',
+        weightKg: 76.0,
+        abdominalCircumferenceCm: null,
+        rightArmCircumferenceCm: null,
+        leftArmCircumferenceCm: null,
+        rightLegCircumferenceCm: null,
+        leftLegCircumferenceCm: null,
+        thoracicCircumferenceCm: null,
+        hipCircumferenceCm: 102.5,
+        sourceType: 'bioimpedance' as const,
+        createdAt: '2026-11-15T10:00:00Z',
+      },
+    ];
+    const discovered = extractAvailableAnthropometryMetrics(sampleMeasurements, { heightCm: 170 });
+    const discoveredKeys = discovered.map((d) => d.key);
+    assert.deepEqual(
+      discoveredKeys,
+      ['weightKg', 'bmi', 'abdominalCircumferenceCm', 'hipCircumferenceCm'],
+      'Deve descobrir exclusivamente métricas com registros positivos reais no paciente'
+    );
+
+    const multiSeries = extractMultiMetricSeries(
+      sampleMeasurements,
+      { heightCm: 170 },
+      ['weightKg', 'bmi', 'abdominalCircumferenceCm', 'hipCircumferenceCm'],
+      'all'
+    );
+    const abdSeries = multiSeries.find((s) => s.definition.key === 'abdominalCircumferenceCm');
+    assert.equal(
+      abdSeries?.points.length,
+      1,
+      'Métrica não aferida em uma data (null) NUNCA deve ser preenchida com 0 ou ponto sintético'
+    );
+    const groupedCharts = groupSeriesByUnit(multiSeries);
+    assert.deepEqual(
+      groupedCharts.map((g) => g.unit),
+      ['kg', 'kg/m²', 'cm'],
+      'Gráficos multi-métrica devem agrupar escalas incompatíveis por unidade (kg, kg/m², cm)'
+    );
+    assert.equal(
+      anthropometryTabCode.includes('extractAvailableAnthropometryMetrics') &&
+        anthropometryTabCode.includes('groupSeriesByUnit') &&
+        anthropometryTabCode.includes('UnitSeriesSvgChart'),
+      true,
+      'AnthropometryBioimpedanceTab deve renderizar gráficos dinâmicos multi-métrica com legenda e tooltip'
     );
   }
 

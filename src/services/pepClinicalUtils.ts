@@ -1,6 +1,7 @@
 import {
   AnthropometricMeasurement,
   MedicalRecordEntry,
+  Patient,
   PatientAnamnesisEntry,
   StructuredAnamnesis,
   TriStateAnswer,
@@ -307,6 +308,251 @@ export function extractRealWeightSeries(
       weightKg: Number(m.weightKg),
       sourceType: m.sourceType,
     }));
+}
+
+export type AnthropometricMetricKey =
+  | 'weightKg'
+  | 'bmi'
+  | 'abdominalCircumferenceCm'
+  | 'rightArmCircumferenceCm'
+  | 'leftArmCircumferenceCm'
+  | 'rightLegCircumferenceCm'
+  | 'leftLegCircumferenceCm'
+  | 'thoracicCircumferenceCm'
+  | 'hipCircumferenceCm';
+
+export type AnthropometricMetricUnit = 'kg' | 'kg/m²' | 'cm';
+
+export interface AnthropometricMetricDefinition {
+  key: AnthropometricMetricKey;
+  label: string;
+  shortLabel: string;
+  unit: AnthropometricMetricUnit;
+  color: string;
+  decimals: number;
+  count?: number;
+}
+
+export const ANTHROPOMETRIC_METRIC_DEFINITIONS: AnthropometricMetricDefinition[] = [
+  {
+    key: 'weightKg',
+    label: 'Peso Corporal',
+    shortLabel: 'Peso',
+    unit: 'kg',
+    color: '#0284c7', // sky-600
+    decimals: 1,
+  },
+  {
+    key: 'bmi',
+    label: 'IMC (Índice de Massa Corporal)',
+    shortLabel: 'IMC',
+    unit: 'kg/m²',
+    color: '#0d9488', // teal-600
+    decimals: 1,
+  },
+  {
+    key: 'abdominalCircumferenceCm',
+    label: 'Circunferência Abdominal',
+    shortLabel: 'Abdominal',
+    unit: 'cm',
+    color: '#d97706', // amber-600
+    decimals: 1,
+  },
+  {
+    key: 'hipCircumferenceCm',
+    label: 'Quadril',
+    shortLabel: 'Quadril',
+    unit: 'cm',
+    color: '#7c3aed', // violet-600
+    decimals: 1,
+  },
+  {
+    key: 'thoracicCircumferenceCm',
+    label: 'Tórax',
+    shortLabel: 'Tórax',
+    unit: 'cm',
+    color: '#2563eb', // blue-600
+    decimals: 1,
+  },
+  {
+    key: 'rightArmCircumferenceCm',
+    label: 'Braço Direito',
+    shortLabel: 'Braço D',
+    unit: 'cm',
+    color: '#db2777', // pink-600
+    decimals: 1,
+  },
+  {
+    key: 'leftArmCircumferenceCm',
+    label: 'Braço Esquerdo',
+    shortLabel: 'Braço E',
+    unit: 'cm',
+    color: '#e11d48', // rose-600
+    decimals: 1,
+  },
+  {
+    key: 'rightLegCircumferenceCm',
+    label: 'Perna Direita',
+    shortLabel: 'Perna D',
+    unit: 'cm',
+    color: '#059669', // emerald-600
+    decimals: 1,
+  },
+  {
+    key: 'leftLegCircumferenceCm',
+    label: 'Perna Esquerda',
+    shortLabel: 'Perna E',
+    unit: 'cm',
+    color: '#4f46e5', // indigo-600
+    decimals: 1,
+  },
+];
+
+function resolveMetricValueForMeasurement(
+  m: AnthropometricMeasurement,
+  key: AnthropometricMetricKey,
+  patientHeightCm?: number | null
+): number | null {
+  if (key === 'bmi') {
+    const w = m.weightKg != null ? Number(m.weightKg) : NaN;
+    const hCm = patientHeightCm != null ? Number(patientHeightCm) : NaN;
+    if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(hCm) || hCm <= 0) {
+      return null;
+    }
+    const hM = hCm / 100;
+    const bmi = w / (hM * hM);
+    return Number.isFinite(bmi) && bmi > 0 ? Math.round(bmi * 10) / 10 : null;
+  }
+
+  const raw = m[key];
+  if (raw === null || raw === undefined) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? Math.round(num * 100) / 100 : null;
+}
+
+/**
+ * Descobre dinamicamente apenas as métricas que possuem pelo menos 1 registro real positivo
+ * para o paciente, sem jamais inventar dados ou preencher nulos com 0.
+ */
+export function extractAvailableAnthropometryMetrics(
+  measurements: AnthropometricMeasurement[],
+  patient?: Pick<Patient, 'heightCm'> | null
+): AnthropometricMetricDefinition[] {
+  const counts = new Map<AnthropometricMetricKey, number>();
+
+  for (const m of measurements) {
+    for (const def of ANTHROPOMETRIC_METRIC_DEFINITIONS) {
+      const val = resolveMetricValueForMeasurement(m, def.key, patient?.heightCm);
+      if (val !== null) {
+        counts.set(def.key, (counts.get(def.key) || 0) + 1);
+      }
+    }
+  }
+
+  return ANTHROPOMETRIC_METRIC_DEFINITIONS.filter((def) => (counts.get(def.key) || 0) > 0).map(
+    (def) => ({
+      ...def,
+      count: counts.get(def.key) || 0,
+    })
+  );
+}
+
+export interface MultiMetricChartPoint {
+  id: string;
+  measurementId: string;
+  metricKey: AnthropometricMetricKey;
+  metricLabel: string;
+  unit: AnthropometricMetricUnit;
+  measuredAt: string;
+  timestampMs: number;
+  value: number;
+  sourceType: AnthropometricMeasurement['sourceType'];
+}
+
+export interface MultiMetricSeries {
+  definition: AnthropometricMetricDefinition;
+  points: MultiMetricChartPoint[];
+}
+
+export function extractMultiMetricSeries(
+  measurements: AnthropometricMeasurement[],
+  patient: Pick<Patient, 'heightCm'> | null | undefined,
+  selectedKeys: AnthropometricMetricKey[],
+  period: WeightChartPeriod,
+  referenceNowMs = Date.now()
+): MultiMetricSeries[] {
+  const daysMap: Record<Exclude<WeightChartPeriod, 'all'>, number> = {
+    '30d': 30,
+    '90d': 90,
+    '180d': 180,
+    '365d': 365,
+  };
+
+  const cutoffMs =
+    period === 'all' ? Number.NEGATIVE_INFINITY : referenceNowMs - daysMap[period] * 86400_000;
+
+  const sortedMeasurements = [...measurements]
+    .filter((m) => {
+      const ts = new Date(m.measuredAt).getTime();
+      return Number.isFinite(ts) && ts >= cutoffMs;
+    })
+    .sort((a, b) => new Date(a.measuredAt).getTime() - new Date(b.measuredAt).getTime());
+
+  const selectedSet = new Set(selectedKeys);
+  const result: MultiMetricSeries[] = [];
+
+  for (const def of ANTHROPOMETRIC_METRIC_DEFINITIONS) {
+    if (!selectedSet.has(def.key)) continue;
+    const points: MultiMetricChartPoint[] = [];
+    for (const m of sortedMeasurements) {
+      const val = resolveMetricValueForMeasurement(m, def.key, patient?.heightCm);
+      if (val === null) continue; // Nunca preenche ausência com 0
+      const ts = new Date(m.measuredAt).getTime();
+      points.push({
+        id: `${m.id}_${def.key}`,
+        measurementId: m.id,
+        metricKey: def.key,
+        metricLabel: def.shortLabel,
+        unit: def.unit,
+        measuredAt: m.measuredAt,
+        timestampMs: ts,
+        value: val,
+        sourceType: m.sourceType,
+      });
+    }
+    if (points.length > 0) {
+      result.push({ definition: def, points });
+    }
+  }
+
+  return result;
+}
+
+export function groupSeriesByUnit(seriesList: MultiMetricSeries[]): Array<{
+  unit: AnthropometricMetricUnit;
+  title: string;
+  series: MultiMetricSeries[];
+}> {
+  const order: AnthropometricMetricUnit[] = ['kg', 'kg/m²', 'cm'];
+  const titles: Record<AnthropometricMetricUnit, string> = {
+    kg: 'Evolução Ponderal (kg)',
+    'kg/m²': 'Índice de Massa Corporal (kg/m²)',
+    cm: 'Perimetria & Circunferências (cm)',
+  };
+
+  const groups: Array<{
+    unit: AnthropometricMetricUnit;
+    title: string;
+    series: MultiMetricSeries[];
+  }> = [];
+
+  for (const unit of order) {
+    const matched = seriesList.filter((s) => s.definition.unit === unit);
+    if (matched.length > 0) {
+      groups.push({ unit, title: titles[unit], series: matched });
+    }
+  }
+  return groups;
 }
 
 export function formatMetricDisplay(

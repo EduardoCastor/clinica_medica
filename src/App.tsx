@@ -12,6 +12,7 @@ import { ClinicSubscriptionModal } from './components/ClinicSubscriptionModal';
 // Modules
 import { ClinicDashboard } from './modules/clinic/ClinicDashboard';
 import { AppointmentsModule } from './modules/appointments/AppointmentsModule';
+import { ServicesModule } from './modules/services/ServicesModule';
 import { CallPanelModule } from './modules/call-panel/CallPanelModule';
 import { PublicAttendanceDisplayPage } from './modules/call-panel/PublicAttendanceDisplayPage';
 import { PatientsModule } from './modules/patients/PatientsModule';
@@ -378,6 +379,7 @@ const MainAppContent: React.FC = () => {
                       {activeClinicTab === 'appointments' && (
                         <AppointmentsModule onNavigateToRecord={handleNavigateToRecord} />
                       )}
+                      {activeClinicTab === 'services' && <ServicesModule />}
                       {activeClinicTab === 'call_panel' && <CallPanelModule />}
                       {activeClinicTab === 'patients' && (
                         <PatientsModule

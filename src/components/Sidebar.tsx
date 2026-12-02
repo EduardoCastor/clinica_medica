@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   CalendarDays,
+  ClipboardList,
   Megaphone,
   Users,
   FileText,
@@ -24,6 +25,7 @@ import { ClinicBrandLogo, CLINIC_OFFICIAL_DATA, isNewtonMurebTenant } from './Cl
 export type ClinicTab =
   | 'dashboard'
   | 'appointments'
+  | 'services'
   | 'call_panel'
   | 'patients'
   | 'medical_records'
@@ -88,6 +90,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: <CalendarDays className="w-4 h-4 shrink-0" />,
       badge: 'Prioritário',
       visible: canViewMenu('appointments'),
+    },
+    {
+      id: 'services',
+      label: 'Procedimentos e Serviços',
+      icon: <ClipboardList className="w-4 h-4 shrink-0" />,
+      visible: canViewMenu('services'),
     },
     {
       id: 'call_panel',

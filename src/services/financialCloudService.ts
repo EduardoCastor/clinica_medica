@@ -236,7 +236,10 @@ export const FinancialCloudService = {
         price: Number(s.price || 0),
         description: s.description ? String(s.description) : undefined,
         specialtyId: s.specialty_id ? String(s.specialty_id) : undefined,
+        defaultProfessionalId: s.default_professional_id ? String(s.default_professional_id) : undefined,
         isActive: s.is_active !== false,
+        createdAt: s.created_at ? String(s.created_at) : undefined,
+        updatedAt: s.updated_at ? String(s.updated_at) : undefined,
       }));
 
       if (mapped.length > 0) {
@@ -1183,9 +1186,25 @@ export const FinancialCloudService = {
           patientName: String(pat?.full_name || row.patient_name || 'Paciente'),
           patientPhone: String(pat?.whatsapp || pat?.phone || row.patient_phone || ''),
           professionalId: String(row.professional_id || prof?.id || ''),
-          professionalName: String(prof?.full_name || row.professional_name || 'Profissional'),
+          professionalName: String(
+            row.professional_name_snapshot || prof?.full_name || row.professional_name || 'Profissional'
+          ),
+          professionalNameSnapshot: row.professional_name_snapshot
+            ? String(row.professional_name_snapshot)
+            : undefined,
           serviceId: row.service_id ? String(row.service_id) : undefined,
-          serviceName: String(srv?.name || row.service_name || 'Consulta Médica'),
+          serviceName: String(
+            row.service_name_snapshot || srv?.name || row.service_name || 'Consulta Médica'
+          ),
+          serviceNameSnapshot: row.service_name_snapshot
+            ? String(row.service_name_snapshot)
+            : undefined,
+          serviceDurationMinutesSnapshot:
+            row.service_duration_minutes_snapshot != null
+              ? Number(row.service_duration_minutes_snapshot)
+              : undefined,
+          servicePriceSnapshot:
+            row.service_price_snapshot != null ? Number(row.service_price_snapshot) : undefined,
           roomId: row.room_id ? String(row.room_id) : undefined,
           startTime: String(row.start_time || row.created_at || new Date().toISOString()),
           endTime: String(row.end_time || row.start_time || new Date().toISOString()),
@@ -1197,7 +1216,12 @@ export const FinancialCloudService = {
 
         return {
           appointment,
-          servicePrice: srv?.price !== undefined && srv?.price !== null ? Number(srv.price) : 0,
+          servicePrice:
+            row.service_price_snapshot !== undefined && row.service_price_snapshot !== null
+              ? Number(row.service_price_snapshot)
+              : srv?.price !== undefined && srv?.price !== null
+                ? Number(srv.price)
+                : 0,
           existingFinancialTx: finByAptId.get(aptId),
         };
       });

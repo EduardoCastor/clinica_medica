@@ -1355,6 +1355,7 @@ export const StorageService = {
         professionalsRes,
         profBranchesRes,
         servicesRes,
+        serviceProfsRes,
         roomsRes,
         specialtiesRes,
         websiteRes,
@@ -1365,6 +1366,7 @@ export const StorageService = {
         supabase.from('professionals').select('*').eq('organization_id', organizationId).order('full_name', { ascending: true }),
         supabase.from('professional_branches').select('professional_id, branch_id').eq('organization_id', organizationId),
         supabase.from('services').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
+        supabase.from('service_professionals').select('service_id, professional_id').eq('organization_id', organizationId),
         supabase.from('rooms').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
         supabase.from('specialties').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
         supabase.from('websites').select('*').eq('organization_id', organizationId).limit(1).maybeSingle(),
@@ -1490,16 +1492,37 @@ export const StorageService = {
       }
 
       if (!servicesRes.error && Array.isArray(servicesRes.data)) {
-        const mappedServices: Service[] = (servicesRes.data as Array<Record<string, unknown>>).map((s) => ({
-          id: String(s.id),
-          organizationId: String(s.organization_id || organizationId),
-          name: String(s.name || ''),
-          durationMinutes: Number(s.duration_minutes || 50),
-          price: Number(s.price || 0),
-          description: s.description ? String(s.description) : undefined,
-          specialtyId: s.specialty_id ? String(s.specialty_id) : undefined,
-          isActive: s.is_active !== false,
-        }));
+        const srvProfMap = new Map<string, string[]>();
+        if (!serviceProfsRes.error && Array.isArray(serviceProfsRes.data)) {
+          for (const link of serviceProfsRes.data as Array<Record<string, unknown>>) {
+            const sId = String(link.service_id || '');
+            const pId = String(link.professional_id || '');
+            if (sId && pId) {
+              const cur = srvProfMap.get(sId) || [];
+              if (!cur.includes(pId)) cur.push(pId);
+              srvProfMap.set(sId, cur);
+            }
+          }
+        }
+        const mappedServices: Service[] = (servicesRes.data as Array<Record<string, unknown>>).map((s) => {
+          const sId = String(s.id);
+          const defProfId = s.default_professional_id ? String(s.default_professional_id) : undefined;
+          const linkedProfs = srvProfMap.get(sId) || (defProfId ? [defProfId] : []);
+          return {
+            id: sId,
+            organizationId: String(s.organization_id || organizationId),
+            name: String(s.name || ''),
+            durationMinutes: Number(s.duration_minutes || 50),
+            price: Number(s.price || 0),
+            description: s.description ? String(s.description) : undefined,
+            specialtyId: s.specialty_id ? String(s.specialty_id) : undefined,
+            defaultProfessionalId: defProfId,
+            professionalIds: linkedProfs,
+            isActive: s.is_active !== false,
+            createdAt: s.created_at ? String(s.created_at) : undefined,
+            updatedAt: s.updated_at ? String(s.updated_at) : undefined,
+          };
+        });
         setStored(STORAGE_KEYS.SERVICES, mappedServices);
       }
 
@@ -1981,6 +2004,10 @@ export const StorageService = {
     } else {
       list.push(service);
     }
+    setStored(STORAGE_KEYS.SERVICES, list);
+  },
+  removeServiceFromCache: (serviceId: string): void => {
+    const list = StorageService.getServices().filter((s) => s.id !== serviceId);
     setStored(STORAGE_KEYS.SERVICES, list);
   },
 
@@ -4856,18 +4883,32 @@ export const StorageService = {
           patientPhone: resolvedPatientPhone,
           professionalId: String(row.professional_id || profJoin?.id || ''),
           professionalName: String(
-            profJoin?.full_name ||
+            row.professional_name_snapshot ||
+              profJoin?.full_name ||
               row.professional_name ||
               row.especialista ||
               'Profissional Responsável'
           ),
+          professionalNameSnapshot: row.professional_name_snapshot
+            ? String(row.professional_name_snapshot)
+            : undefined,
           serviceId: row.service_id ? String(row.service_id) : undefined,
           serviceName: String(
-            serviceJoin?.name ||
+            row.service_name_snapshot ||
+              serviceJoin?.name ||
               row.service_name ||
               row.tipo_atendimento ||
               (notesServiceMatch ? notesServiceMatch[1].trim() : 'Consulta Médica')
           ),
+          serviceNameSnapshot: row.service_name_snapshot
+            ? String(row.service_name_snapshot)
+            : undefined,
+          serviceDurationMinutesSnapshot:
+            row.service_duration_minutes_snapshot != null
+              ? Number(row.service_duration_minutes_snapshot)
+              : undefined,
+          servicePriceSnapshot:
+            row.service_price_snapshot != null ? Number(row.service_price_snapshot) : undefined,
           roomId: row.room_id ? String(row.room_id) : undefined,
           roomName: String(
             roomJoin?.name ||
@@ -4883,6 +4924,7 @@ export const StorageService = {
           cancellationReason: row.cancellation_reason
             ? String(row.cancellation_reason)
             : undefined,
+          isOverbook: Boolean(row.is_overbook),
           createdAt: String(row.created_at || new Date().toISOString()),
         };
       });
@@ -4953,10 +4995,13 @@ export const StorageService = {
 
       if (error) {
         const msg = error.message || '';
+        const friendly = msg.match(
+          /(PATIENT_INACTIVE|APPOINTMENT_CONFLICT|PROFESSIONAL_BLOCKED|OUTSIDE_WORKING_HOURS|INCOMPATIBLE_PROFESSIONAL|INACTIVE_PROCEDURE|INVALID_INTERVAL):\s*(.+)/i
+        );
         return {
           success: false,
-          error: msg.includes('PATIENT_INACTIVE:')
-            ? msg.replace(/^.*PATIENT_INACTIVE:\s*/i, '')
+          error: friendly
+            ? friendly[2]
             : error.code === '42501'
               ? 'Sem permissão para alterar o status desta consulta (RLS).'
               : msg,
@@ -5167,41 +5212,109 @@ export const StorageService = {
       }
 
       let supaServiceId = isUuid(input.serviceId) ? input.serviceId : undefined;
-      if (!supaServiceId) {
+      let resolvedServiceRow: {
+        id: string;
+        name: string;
+        duration_minutes: number;
+        price: number;
+        is_active: boolean;
+      } | null = null;
+
+      if (supaServiceId) {
+        const { data: srvData } = await supabase
+          .from('services')
+          .select('id, name, duration_minutes, price, is_active')
+          .eq('id', supaServiceId)
+          .maybeSingle();
+        if (srvData) {
+          resolvedServiceRow = {
+            id: String(srvData.id),
+            name: String(srvData.name || input.serviceName || 'Procedimento'),
+            duration_minutes: Number(srvData.duration_minutes || 30),
+            price: Number(srvData.price || 0),
+            is_active: srvData.is_active !== false,
+          };
+          if (!isUuid(input.existingAppointmentId) && !resolvedServiceRow.is_active) {
+            return {
+              success: false,
+              message: `O procedimento "${resolvedServiceRow.name}" está inativo e não pode ser selecionado para novos agendamentos.`,
+            };
+          }
+        }
+      } else if (!isUuid(input.existingAppointmentId)) {
         const { data: srvRow } = await supabase
           .from('services')
-          .select('id')
+          .select('id, name, duration_minutes, price, is_active')
           .eq('organization_id', supaOrgId)
+          .eq('is_active', true)
+          .order('name', { ascending: true })
           .limit(1)
           .maybeSingle();
-        supaServiceId = srvRow?.id ? String(srvRow.id) : undefined;
+        if (srvRow?.id) {
+          supaServiceId = String(srvRow.id);
+          resolvedServiceRow = {
+            id: supaServiceId,
+            name: String(srvRow.name || 'Consulta'),
+            duration_minutes: Number(srvRow.duration_minutes || 30),
+            price: Number(srvRow.price || 0),
+            is_active: true,
+          };
+        }
       }
 
       const supaRoomId = isUuid(input.roomId) ? input.roomId : undefined;
 
-      // Verificar conflito de horário no banco (a menos que Encaixe esteja ativo ou cancelado)
-      if (!input.isOverbook && input.status !== 'cancelled') {
-        let conflictQuery = supabase
-          .from('appointments')
-          .select('id, start_time, end_time')
-          .eq('organization_id', supaOrgId)
-          .eq('branch_id', supaBranchId)
-          .eq('professional_id', supaProfId)
-          .neq('status', 'cancelled')
-          .lt('start_time', input.endTime)
-          .gt('end_time', input.startTime);
+      // Validação completa no banco via RPC (compatibilidade, bloqueios, expediente e sobreposição)
+      if (input.status !== 'cancelled') {
+        const { data: rpcCheck, error: rpcErr } = await supabase.rpc(
+          'medsync_check_professional_availability',
+          {
+            p_organization_id: supaOrgId,
+            p_branch_id: supaBranchId,
+            p_professional_id: supaProfId,
+            p_service_id: supaServiceId || null,
+            p_start_time: input.startTime,
+            p_end_time: input.endTime,
+            p_exclude_appointment_id: isUuid(input.existingAppointmentId)
+              ? input.existingAppointmentId
+              : null,
+            p_is_overbook: Boolean(input.isOverbook),
+          }
+        );
 
-        if (isUuid(input.existingAppointmentId)) {
-          conflictQuery = conflictQuery.neq('id', input.existingAppointmentId!);
-        }
+        if (!rpcErr && rpcCheck && typeof rpcCheck === 'object') {
+          const checkObj = rpcCheck as { available?: boolean; reason?: string };
+          if (checkObj.available === false) {
+            return {
+              success: false,
+              message:
+                checkObj.reason ||
+                'Horário indisponível para este profissional conforme regras da agenda.',
+            };
+          }
+        } else if (!input.isOverbook) {
+          // Fallback direto caso RPC ainda não esteja publicada
+          let conflictQuery = supabase
+            .from('appointments')
+            .select('id, start_time, end_time')
+            .eq('organization_id', supaOrgId)
+            .eq('professional_id', supaProfId)
+            .neq('status', 'cancelled')
+            .lt('start_time', input.endTime)
+            .gt('end_time', input.startTime);
 
-        const { data: conflicts } = await conflictQuery.limit(1);
-        if (conflicts && conflicts.length > 0) {
-          return {
-            success: false,
-            message:
-              'Conflito de horário: o profissional já possui outra consulta neste intervalo. Marque "Permitir Encaixe" se desejar sobrepor.',
-          };
+          if (isUuid(input.existingAppointmentId)) {
+            conflictQuery = conflictQuery.neq('id', input.existingAppointmentId!);
+          }
+
+          const { data: conflicts } = await conflictQuery.limit(1);
+          if (conflicts && conflicts.length > 0) {
+            return {
+              success: false,
+              message:
+                'Conflito de horário: o profissional já possui outra consulta neste intervalo. Marque "Permitir Encaixe" se desejar sobrepor.',
+            };
+          }
         }
       }
 
@@ -5265,6 +5378,31 @@ export const StorageService = {
       };
       StorageService.upsertPatientCacheById(resolvedPatient);
 
+      const snapshotDurationMinutes =
+        resolvedServiceRow?.duration_minutes ??
+        targetService?.durationMinutes ??
+        Math.max(
+          1,
+          Math.round(
+            (new Date(input.endTime).getTime() - new Date(input.startTime).getTime()) / 60000
+          )
+        );
+      const snapshotServiceName =
+        resolvedServiceRow?.name || input.serviceName || targetService?.name || 'Consulta Médica';
+      const snapshotServicePrice =
+        resolvedServiceRow?.price ?? targetService?.price ?? null;
+      const snapshotProfName = targetProf?.fullName || 'Profissional Responsável';
+
+      const formatDbAppointmentError = (err: { code?: string; message?: string } | null, fallback: string) => {
+        const msg = err?.message || '';
+        const friendly = msg.match(
+          /(PATIENT_INACTIVE|APPOINTMENT_CONFLICT|PROFESSIONAL_BLOCKED|OUTSIDE_WORKING_HOURS|INCOMPATIBLE_PROFESSIONAL|INACTIVE_PROCEDURE|INVALID_INTERVAL):\s*(.+)/i
+        );
+        if (friendly) return friendly[2];
+        if (err?.code === '42501') return fallback;
+        return msg || fallback;
+      };
+
       let savedAptId = input.existingAppointmentId || '';
       if (isUuid(input.existingAppointmentId)) {
         const { data: updatedApt, error: updErr } = await supabase
@@ -5280,21 +5418,17 @@ export const StorageService = {
             status: input.status,
             appointment_type: input.appointmentType,
             notes: input.notes || null,
+            is_overbook: Boolean(input.isOverbook),
             updated_at: nowIso,
           })
           .eq('id', input.existingAppointmentId!)
-          .select('id')
+          .select('id, service_name_snapshot, service_duration_minutes_snapshot, service_price_snapshot, professional_name_snapshot')
           .single();
 
         if (updErr || !updatedApt?.id) {
-          const msg = updErr?.message || '';
           return {
             success: false,
-            message: msg.includes('PATIENT_INACTIVE:')
-              ? msg.replace(/^.*PATIENT_INACTIVE:\s*/i, '')
-              : updErr?.code === '42501'
-                ? 'Sem permissão para editar este agendamento (RLS).'
-                : msg || 'Erro ao atualizar agendamento no Supabase.',
+            message: formatDbAppointmentError(updErr, 'Erro ao atualizar agendamento no Supabase.'),
           };
         }
         savedAptId = String(updatedApt.id);
@@ -5313,19 +5447,19 @@ export const StorageService = {
             status: input.status,
             appointment_type: input.appointmentType,
             notes: input.notes || null,
+            is_overbook: Boolean(input.isOverbook),
+            service_name_snapshot: snapshotServiceName,
+            service_duration_minutes_snapshot: snapshotDurationMinutes,
+            service_price_snapshot: snapshotServicePrice,
+            professional_name_snapshot: snapshotProfName,
           })
           .select('id')
           .single();
 
         if (insErr || !insertedApt?.id) {
-          const msg = insErr?.message || '';
           return {
             success: false,
-            message: msg.includes('PATIENT_INACTIVE:')
-              ? msg.replace(/^.*PATIENT_INACTIVE:\s*/i, '')
-              : insErr?.code === '42501'
-                ? 'Sem permissão para criar agendamentos nesta filial (RLS).'
-                : msg || 'Erro ao criar agendamento no Supabase.',
+            message: formatDbAppointmentError(insErr, 'Erro ao criar agendamento no Supabase.'),
           };
         }
         savedAptId = String(insertedApt.id);
@@ -5340,9 +5474,13 @@ export const StorageService = {
         patientName: resolvedPatient.fullName,
         patientPhone: resolvedPatient.whatsapp || resolvedPatient.phone,
         professionalId: supaProfId,
-        professionalName: targetProf?.fullName || 'Profissional Responsável',
+        professionalName: snapshotProfName,
+        professionalNameSnapshot: snapshotProfName,
         serviceId: supaServiceId,
-        serviceName: input.serviceName || targetService?.name || 'Consulta Médica',
+        serviceName: snapshotServiceName,
+        serviceNameSnapshot: snapshotServiceName,
+        serviceDurationMinutesSnapshot: snapshotDurationMinutes,
+        servicePriceSnapshot: snapshotServicePrice ?? undefined,
         roomId: supaRoomId,
         roomName: input.roomName || targetRoom?.name || 'Consultório 01',
         startTime: input.startTime,
