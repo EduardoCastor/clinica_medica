@@ -1,17 +1,167 @@
 -- ============================================================================
 -- MIGRAÇÃO INCREMENTAL: CORREÇÕES TRANSACIONAIS KIWIFY, JANELA DE TOLERÂNCIA
--- (GRACE_UNTIL), SINCRONIZAÇÃO DE CICLOS E CONCILIAÇÃO MANUAL AUDITADA
+-- (GRACE_UNTIL), SINCRONIZAÇÃO DE CICLOS, COMPATIBILIDADE DE SCHEMA E CONCILIAÇÃO
 -- NexClin SaaS (incremental sobre 20261206000000_kiwify_n8n_subscriptions_billing.sql)
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
--- 1. GARANTIR COLUNA GRACE_UNTIL EM ORGANIZATIONS & CONSISTÊNCIA DE PLANOS
+-- 1. CORRIGIR TRIGGER MEDSYNC_SYNC_KIWIFY_MAPPING_EXPECTED_AMOUNTS ANTES DE
+--    QUALQUER UPDATE EM PUBLIC.PLANS (EVITA ERRO 42P10 DO POSTGRESQL)
+-- ----------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION public.medsync_sync_kiwify_mapping_expected_amounts()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_mapping RECORD;
+  v_cycle TEXT;
+  v_final_amount NUMERIC(10,2);
+BEGIN
+  IF COALESCE(NEW.price_monthly, 0) <= 0 OR NEW.code = 'trial' THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND COALESCE(OLD.price_monthly, 0) <= 0 AND NEW.price_monthly > 0) THEN
+    FOREACH v_cycle IN ARRAY ARRAY['monthly', 'quarterly', 'yearly'] LOOP
+      SELECT pcalc.final_amount
+      INTO v_final_amount
+      FROM public.medsync_compute_plan_pricing(
+        NEW.price_monthly,
+        NEW.quarterly_discount_percent,
+        NEW.yearly_discount_percent,
+        v_cycle
+      ) AS pcalc;
+
+      INSERT INTO public.saas_kiwify_plan_mappings (
+        plan_id, billing_cycle, kiwify_product_id, kiwify_offer_id,
+        kiwify_checkout_url, expected_amount, is_active, notes
+      )
+      VALUES (
+        NEW.id,
+        v_cycle,
+        NULL,
+        NULL,
+        NULL,
+        COALESCE(v_final_amount, 0.00),
+        false,
+        'Preencher Product ID, Offer ID e URL real do checkout Kiwify para liberar cobrança neste ciclo.'
+      )
+      ON CONFLICT (plan_id, billing_cycle) DO NOTHING;
+    END LOOP;
+  END IF;
+
+  FOR v_mapping IN
+    SELECT id, billing_cycle
+    FROM public.saas_kiwify_plan_mappings
+    WHERE plan_id = NEW.id
+  LOOP
+    SELECT pcalc.final_amount
+    INTO v_final_amount
+    FROM public.medsync_compute_plan_pricing(
+      NEW.price_monthly,
+      NEW.quarterly_discount_percent,
+      NEW.yearly_discount_percent,
+      v_mapping.billing_cycle::text
+    ) AS pcalc;
+
+    UPDATE public.saas_kiwify_plan_mappings
+    SET
+      expected_amount = COALESCE(v_final_amount, 0.00),
+      updated_at = now()
+    WHERE id = v_mapping.id
+      AND expected_amount IS DISTINCT FROM COALESCE(v_final_amount, 0.00);
+  END LOOP;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.medsync_sync_kiwify_mapping_expected_amounts() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.medsync_sync_kiwify_mapping_expected_amounts() TO service_role;
+
+DROP TRIGGER IF EXISTS trg_plans_sync_kiwify_expected_amounts ON public.plans;
+CREATE TRIGGER trg_plans_sync_kiwify_expected_amounts
+  AFTER INSERT OR UPDATE OF price_monthly, quarterly_discount_percent, yearly_discount_percent, code ON public.plans
+  FOR EACH ROW
+  EXECUTE FUNCTION public.medsync_sync_kiwify_mapping_expected_amounts();
+
+-- ----------------------------------------------------------------------------
+-- 2. GARANTIR GRACE_UNTIL, COMPATIBILIDADE DE SAAS_CHECKOUT_INTENTS E
+--    CREATED_AT EM SAAS_PAYMENT_WEBHOOK_EVENTS
 -- ----------------------------------------------------------------------------
 
 ALTER TABLE public.organizations
   ADD COLUMN IF NOT EXISTS grace_until TIMESTAMPTZ;
 
--- Reassegurar tabela comercial oficial em public.plans (idempotente)
+ALTER TABLE public.saas_checkout_intents
+  ADD COLUMN IF NOT EXISTS requested_by_profile_id UUID REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS requested_by_email VARCHAR(150),
+  ADD COLUMN IF NOT EXISTS expected_gross_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  ADD COLUMN IF NOT EXISTS expected_discount_percent DECIMAL(5,2) NOT NULL DEFAULT 0.00;
+
+ALTER TABLE public.saas_checkout_intents
+  ALTER COLUMN customer_email DROP NOT NULL;
+
+CREATE OR REPLACE FUNCTION public.medsync_sync_checkout_intent_aliases()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  NEW.customer_email := NULLIF(lower(trim(COALESCE(NEW.customer_email, NEW.requested_by_email, ''))), '');
+  NEW.requested_by_email := NULLIF(lower(trim(COALESCE(NEW.requested_by_email, NEW.customer_email, ''))), '');
+  NEW.user_profile_id := COALESCE(NEW.user_profile_id, NEW.requested_by_profile_id);
+  NEW.requested_by_profile_id := COALESCE(NEW.requested_by_profile_id, NEW.user_profile_id);
+  IF COALESCE(NEW.expected_gross_amount, 0) <= 0 AND NEW.expected_amount IS NOT NULL THEN
+    NEW.expected_gross_amount := NEW.expected_amount;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.medsync_sync_checkout_intent_aliases() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.medsync_sync_checkout_intent_aliases() TO service_role;
+
+DROP TRIGGER IF EXISTS trg_saas_checkout_intents_sync_aliases ON public.saas_checkout_intents;
+CREATE TRIGGER trg_saas_checkout_intents_sync_aliases
+  BEFORE INSERT OR UPDATE ON public.saas_checkout_intents
+  FOR EACH ROW
+  EXECUTE FUNCTION public.medsync_sync_checkout_intent_aliases();
+
+UPDATE public.saas_checkout_intents
+SET
+  customer_email = NULLIF(lower(trim(COALESCE(customer_email, requested_by_email, ''))), ''),
+  requested_by_email = NULLIF(lower(trim(COALESCE(requested_by_email, customer_email, ''))), ''),
+  user_profile_id = COALESCE(user_profile_id, requested_by_profile_id),
+  requested_by_profile_id = COALESCE(requested_by_profile_id, user_profile_id),
+  expected_gross_amount = CASE
+    WHEN COALESCE(expected_gross_amount, 0) <= 0 AND expected_amount IS NOT NULL THEN expected_amount
+    ELSE expected_gross_amount
+  END
+WHERE customer_email IS DISTINCT FROM NULLIF(lower(trim(COALESCE(customer_email, requested_by_email, ''))), '')
+   OR requested_by_email IS DISTINCT FROM NULLIF(lower(trim(COALESCE(requested_by_email, customer_email, ''))), '')
+   OR user_profile_id IS DISTINCT FROM COALESCE(user_profile_id, requested_by_profile_id)
+   OR requested_by_profile_id IS DISTINCT FROM COALESCE(requested_by_profile_id, user_profile_id)
+   OR (COALESCE(expected_gross_amount, 0) <= 0 AND expected_amount IS NOT NULL);
+
+ALTER TABLE public.saas_payment_webhook_events
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+UPDATE public.saas_payment_webhook_events
+SET created_at = received_at
+WHERE received_at IS NOT NULL
+  AND created_at > received_at + interval '1 second';
+
+CREATE INDEX IF NOT EXISTS idx_saas_webhook_events_created_at
+  ON public.saas_payment_webhook_events (created_at DESC);
+
+-- ----------------------------------------------------------------------------
+-- 3. ALINHAMENTO OFICIAL DE PUBLIC.PLANS E EXPECTED_AMOUNT (TRIGGER JÁ CORRIGIDO)
+-- ----------------------------------------------------------------------------
+
 UPDATE public.plans
 SET
   name = 'Grátis',
@@ -73,29 +223,36 @@ SET
   updated_at = now()
 WHERE code = 'advanced';
 
--- Sincronizar expected_amount nas 6 combinações oficiais Kiwify sem sobrescrever IDs reais
-UPDATE public.saas_kiwify_plan_mappings m
-SET
-  expected_amount = pcalc.final_amount,
-  updated_at = now()
+INSERT INTO public.saas_kiwify_plan_mappings (
+  plan_id, billing_cycle, kiwify_product_id, kiwify_offer_id,
+  kiwify_checkout_url, expected_amount, is_active, notes
+)
+SELECT
+  p.id,
+  c.cycle,
+  NULL,
+  NULL,
+  NULL,
+  pcalc.final_amount,
+  false,
+  'Preencher Product ID, Offer ID e URL real do checkout Kiwify para liberar cobrança neste ciclo.'
 FROM public.plans p
+CROSS JOIN (VALUES ('monthly'), ('quarterly'), ('yearly')) AS c(cycle)
 CROSS JOIN LATERAL public.medsync_compute_plan_pricing(
   p.price_monthly,
   p.quarterly_discount_percent,
   p.yearly_discount_percent,
-  m.billing_cycle
-) pcalc
-WHERE m.plan_id = p.id
-  AND p.price_monthly > 0;
+  c.cycle
+) AS pcalc
+WHERE p.code IN ('basic', 'advanced')
+  AND p.price_monthly > 0
+ON CONFLICT (plan_id, billing_cycle) DO UPDATE
+SET
+  expected_amount = EXCLUDED.expected_amount,
+  updated_at = now();
 
 -- ----------------------------------------------------------------------------
--- 2. POLÍTICA DE ACESSO DE ESCRITA COM SUPORTE A TOLERÂNCIA E CANCELAMENTO
---    - ATIVA (status='active'): acesso pleno
---    - TESTE_ATIVO dentro de trial_ends_at: acesso pleno
---    - PAGAMENTO_PENDENTE com ciclo vigente: acesso pleno até vencimento
---    - INADIMPLENTE dentro da janela de tolerância (grace_until > now()): acesso temporário
---    - CANCELADA com cancel_at_period_end=true e access_until > now(): acesso mantido até o fim do ciclo pago
---    - Caso contrário: modo leitura preservando 100% dos prontuários e cadastros
+-- 4. POLÍTICA DE ACESSO DE ESCRITA COM SUPORTE A TOLERÂNCIA E CANCELAMENTO
 -- ----------------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION public.medsync_org_has_active_write_access(target_org_id UUID)
@@ -177,11 +334,7 @@ REVOKE ALL ON FUNCTION public.medsync_org_has_active_write_access(UUID) FROM PUB
 GRANT EXECUTE ON FUNCTION public.medsync_org_has_active_write_access(UUID) TO authenticated, service_role;
 
 -- ----------------------------------------------------------------------------
--- 3. CORREÇÃO TRANSACIONAL EM MEDSYNC_PROCESS_KIWIFY_WEBHOOK_EVENT
---    - Corrige current_period_start = v_period_start em renovações
---    - Define grace_until de 3 dias em subscription_late (sem extensão infinita)
---    - Limpa grace_until em aprovação/renovação/reembolso/chargeback
---    - Preserva vínculo checkout_intent_id e subscription_id em saas_invoices
+-- 5. CORREÇÃO TRANSACIONAL EM MEDSYNC_PROCESS_KIWIFY_WEBHOOK_EVENT
 -- ----------------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION public.medsync_process_kiwify_webhook_event(
@@ -225,12 +378,12 @@ DECLARE
 
   v_existing_event RECORD;
   v_event_row_id UUID;
-  v_intent RECORD;
-  v_invoice RECORD;
-  v_sub RECORD;
-  v_org RECORD;
-  v_plan RECORD;
-  v_mapping RECORD;
+  v_intent public.saas_checkout_intents%ROWTYPE;
+  v_invoice public.saas_invoices%ROWTYPE;
+  v_sub public.saas_subscriptions%ROWTYPE;
+  v_org public.organizations%ROWTYPE;
+  v_plan public.plans%ROWTYPE;
+  v_mapping public.saas_kiwify_plan_mappings%ROWTYPE;
 
   v_resolved_org_id UUID := NULL;
   v_resolved_plan_id UUID := NULL;
@@ -350,7 +503,7 @@ BEGIN
     FOR UPDATE;
   END IF;
 
-  IF v_resolved_org_id IS NULL AND v_order_id IS NOT NULL THEN
+  IF v_resolved_org_id IS NULL AND v_sub.id IS NULL AND v_order_id IS NOT NULL THEN
     SELECT * INTO v_sub
     FROM public.saas_subscriptions
     WHERE last_kiwify_order_id = v_order_id
@@ -368,7 +521,7 @@ BEGIN
   IF v_resolved_org_id IS NULL AND v_customer_email IS NOT NULL AND (v_offer_id IS NOT NULL OR v_product_id IS NOT NULL) THEN
     SELECT COUNT(*) INTO v_candidate_count
     FROM public.saas_checkout_intents ci
-    WHERE lower(ci.customer_email) = v_customer_email
+    WHERE lower(COALESCE(ci.customer_email, ci.requested_by_email, '')) = v_customer_email
       AND ci.status IN ('pending', 'awaiting_payment')
       AND ci.expires_at > (v_now - interval '72 hours')
       AND (
@@ -379,7 +532,7 @@ BEGIN
     IF v_candidate_count = 1 THEN
       SELECT * INTO v_intent
       FROM public.saas_checkout_intents ci
-      WHERE lower(ci.customer_email) = v_customer_email
+      WHERE lower(COALESCE(ci.customer_email, ci.requested_by_email, '')) = v_customer_email
         AND ci.status IN ('pending', 'awaiting_payment')
         AND ci.expires_at > (v_now - interval '72 hours')
         AND (
@@ -753,7 +906,10 @@ BEGIN
     ELSE
       v_period_start := v_now;
     END IF;
-    v_period_end := COALESCE(p_access_until, v_period_start + make_interval(months => v_months));
+    v_period_end := CASE
+      WHEN p_access_until IS NOT NULL AND p_access_until > v_period_start THEN p_access_until
+      ELSE v_period_start + make_interval(months => v_months)
+    END;
 
     IF v_invoice.id IS NOT NULL AND v_invoice.status IN ('pending', 'overdue') THEN
       UPDATE public.saas_invoices
@@ -1001,6 +1157,7 @@ BEGIN
         cancel_at_period_end = true,
         access_until = v_paid_until,
         grace_until = NULL,
+        subscription_renews_at = v_paid_until,
         status_reason = format('Assinatura cancelada na Kiwify; acesso pago preservado até %s.', to_char(v_paid_until AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY')),
         updated_at = v_now
       WHERE id = v_org.id;
@@ -1025,6 +1182,7 @@ BEGIN
         cancel_at_period_end = false,
         access_until = v_now,
         grace_until = NULL,
+        subscription_renews_at = v_now,
         status_reason = 'Assinatura cancelada via Kiwify sem ciclo vigente remanescente.',
         updated_at = v_now
       WHERE id = v_org.id;
@@ -1155,7 +1313,7 @@ GRANT EXECUTE ON FUNCTION public.medsync_process_kiwify_webhook_event(
 ) TO service_role;
 
 -- ----------------------------------------------------------------------------
--- 4. ATUALIZAR RPC DE CONCILIAÇÃO MANUAL PARA LIMPAR GRACE_UNTIL E SINCRONIZAR INTENT
+-- 6. ATUALIZAR RPC DE CONCILIAÇÃO MANUAL PARA LIMPAR GRACE_UNTIL E SINCRONIZAR INTENT
 -- ----------------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION public.medsync_reconcile_webhook_event(
@@ -1176,9 +1334,10 @@ SET search_path = public
 AS $$
 DECLARE
   v_now TIMESTAMPTZ := now();
-  v_evt RECORD;
-  v_org RECORD;
-  v_plan RECORD;
+  v_evt public.saas_payment_webhook_events%ROWTYPE;
+  v_org public.organizations%ROWTYPE;
+  v_plan public.plans%ROWTYPE;
+  v_existing_inv public.saas_invoices%ROWTYPE;
   v_cycle TEXT := lower(trim(COALESCE(p_billing_cycle, 'monthly')));
   v_notes TEXT := trim(COALESCE(p_notes, ''));
   v_months INT := 1;
@@ -1241,25 +1400,56 @@ BEGIN
   v_period_end := v_now + make_interval(months => v_months);
 
   IF COALESCE(p_apply_license_activation, true) THEN
-    INSERT INTO public.saas_invoices (
-      organization_id, checkout_intent_id, plan_id, billing_cycle, reference_code,
-      gross_amount, discount_percent, final_amount, currency, status,
-      payment_method, payment_provider, external_order_id, kiwify_subscription_id,
-      kiwify_product_id, kiwify_offer_id, due_date, paid_at,
-      manual_confirmation_reason, confirmed_by_profile_id, confirmed_by_email, metadata
-    )
-    VALUES (
-      v_org.id, v_evt.checkout_intent_id, v_plan.id, v_cycle,
-      'REC-' || upper(substr(v_org.id::text, 1, 8)) || '-' || substr(md5(v_evt.id::text), 1, 8),
-      v_gross, v_disc, COALESCE(v_evt.paid_amount, v_expected_final), COALESCE(v_evt.currency, 'BRL'), 'paid',
-      COALESCE(v_evt.payment_method, 'kiwify'), 'kiwify', v_evt.kiwify_order_id, v_evt.kiwify_subscription_id,
-      v_evt.kiwify_product_id, v_evt.kiwify_offer_id, v_now, v_now,
-      v_notes, p_actor_profile_id, p_actor_email,
-      jsonb_build_object('reconciled_webhook_event_id', v_evt.id)
-    )
-    ON CONFLICT (reference_code) DO UPDATE
-      SET status = 'paid', paid_at = v_now, updated_at = v_now
-    RETURNING id INTO v_invoice_id;
+    IF v_evt.invoice_id IS NOT NULL THEN
+      SELECT * INTO v_existing_inv
+      FROM public.saas_invoices
+      WHERE id = v_evt.invoice_id
+      FOR UPDATE;
+    END IF;
+
+    IF v_existing_inv.id IS NOT NULL AND v_existing_inv.status IN ('pending', 'overdue') THEN
+      UPDATE public.saas_invoices
+      SET
+        plan_id = v_plan.id,
+        billing_cycle = v_cycle,
+        gross_amount = v_gross,
+        discount_percent = v_disc,
+        final_amount = COALESCE(NULLIF(v_evt.paid_amount, 0), v_expected_final),
+        status = 'paid',
+        payment_method = COALESCE(v_evt.payment_method, payment_method, 'kiwify'),
+        payment_provider = 'kiwify',
+        external_order_id = COALESCE(v_evt.kiwify_order_id, external_order_id),
+        kiwify_subscription_id = COALESCE(v_evt.kiwify_subscription_id, kiwify_subscription_id),
+        kiwify_product_id = COALESCE(v_evt.kiwify_product_id, kiwify_product_id),
+        kiwify_offer_id = COALESCE(v_evt.kiwify_offer_id, kiwify_offer_id),
+        paid_at = v_now,
+        manual_confirmation_reason = v_notes,
+        confirmed_by_profile_id = p_actor_profile_id,
+        confirmed_by_email = p_actor_email,
+        updated_at = v_now
+      WHERE id = v_existing_inv.id
+      RETURNING id INTO v_invoice_id;
+    ELSE
+      INSERT INTO public.saas_invoices (
+        organization_id, checkout_intent_id, plan_id, billing_cycle, reference_code,
+        gross_amount, discount_percent, final_amount, currency, status,
+        payment_method, payment_provider, external_order_id, kiwify_subscription_id,
+        kiwify_product_id, kiwify_offer_id, due_date, paid_at,
+        manual_confirmation_reason, confirmed_by_profile_id, confirmed_by_email, metadata
+      )
+      VALUES (
+        v_org.id, v_evt.checkout_intent_id, v_plan.id, v_cycle,
+        'REC-' || upper(substr(v_org.id::text, 1, 8)) || '-' || substr(md5(v_evt.id::text), 1, 8),
+        v_gross, v_disc, COALESCE(NULLIF(v_evt.paid_amount, 0), v_expected_final), COALESCE(v_evt.currency, 'BRL'), 'paid',
+        COALESCE(v_evt.payment_method, 'kiwify'), 'kiwify', v_evt.kiwify_order_id, v_evt.kiwify_subscription_id,
+        v_evt.kiwify_product_id, v_evt.kiwify_offer_id, v_now, v_now,
+        v_notes, p_actor_profile_id, p_actor_email,
+        jsonb_build_object('reconciled_webhook_event_id', v_evt.id)
+      )
+      ON CONFLICT (reference_code) DO UPDATE
+        SET status = 'paid', paid_at = v_now, updated_at = v_now
+      RETURNING id INTO v_invoice_id;
+    END IF;
 
     IF v_evt.checkout_intent_id IS NOT NULL THEN
       UPDATE public.saas_checkout_intents

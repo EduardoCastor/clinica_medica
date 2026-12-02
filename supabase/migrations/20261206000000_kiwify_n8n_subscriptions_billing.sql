@@ -5,7 +5,256 @@
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
--- 1. ALINHAMENTO DA TABELA COMERCIAL OFICIAL EM PUBLIC.PLANS
+-- 1. EXPANSÃO DE ORGANIZATIONS E SAAS_SUBSCRIPTIONS
+--    Suporte a cancelamento no fim do ciclo pago (access_until / cancel_at_period_end),
+--    janela de tolerância (grace_until) e correlação Kiwify.
+-- ----------------------------------------------------------------------------
+
+ALTER TABLE public.organizations
+  ADD COLUMN IF NOT EXISTS cancel_at_period_end BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS access_until TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS grace_until TIMESTAMPTZ;
+
+UPDATE public.organizations
+SET access_until = COALESCE(access_until, subscription_renews_at)
+WHERE license_status = 'ATIVA'
+  AND subscription_renews_at IS NOT NULL
+  AND access_until IS NULL;
+
+ALTER TABLE public.saas_subscriptions
+  ADD COLUMN IF NOT EXISTS kiwify_product_id VARCHAR(120),
+  ADD COLUMN IF NOT EXISTS kiwify_offer_id VARCHAR(120),
+  ADD COLUMN IF NOT EXISTS last_kiwify_order_id VARCHAR(150),
+  ADD COLUMN IF NOT EXISTS cancel_at_period_end BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS access_until TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS grace_until TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS last_event_type VARCHAR(80),
+  ADD COLUMN IF NOT EXISTS last_event_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_saas_subscriptions_ext_sub_id
+  ON public.saas_subscriptions (external_subscription_id)
+  WHERE external_subscription_id IS NOT NULL AND external_subscription_id <> '';
+
+CREATE INDEX IF NOT EXISTS idx_saas_subscriptions_last_order_id
+  ON public.saas_subscriptions (last_kiwify_order_id)
+  WHERE last_kiwify_order_id IS NOT NULL AND last_kiwify_order_id <> '';
+
+-- Política de acesso de escrita atualizada:
+--   - ATIVA (status = 'active'): acesso pleno
+--   - TESTE_ATIVO dentro do prazo trial_ends_at: acesso pleno
+--   - PAGAMENTO_PENDENTE: apenas se ainda houver período vigente (trial/ciclo anterior)
+--   - INADIMPLENTE dentro da janela de tolerância (grace_until > now()): acesso temporário
+--   - CANCELADA com cancel_at_period_end = true: preserva acesso até access_until/subscription_renews_at
+--   - Demais casos (TESTE_EXPIRADO, INADIMPLENTE expirada, SUSPENSA, CANCELADA vencida): modo leitura
+CREATE OR REPLACE FUNCTION public.medsync_org_has_active_write_access(target_org_id UUID)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_privileged_backend BOOLEAN;
+BEGIN
+  IF target_org_id IS NULL THEN
+    RETURN false;
+  END IF;
+
+  v_is_privileged_backend := (
+    COALESCE(auth.role(), '') = 'service_role'
+    OR current_user IN ('postgres', 'supabase_admin')
+  );
+
+  IF NOT v_is_privileged_backend THEN
+    IF auth.uid() IS NULL THEN
+      RETURN false;
+    END IF;
+    IF NOT public.medsync_can_access_org(target_org_id) THEN
+      RETURN false;
+    END IF;
+  END IF;
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.organizations o
+    WHERE o.id = target_org_id
+      AND (
+        (
+          COALESCE(
+            o.license_status,
+            CASE
+              WHEN o.status = 'active' THEN 'ATIVA'
+              WHEN o.status = 'trial' THEN 'TESTE_ATIVO'
+              ELSE 'SUSPENSA'
+            END
+          ) = 'ATIVA'
+          AND COALESCE(o.status, 'active') = 'active'
+        )
+        OR (
+          COALESCE(
+            o.license_status,
+            CASE WHEN o.status = 'trial' THEN 'TESTE_ATIVO' ELSE '' END
+          ) = 'TESTE_ATIVO'
+          AND o.trial_ends_at IS NOT NULL
+          AND o.trial_ends_at > now()
+        )
+        OR (
+          o.license_status = 'PAGAMENTO_PENDENTE'
+          AND (
+            (COALESCE(o.access_until, o.subscription_renews_at) IS NOT NULL AND COALESCE(o.access_until, o.subscription_renews_at) > now())
+            OR (o.trial_ends_at IS NOT NULL AND o.trial_ends_at > now())
+          )
+        )
+        OR (
+          o.license_status = 'INADIMPLENTE'
+          AND o.grace_until IS NOT NULL
+          AND o.grace_until > now()
+        )
+        OR (
+          o.license_status = 'CANCELADA'
+          AND o.cancel_at_period_end = true
+          AND COALESCE(o.access_until, o.subscription_renews_at) IS NOT NULL
+          AND COALESCE(o.access_until, o.subscription_renews_at) > now()
+        )
+      )
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.medsync_org_has_active_write_access(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.medsync_org_has_active_write_access(UUID) TO authenticated, service_role;
+
+-- ----------------------------------------------------------------------------
+-- 2. TABELA DE MAPEAMENTO OFICIAL DE PRODUTOS E OFERTAS KIWIFY POR PLANO/CICLO
+--    Sem IDs fictícios: cada oferta real da Kiwify é preenchida pelo Super Admin.
+-- ----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS public.saas_kiwify_plan_mappings (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  plan_id UUID NOT NULL REFERENCES public.plans(id) ON DELETE CASCADE,
+  billing_cycle VARCHAR(20) NOT NULL CHECK (billing_cycle IN ('monthly', 'quarterly', 'yearly')),
+  kiwify_product_id VARCHAR(120),
+  kiwify_offer_id VARCHAR(120),
+  kiwify_checkout_url TEXT,
+  expected_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  is_active BOOLEAN NOT NULL DEFAULT false,
+  notes TEXT,
+  updated_by UUID,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (plan_id, billing_cycle)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_saas_kiwify_mapping_offer_id
+  ON public.saas_kiwify_plan_mappings (kiwify_offer_id)
+  WHERE kiwify_offer_id IS NOT NULL AND trim(kiwify_offer_id) <> '';
+
+CREATE INDEX IF NOT EXISTS idx_saas_kiwify_mapping_product_offer
+  ON public.saas_kiwify_plan_mappings (kiwify_product_id, kiwify_offer_id)
+  WHERE is_active = true;
+
+ALTER TABLE public.saas_kiwify_plan_mappings ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Kiwify mappings super admin all" ON public.saas_kiwify_plan_mappings;
+DROP POLICY IF EXISTS "Kiwify mappings authenticated read active" ON public.saas_kiwify_plan_mappings;
+
+CREATE POLICY "Kiwify mappings authenticated read active" ON public.saas_kiwify_plan_mappings
+  FOR SELECT
+  TO authenticated
+  USING (is_active = true OR public.medsync_is_saas_platform_admin());
+
+CREATE POLICY "Kiwify mappings super admin all" ON public.saas_kiwify_plan_mappings
+  FOR ALL
+  TO authenticated
+  USING (public.medsync_is_saas_platform_admin())
+  WITH CHECK (public.medsync_is_saas_platform_admin());
+
+-- Trigger para criar slots iniciais (para novos planos pagos) e manter expected_amount
+-- sincronizado sempre que um plano pago for criado ou tiver preço/desconto atualizado.
+-- Implementação via loop PL/pgSQL válido (evita erro PostgreSQL 42P10).
+CREATE OR REPLACE FUNCTION public.medsync_sync_kiwify_mapping_expected_amounts()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_mapping RECORD;
+  v_cycle TEXT;
+  v_final_amount NUMERIC(10,2);
+BEGIN
+  IF COALESCE(NEW.price_monthly, 0) <= 0 OR NEW.code = 'trial' THEN
+    RETURN NEW;
+  END IF;
+
+  -- Ao inserir novo plano pago (ou ativar cobrança em plano antes gratuito),
+  -- garante os 3 slots inativos (monthly/quarterly/yearly) sem sobrescrever IDs reais.
+  IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND COALESCE(OLD.price_monthly, 0) <= 0 AND NEW.price_monthly > 0) THEN
+    FOREACH v_cycle IN ARRAY ARRAY['monthly', 'quarterly', 'yearly'] LOOP
+      SELECT pcalc.final_amount
+      INTO v_final_amount
+      FROM public.medsync_compute_plan_pricing(
+        NEW.price_monthly,
+        NEW.quarterly_discount_percent,
+        NEW.yearly_discount_percent,
+        v_cycle
+      ) AS pcalc;
+
+      INSERT INTO public.saas_kiwify_plan_mappings (
+        plan_id, billing_cycle, kiwify_product_id, kiwify_offer_id,
+        kiwify_checkout_url, expected_amount, is_active, notes
+      )
+      VALUES (
+        NEW.id,
+        v_cycle,
+        NULL,
+        NULL,
+        NULL,
+        COALESCE(v_final_amount, 0.00),
+        false,
+        'Preencher Product ID, Offer ID e URL real do checkout Kiwify para liberar cobrança neste ciclo.'
+      )
+      ON CONFLICT (plan_id, billing_cycle) DO NOTHING;
+    END LOOP;
+  END IF;
+
+  FOR v_mapping IN
+    SELECT id, billing_cycle
+    FROM public.saas_kiwify_plan_mappings
+    WHERE plan_id = NEW.id
+  LOOP
+    SELECT pcalc.final_amount
+    INTO v_final_amount
+    FROM public.medsync_compute_plan_pricing(
+      NEW.price_monthly,
+      NEW.quarterly_discount_percent,
+      NEW.yearly_discount_percent,
+      v_mapping.billing_cycle::text
+    ) AS pcalc;
+
+    UPDATE public.saas_kiwify_plan_mappings
+    SET
+      expected_amount = COALESCE(v_final_amount, 0.00),
+      updated_at = now()
+    WHERE id = v_mapping.id
+      AND expected_amount IS DISTINCT FROM COALESCE(v_final_amount, 0.00);
+  END LOOP;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.medsync_sync_kiwify_mapping_expected_amounts() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.medsync_sync_kiwify_mapping_expected_amounts() TO service_role;
+
+DROP TRIGGER IF EXISTS trg_plans_sync_kiwify_expected_amounts ON public.plans;
+CREATE TRIGGER trg_plans_sync_kiwify_expected_amounts
+  AFTER INSERT OR UPDATE OF price_monthly, quarterly_discount_percent, yearly_discount_percent, code ON public.plans
+  FOR EACH ROW
+  EXECUTE FUNCTION public.medsync_sync_kiwify_mapping_expected_amounts();
+
+-- ----------------------------------------------------------------------------
+-- 3. ALINHAMENTO DA TABELA COMERCIAL OFICIAL EM PUBLIC.PLANS + SEED KIWIFY
 --    Preserva IDs existentes e garante exatamente os valores/limites oficiais:
 --    - Grátis (trial): R$ 0,00 | 10 dias corridos
 --    - Básico (basic): R$ 399,00 mensal | R$ 1.077,30 trimestral (-10%) | R$ 3.830,40 anual (-20%)
@@ -78,166 +327,8 @@ SET
   updated_at = now()
 WHERE code = 'advanced';
 
--- ----------------------------------------------------------------------------
--- 2. EXPANSÃO DE ORGANIZATIONS, SAAS_SUBSCRIPTIONS E SAAS_INVOICES
---    Suporte a cancelamento no fim do ciclo pago (access_until / cancel_at_period_end)
---    e correlação completa com produto, oferta, pedido e assinatura Kiwify.
--- ----------------------------------------------------------------------------
-
-ALTER TABLE public.organizations
-  ADD COLUMN IF NOT EXISTS cancel_at_period_end BOOLEAN NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS access_until TIMESTAMPTZ;
-
-UPDATE public.organizations
-SET access_until = COALESCE(access_until, subscription_renews_at)
-WHERE license_status = 'ATIVA'
-  AND subscription_renews_at IS NOT NULL
-  AND access_until IS NULL;
-
-ALTER TABLE public.saas_subscriptions
-  ADD COLUMN IF NOT EXISTS kiwify_product_id VARCHAR(120),
-  ADD COLUMN IF NOT EXISTS kiwify_offer_id VARCHAR(120),
-  ADD COLUMN IF NOT EXISTS last_kiwify_order_id VARCHAR(150),
-  ADD COLUMN IF NOT EXISTS cancel_at_period_end BOOLEAN NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS access_until TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS grace_until TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS last_event_type VARCHAR(80),
-  ADD COLUMN IF NOT EXISTS last_event_at TIMESTAMPTZ;
-
-CREATE INDEX IF NOT EXISTS idx_saas_subscriptions_ext_sub_id
-  ON public.saas_subscriptions (external_subscription_id)
-  WHERE external_subscription_id IS NOT NULL AND external_subscription_id <> '';
-
-CREATE INDEX IF NOT EXISTS idx_saas_subscriptions_last_order_id
-  ON public.saas_subscriptions (last_kiwify_order_id)
-  WHERE last_kiwify_order_id IS NOT NULL AND last_kiwify_order_id <> '';
-
--- Política de acesso de escrita atualizada:
---   - ATIVA: acesso pleno
---   - TESTE_ATIVO dentro do prazo trial_ends_at: acesso pleno
---   - PAGAMENTO_PENDENTE: apenas se ainda houver período vigente (trial/ciclo anterior)
---   - CANCELADA com cancel_at_period_end = true: preserva acesso até access_until/subscription_renews_at
---   - Demais casos (TESTE_EXPIRADO, INADIMPLENTE, SUSPENSA, CANCELADA vencida): modo leitura
-CREATE OR REPLACE FUNCTION public.medsync_org_has_active_write_access(target_org_id UUID)
-RETURNS BOOLEAN
-LANGUAGE plpgsql
-STABLE
-SECURITY DEFINER
-SET search_path = public
-AS $$
-DECLARE
-  v_is_privileged_backend BOOLEAN;
-BEGIN
-  IF target_org_id IS NULL THEN
-    RETURN false;
-  END IF;
-
-  v_is_privileged_backend := (
-    COALESCE(auth.role(), '') = 'service_role'
-    OR current_user IN ('postgres', 'supabase_admin')
-  );
-
-  IF NOT v_is_privileged_backend THEN
-    IF auth.uid() IS NULL THEN
-      RETURN false;
-    END IF;
-    IF NOT public.medsync_can_access_org(target_org_id) THEN
-      RETURN false;
-    END IF;
-  END IF;
-
-  RETURN EXISTS (
-    SELECT 1
-    FROM public.organizations o
-    WHERE o.id = target_org_id
-      AND (
-        (
-          COALESCE(
-            o.license_status,
-            CASE
-              WHEN o.status = 'active' THEN 'ATIVA'
-              WHEN o.status = 'trial' THEN 'TESTE_ATIVO'
-              ELSE 'SUSPENSA'
-            END
-          ) = 'ATIVA'
-          AND COALESCE(o.status, 'active') = 'active'
-        )
-        OR (
-          COALESCE(
-            o.license_status,
-            CASE WHEN o.status = 'trial' THEN 'TESTE_ATIVO' ELSE '' END
-          ) = 'TESTE_ATIVO'
-          AND o.trial_ends_at IS NOT NULL
-          AND o.trial_ends_at > now()
-        )
-        OR (
-          o.license_status = 'PAGAMENTO_PENDENTE'
-          AND (
-            (COALESCE(o.access_until, o.subscription_renews_at) IS NOT NULL AND COALESCE(o.access_until, o.subscription_renews_at) > now())
-            OR (o.trial_ends_at IS NOT NULL AND o.trial_ends_at > now())
-          )
-        )
-        OR (
-          o.license_status = 'CANCELADA'
-          AND o.cancel_at_period_end = true
-          AND COALESCE(o.access_until, o.subscription_renews_at) IS NOT NULL
-          AND COALESCE(o.access_until, o.subscription_renews_at) > now()
-        )
-      )
-  );
-END;
-$$;
-
-REVOKE ALL ON FUNCTION public.medsync_org_has_active_write_access(UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.medsync_org_has_active_write_access(UUID) TO authenticated, service_role;
-
--- ----------------------------------------------------------------------------
--- 3. TABELA DE MAPEAMENTO OFICIAL DE PRODUTOS E OFERTAS KIWIFY POR PLANO/CICLO
---    Sem IDs fictícios: cada oferta real da Kiwify é preenchida pelo Super Admin.
--- ----------------------------------------------------------------------------
-
-CREATE TABLE IF NOT EXISTS public.saas_kiwify_plan_mappings (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  plan_id UUID NOT NULL REFERENCES public.plans(id) ON DELETE CASCADE,
-  billing_cycle VARCHAR(20) NOT NULL CHECK (billing_cycle IN ('monthly', 'quarterly', 'yearly')),
-  kiwify_product_id VARCHAR(120),
-  kiwify_offer_id VARCHAR(120),
-  kiwify_checkout_url TEXT,
-  expected_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  is_active BOOLEAN NOT NULL DEFAULT false,
-  notes TEXT,
-  updated_by UUID,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (plan_id, billing_cycle)
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uq_saas_kiwify_mapping_offer_id
-  ON public.saas_kiwify_plan_mappings (kiwify_offer_id)
-  WHERE kiwify_offer_id IS NOT NULL AND trim(kiwify_offer_id) <> '';
-
-CREATE INDEX IF NOT EXISTS idx_saas_kiwify_mapping_product_offer
-  ON public.saas_kiwify_plan_mappings (kiwify_product_id, kiwify_offer_id)
-  WHERE is_active = true;
-
-ALTER TABLE public.saas_kiwify_plan_mappings ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "Kiwify mappings super admin all" ON public.saas_kiwify_plan_mappings;
-DROP POLICY IF EXISTS "Kiwify mappings authenticated read active" ON public.saas_kiwify_plan_mappings;
-
-CREATE POLICY "Kiwify mappings authenticated read active" ON public.saas_kiwify_plan_mappings
-  FOR SELECT
-  TO authenticated
-  USING (is_active = true OR public.medsync_is_saas_platform_admin());
-
-CREATE POLICY "Kiwify mappings super admin all" ON public.saas_kiwify_plan_mappings
-  FOR ALL
-  TO authenticated
-  USING (public.medsync_is_saas_platform_admin())
-  WITH CHECK (public.medsync_is_saas_platform_admin());
-
 -- Seed estrutural das 6 combinações oficiais (Básico e Avançado x Mensal/Trimestral/Anual)
--- mantendo IDs reais de Kiwify em NULL até o cadastro explícito pelo Super Admin.
+-- mantendo IDs reais de Kiwify intactos quando já configurados pelo Super Admin.
 INSERT INTO public.saas_kiwify_plan_mappings (
   plan_id, billing_cycle, kiwify_product_id, kiwify_offer_id,
   kiwify_checkout_url, expected_amount, is_active, notes
@@ -266,42 +357,10 @@ SET
   expected_amount = EXCLUDED.expected_amount,
   updated_at = now();
 
--- Trigger para manter expected_amount sincronizado sempre que um plano mudar preço/desconto
-CREATE OR REPLACE FUNCTION public.medsync_sync_kiwify_mapping_expected_amounts()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public
-AS $$
-BEGIN
-  IF NEW.price_monthly <= 0 OR NEW.code = 'trial' THEN
-    RETURN NEW;
-  END IF;
-
-  UPDATE public.saas_kiwify_plan_mappings m
-  SET
-    expected_amount = pcalc.final_amount,
-    updated_at = now()
-  FROM public.medsync_compute_plan_pricing(
-    NEW.price_monthly,
-    NEW.quarterly_discount_percent,
-    NEW.yearly_discount_percent,
-    m.billing_cycle
-  ) AS pcalc
-  WHERE m.plan_id = NEW.id;
-
-  RETURN NEW;
-END;
-$$;
-
-DROP TRIGGER IF EXISTS trg_plans_sync_kiwify_expected_amounts ON public.plans;
-CREATE TRIGGER trg_plans_sync_kiwify_expected_amounts
-  AFTER INSERT OR UPDATE OF price_monthly, quarterly_discount_percent, yearly_discount_percent ON public.plans
-  FOR EACH ROW
-  EXECUTE FUNCTION public.medsync_sync_kiwify_mapping_expected_amounts();
-
 -- ----------------------------------------------------------------------------
 -- 4. TABELA DE INTENTS DE CHECKOUT (CORRELAÇÃO ANTES DO REDIRECIONAMENTO KIWIFY)
+--    Compatível com Edge Function saas-billing (requested_by_* / expected_gross_*)
+--    e com consultas SQL legadas (user_profile_id / customer_email).
 -- ----------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS public.saas_checkout_intents (
@@ -311,9 +370,13 @@ CREATE TABLE IF NOT EXISTS public.saas_checkout_intents (
   organization_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
   user_id UUID,
   user_profile_id UUID REFERENCES public.user_profiles(id) ON DELETE SET NULL,
-  customer_email VARCHAR(150) NOT NULL,
+  requested_by_profile_id UUID REFERENCES public.user_profiles(id) ON DELETE SET NULL,
+  customer_email VARCHAR(150),
+  requested_by_email VARCHAR(150),
   plan_id UUID NOT NULL REFERENCES public.plans(id) ON DELETE RESTRICT,
   billing_cycle VARCHAR(20) NOT NULL CHECK (billing_cycle IN ('monthly', 'quarterly', 'yearly')),
+  expected_gross_amount DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  expected_discount_percent DECIMAL(5,2) NOT NULL DEFAULT 0.00,
   expected_amount DECIMAL(10,2) NOT NULL,
   currency VARCHAR(10) NOT NULL DEFAULT 'BRL',
   kiwify_product_id VARCHAR(120),
@@ -329,11 +392,37 @@ CREATE TABLE IF NOT EXISTS public.saas_checkout_intents (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE OR REPLACE FUNCTION public.medsync_sync_checkout_intent_aliases()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  NEW.customer_email := NULLIF(lower(trim(COALESCE(NEW.customer_email, NEW.requested_by_email, ''))), '');
+  NEW.requested_by_email := NULLIF(lower(trim(COALESCE(NEW.requested_by_email, NEW.customer_email, ''))), '');
+  NEW.user_profile_id := COALESCE(NEW.user_profile_id, NEW.requested_by_profile_id);
+  NEW.requested_by_profile_id := COALESCE(NEW.requested_by_profile_id, NEW.user_profile_id);
+  IF COALESCE(NEW.expected_gross_amount, 0) <= 0 AND NEW.expected_amount IS NOT NULL THEN
+    NEW.expected_gross_amount := NEW.expected_amount;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.medsync_sync_checkout_intent_aliases() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.medsync_sync_checkout_intent_aliases() TO service_role;
+
+DROP TRIGGER IF EXISTS trg_saas_checkout_intents_sync_aliases ON public.saas_checkout_intents;
+CREATE TRIGGER trg_saas_checkout_intents_sync_aliases
+  BEFORE INSERT OR UPDATE ON public.saas_checkout_intents
+  FOR EACH ROW
+  EXECUTE FUNCTION public.medsync_sync_checkout_intent_aliases();
+
 CREATE INDEX IF NOT EXISTS idx_saas_checkout_intents_org
   ON public.saas_checkout_intents (organization_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_saas_checkout_intents_email_status
-  ON public.saas_checkout_intents (lower(customer_email), status, created_at DESC);
+  ON public.saas_checkout_intents (lower(COALESCE(customer_email, requested_by_email, '')), status, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_saas_checkout_intents_offer_status
   ON public.saas_checkout_intents (kiwify_offer_id, status)
@@ -387,7 +476,16 @@ ALTER TABLE public.saas_payment_webhook_events
   ADD COLUMN IF NOT EXISTS reconciled_by_email VARCHAR(150),
   ADD COLUMN IF NOT EXISTS reconciled_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS reconciliation_notes TEXT,
-  ADD COLUMN IF NOT EXISTS normalized_event JSONB NOT NULL DEFAULT '{}'::jsonb;
+  ADD COLUMN IF NOT EXISTS normalized_event JSONB NOT NULL DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+UPDATE public.saas_payment_webhook_events
+SET created_at = received_at
+WHERE received_at IS NOT NULL
+  AND created_at > received_at + interval '1 second';
+
+CREATE INDEX IF NOT EXISTS idx_saas_webhook_events_created_at
+  ON public.saas_payment_webhook_events (created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_saas_webhook_events_reconciliation
   ON public.saas_payment_webhook_events (reconciliation_status, received_at DESC);
@@ -397,7 +495,8 @@ CREATE INDEX IF NOT EXISTS idx_saas_webhook_events_order_sub
 
 -- ----------------------------------------------------------------------------
 -- 6. PROCESSAMENTO TRANSACIONAL COMPLETO DE EVENTOS KIWIFY (VIA NEXCLIN-KIWIFY-INGEST)
---    Idempotente, com row locks, validação de valor/produto/oferta e conciliação segura.
+--    Idempotente, com row locks, %ROWTYPE tipado (evita erro 55000 de RECORD),
+--    validação de valor/produto/oferta e conciliação segura.
 -- ----------------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION public.medsync_process_kiwify_webhook_event(
@@ -441,12 +540,12 @@ DECLARE
 
   v_existing_event RECORD;
   v_event_row_id UUID;
-  v_intent RECORD;
-  v_invoice RECORD;
-  v_sub RECORD;
-  v_org RECORD;
-  v_plan RECORD;
-  v_mapping RECORD;
+  v_intent public.saas_checkout_intents%ROWTYPE;
+  v_invoice public.saas_invoices%ROWTYPE;
+  v_sub public.saas_subscriptions%ROWTYPE;
+  v_org public.organizations%ROWTYPE;
+  v_plan public.plans%ROWTYPE;
+  v_mapping public.saas_kiwify_plan_mappings%ROWTYPE;
 
   v_resolved_org_id UUID := NULL;
   v_resolved_plan_id UUID := NULL;
@@ -456,6 +555,7 @@ DECLARE
   v_period_start TIMESTAMPTZ := v_now;
   v_period_end TIMESTAMPTZ;
   v_paid_until TIMESTAMPTZ;
+  v_grace_until TIMESTAMPTZ;
   v_candidate_count INT := 0;
   v_renewal_ref TEXT;
 BEGIN
@@ -570,7 +670,7 @@ BEGIN
     FOR UPDATE;
   END IF;
 
-  IF v_resolved_org_id IS NULL AND v_order_id IS NOT NULL THEN
+  IF v_resolved_org_id IS NULL AND v_sub.id IS NULL AND v_order_id IS NOT NULL THEN
     SELECT * INTO v_sub
     FROM public.saas_subscriptions
     WHERE last_kiwify_order_id = v_order_id
@@ -588,7 +688,7 @@ BEGIN
   IF v_resolved_org_id IS NULL AND v_customer_email IS NOT NULL AND (v_offer_id IS NOT NULL OR v_product_id IS NOT NULL) THEN
     SELECT COUNT(*) INTO v_candidate_count
     FROM public.saas_checkout_intents ci
-    WHERE lower(ci.customer_email) = v_customer_email
+    WHERE lower(COALESCE(ci.customer_email, ci.requested_by_email, '')) = v_customer_email
       AND ci.status IN ('pending', 'awaiting_payment')
       AND ci.expires_at > (v_now - interval '72 hours')
       AND (
@@ -599,7 +699,7 @@ BEGIN
     IF v_candidate_count = 1 THEN
       SELECT * INTO v_intent
       FROM public.saas_checkout_intents ci
-      WHERE lower(ci.customer_email) = v_customer_email
+      WHERE lower(COALESCE(ci.customer_email, ci.requested_by_email, '')) = v_customer_email
         AND ci.status IN ('pending', 'awaiting_payment')
         AND ci.expires_at > (v_now - interval '72 hours')
         AND (
@@ -822,6 +922,7 @@ BEGIN
       SET
         payment_method = COALESCE(v_payment_method, CASE WHEN v_event_type LIKE 'pix%' THEN 'pix' ELSE 'boleto' END, payment_method),
         payment_provider = v_provider,
+        checkout_intent_id = COALESCE(checkout_intent_id, v_intent.id),
         external_order_id = COALESCE(v_order_id, external_order_id),
         kiwify_subscription_id = COALESCE(v_sub_id, kiwify_subscription_id),
         kiwify_product_id = COALESCE(v_product_id, kiwify_product_id),
@@ -984,13 +1085,18 @@ BEGIN
     ELSE
       v_period_start := v_now;
     END IF;
-    v_period_end := COALESCE(p_access_until, v_period_start + make_interval(months => v_months));
+    v_period_end := CASE
+      WHEN p_access_until IS NOT NULL AND p_access_until > v_period_start THEN p_access_until
+      ELSE v_period_start + make_interval(months => v_months)
+    END;
 
     -- Liquidar fatura vinculada ou registrar fatura de renovação paga
     IF v_invoice.id IS NOT NULL AND v_invoice.status IN ('pending', 'overdue') THEN
       UPDATE public.saas_invoices
       SET
         status = 'paid',
+        subscription_id = COALESCE(subscription_id, v_sub.id),
+        checkout_intent_id = COALESCE(checkout_intent_id, v_intent.id),
         payment_method = COALESCE(v_payment_method, payment_method),
         payment_provider = v_provider,
         external_order_id = v_order_id,
@@ -1054,6 +1160,7 @@ BEGIN
       status = 'active',
       cancel_at_period_end = false,
       access_until = v_period_end,
+      grace_until = NULL,
       subscription_renews_at = v_period_end,
       status_reason = format('Assinatura confirmada via Kiwify (%s · Pedido %s).', v_event_type, v_order_id),
       updated_at = v_now
@@ -1061,7 +1168,7 @@ BEGIN
 
     INSERT INTO public.saas_subscriptions (
       organization_id, plan_id, billing_cycle, license_status,
-      current_period_start, current_period_end, next_due_date, access_until,
+      current_period_start, current_period_end, next_due_date, access_until, grace_until,
       unit_monthly_price, discount_percent, final_cycle_amount,
       payment_provider, external_subscription_id, kiwify_product_id, kiwify_offer_id,
       last_kiwify_order_id, cancel_at_period_end, cancelled_at, cancellation_reason,
@@ -1069,7 +1176,7 @@ BEGIN
     )
     SELECT
       v_org.id, v_plan.id, v_resolved_cycle, 'ATIVA',
-      v_now, v_period_end, v_period_end, v_period_end,
+      v_period_start, v_period_end, v_period_end, v_period_end, NULL,
       v_plan.price_monthly, pcalc.discount_percent, v_expected_final,
       v_provider, COALESCE(v_sub_id, v_sub.external_subscription_id),
       COALESCE(v_product_id, v_sub.kiwify_product_id),
@@ -1090,6 +1197,7 @@ BEGIN
       current_period_end = EXCLUDED.current_period_end,
       next_due_date = EXCLUDED.next_due_date,
       access_until = EXCLUDED.access_until,
+      grace_until = NULL,
       unit_monthly_price = EXCLUDED.unit_monthly_price,
       discount_percent = EXCLUDED.discount_percent,
       final_cycle_amount = EXCLUDED.final_cycle_amount,
@@ -1127,6 +1235,7 @@ BEGIN
         'plan_code', v_plan.code,
         'billing_cycle', v_resolved_cycle,
         'paid_amount', p_paid_amount,
+        'period_start', v_period_start,
         'access_until', v_period_end,
         'order_id', v_order_id,
         'subscription_id', v_sub_id
@@ -1144,8 +1253,14 @@ BEGIN
     );
   END IF;
 
-  -- D. ATRASO / INADIMPLÊNCIA (SUBSCRIPTION_LATE)
+  -- D. ATRASO / INADIMPLÊNCIA (SUBSCRIPTION_LATE) — JANELA DE TOLERÂNCIA DE 3 DIAS
   IF v_event_type IN ('subscription_late', 'subscription_overdue', 'payment_late', 'overdue') THEN
+    v_grace_until := COALESCE(
+      v_sub.grace_until,
+      v_org.grace_until,
+      GREATEST(COALESCE(v_sub.access_until, v_sub.current_period_end, v_org.access_until, v_org.subscription_renews_at, v_now), v_now) + interval '3 days'
+    );
+
     IF v_invoice.id IS NOT NULL AND v_invoice.status IN ('pending', 'overdue') THEN
       UPDATE public.saas_invoices
       SET status = 'overdue', updated_at = v_now
@@ -1156,13 +1271,19 @@ BEGIN
     SET
       license_status = 'INADIMPLENTE',
       status = 'overdue',
-      status_reason = format('Assinatura em atraso sinalizada pela Kiwify (%s). Dados clínicos preservados em modo leitura.', COALESCE(v_sub_id, v_order_id, v_event_id)),
+      grace_until = v_grace_until,
+      status_reason = format(
+        'Assinatura em atraso sinalizada pela Kiwify (%s). Tolerância operacional até %s; após esse prazo entra em modo leitura preservando dados clínicos.',
+        COALESCE(v_sub_id, v_order_id, v_event_id),
+        to_char(v_grace_until AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY')
+      ),
       updated_at = v_now
     WHERE id = v_org.id;
 
     UPDATE public.saas_subscriptions
     SET
       license_status = 'INADIMPLENTE',
+      grace_until = v_grace_until,
       last_event_type = v_event_type,
       last_event_at = v_now,
       updated_at = v_now
@@ -1177,15 +1298,26 @@ BEGIN
       'kiwify_subscription_late',
       'saas_subscriptions',
       v_org.id::text,
-      'Inadimplência registrada via webhook Kiwify.',
-      jsonb_build_object('license_status', 'INADIMPLENTE', 'order_id', v_order_id, 'subscription_id', v_sub_id)
+      'Inadimplência registrada via webhook Kiwify com janela de tolerância de 3 dias.',
+      jsonb_build_object(
+        'license_status', 'INADIMPLENTE',
+        'grace_until', v_grace_until,
+        'order_id', v_order_id,
+        'subscription_id', v_sub_id
+      )
     );
 
     UPDATE public.saas_payment_webhook_events
     SET processing_status = 'processed', processed_at = v_now
     WHERE id = v_event_row_id;
 
-    RETURN jsonb_build_object('success', true, 'processed', true, 'organization_id', v_org.id, 'license_status', 'INADIMPLENTE');
+    RETURN jsonb_build_object(
+      'success', true,
+      'processed', true,
+      'organization_id', v_org.id,
+      'license_status', 'INADIMPLENTE',
+      'grace_until', v_grace_until
+    );
   END IF;
 
   -- E. CANCELAMENTO DE ASSINATURA (PRESERVA ACESSO ATÉ O FIM DO CICLO JÁ PAGO)
@@ -1205,6 +1337,8 @@ BEGIN
         status = 'active',
         cancel_at_period_end = true,
         access_until = v_paid_until,
+        grace_until = NULL,
+        subscription_renews_at = v_paid_until,
         status_reason = format('Assinatura cancelada na Kiwify; acesso pago preservado até %s.', to_char(v_paid_until AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY')),
         updated_at = v_now
       WHERE id = v_org.id;
@@ -1214,6 +1348,7 @@ BEGIN
         license_status = 'CANCELADA',
         cancel_at_period_end = true,
         access_until = v_paid_until,
+        grace_until = NULL,
         cancelled_at = COALESCE(cancelled_at, v_now),
         cancellation_reason = 'Cancelamento solicitado via Kiwify (acesso mantido até fim do ciclo pago).',
         last_event_type = v_event_type,
@@ -1227,6 +1362,8 @@ BEGIN
         status = 'suspended',
         cancel_at_period_end = false,
         access_until = v_now,
+        grace_until = NULL,
+        subscription_renews_at = v_now,
         status_reason = 'Assinatura cancelada via Kiwify sem ciclo vigente remanescente.',
         updated_at = v_now
       WHERE id = v_org.id;
@@ -1236,6 +1373,7 @@ BEGIN
         license_status = 'CANCELADA',
         cancel_at_period_end = false,
         access_until = v_now,
+        grace_until = NULL,
         cancelled_at = COALESCE(cancelled_at, v_now),
         cancellation_reason = 'Cancelamento efetivado via Kiwify.',
         last_event_type = v_event_type,
@@ -1288,6 +1426,7 @@ BEGIN
       status = 'suspended',
       cancel_at_period_end = false,
       access_until = v_now,
+      grace_until = NULL,
       status_reason = format('Licença suspensa por %s na Kiwify (%s). Dados clínicos preservados em modo leitura.', v_event_type, COALESCE(v_order_id, v_event_id)),
       updated_at = v_now
     WHERE id = v_org.id;
@@ -1297,6 +1436,7 @@ BEGIN
       license_status = 'SUSPENSA',
       cancel_at_period_end = false,
       access_until = v_now,
+      grace_until = NULL,
       cancelled_at = COALESCE(cancelled_at, v_now),
       cancellation_reason = format('Suspensão automática por evento %s.', v_event_type),
       last_event_type = v_event_type,
@@ -1376,9 +1516,10 @@ SET search_path = public
 AS $$
 DECLARE
   v_now TIMESTAMPTZ := now();
-  v_evt RECORD;
-  v_org RECORD;
-  v_plan RECORD;
+  v_evt public.saas_payment_webhook_events%ROWTYPE;
+  v_org public.organizations%ROWTYPE;
+  v_plan public.plans%ROWTYPE;
+  v_existing_inv public.saas_invoices%ROWTYPE;
   v_cycle TEXT := lower(trim(COALESCE(p_billing_cycle, 'monthly')));
   v_notes TEXT := trim(COALESCE(p_notes, ''));
   v_months INT := 1;
@@ -1441,25 +1582,67 @@ BEGIN
   v_period_end := v_now + make_interval(months => v_months);
 
   IF COALESCE(p_apply_license_activation, true) THEN
-    INSERT INTO public.saas_invoices (
-      organization_id, plan_id, billing_cycle, reference_code,
-      gross_amount, discount_percent, final_amount, currency, status,
-      payment_method, payment_provider, external_order_id, kiwify_subscription_id,
-      kiwify_product_id, kiwify_offer_id, due_date, paid_at,
-      manual_confirmation_reason, confirmed_by_profile_id, confirmed_by_email, metadata
-    )
-    VALUES (
-      v_org.id, v_plan.id, v_cycle,
-      'REC-' || upper(substr(v_org.id::text, 1, 8)) || '-' || substr(md5(v_evt.id::text), 1, 8),
-      v_gross, v_disc, COALESCE(v_evt.paid_amount, v_expected_final), COALESCE(v_evt.currency, 'BRL'), 'paid',
-      COALESCE(v_evt.payment_method, 'kiwify'), 'kiwify', v_evt.kiwify_order_id, v_evt.kiwify_subscription_id,
-      v_evt.kiwify_product_id, v_evt.kiwify_offer_id, v_now, v_now,
-      v_notes, p_actor_profile_id, p_actor_email,
-      jsonb_build_object('reconciled_webhook_event_id', v_evt.id)
-    )
-    ON CONFLICT (reference_code) DO UPDATE
-      SET status = 'paid', paid_at = v_now, updated_at = v_now
-    RETURNING id INTO v_invoice_id;
+    IF v_evt.invoice_id IS NOT NULL THEN
+      SELECT * INTO v_existing_inv
+      FROM public.saas_invoices
+      WHERE id = v_evt.invoice_id
+      FOR UPDATE;
+    END IF;
+
+    IF v_existing_inv.id IS NOT NULL AND v_existing_inv.status IN ('pending', 'overdue') THEN
+      UPDATE public.saas_invoices
+      SET
+        plan_id = v_plan.id,
+        billing_cycle = v_cycle,
+        gross_amount = v_gross,
+        discount_percent = v_disc,
+        final_amount = COALESCE(NULLIF(v_evt.paid_amount, 0), v_expected_final),
+        status = 'paid',
+        payment_method = COALESCE(v_evt.payment_method, payment_method, 'kiwify'),
+        payment_provider = 'kiwify',
+        external_order_id = COALESCE(v_evt.kiwify_order_id, external_order_id),
+        kiwify_subscription_id = COALESCE(v_evt.kiwify_subscription_id, kiwify_subscription_id),
+        kiwify_product_id = COALESCE(v_evt.kiwify_product_id, kiwify_product_id),
+        kiwify_offer_id = COALESCE(v_evt.kiwify_offer_id, kiwify_offer_id),
+        paid_at = v_now,
+        manual_confirmation_reason = v_notes,
+        confirmed_by_profile_id = p_actor_profile_id,
+        confirmed_by_email = p_actor_email,
+        updated_at = v_now
+      WHERE id = v_existing_inv.id
+      RETURNING id INTO v_invoice_id;
+    ELSE
+      INSERT INTO public.saas_invoices (
+        organization_id, checkout_intent_id, plan_id, billing_cycle, reference_code,
+        gross_amount, discount_percent, final_amount, currency, status,
+        payment_method, payment_provider, external_order_id, kiwify_subscription_id,
+        kiwify_product_id, kiwify_offer_id, due_date, paid_at,
+        manual_confirmation_reason, confirmed_by_profile_id, confirmed_by_email, metadata
+      )
+      VALUES (
+        v_org.id, v_evt.checkout_intent_id, v_plan.id, v_cycle,
+        'REC-' || upper(substr(v_org.id::text, 1, 8)) || '-' || substr(md5(v_evt.id::text), 1, 8),
+        v_gross, v_disc, COALESCE(NULLIF(v_evt.paid_amount, 0), v_expected_final), COALESCE(v_evt.currency, 'BRL'), 'paid',
+        COALESCE(v_evt.payment_method, 'kiwify'), 'kiwify', v_evt.kiwify_order_id, v_evt.kiwify_subscription_id,
+        v_evt.kiwify_product_id, v_evt.kiwify_offer_id, v_now, v_now,
+        v_notes, p_actor_profile_id, p_actor_email,
+        jsonb_build_object('reconciled_webhook_event_id', v_evt.id)
+      )
+      ON CONFLICT (reference_code) DO UPDATE
+        SET status = 'paid', paid_at = v_now, updated_at = v_now
+      RETURNING id INTO v_invoice_id;
+    END IF;
+
+    IF v_evt.checkout_intent_id IS NOT NULL THEN
+      UPDATE public.saas_checkout_intents
+      SET
+        status = 'completed',
+        invoice_id = COALESCE(invoice_id, v_invoice_id),
+        completed_at = COALESCE(completed_at, v_now),
+        last_webhook_event_id = v_evt.id,
+        updated_at = v_now
+      WHERE id = v_evt.checkout_intent_id;
+    END IF;
 
     UPDATE public.organizations
     SET
@@ -1469,6 +1652,7 @@ BEGIN
       status = 'active',
       cancel_at_period_end = false,
       access_until = v_period_end,
+      grace_until = NULL,
       subscription_renews_at = v_period_end,
       status_reason = format('Conciliação manual de evento Kiwify (%s): %s', COALESCE(v_evt.kiwify_order_id, v_evt.provider_event_id), v_notes),
       updated_at = v_now
@@ -1476,7 +1660,7 @@ BEGIN
 
     INSERT INTO public.saas_subscriptions (
       organization_id, plan_id, billing_cycle, license_status,
-      current_period_start, current_period_end, next_due_date, access_until,
+      current_period_start, current_period_end, next_due_date, access_until, grace_until,
       unit_monthly_price, discount_percent, final_cycle_amount,
       payment_provider, external_subscription_id, kiwify_product_id, kiwify_offer_id,
       last_kiwify_order_id, cancel_at_period_end, cancelled_at, cancellation_reason,
@@ -1484,7 +1668,7 @@ BEGIN
     )
     VALUES (
       v_org.id, v_plan.id, v_cycle, 'ATIVA',
-      v_now, v_period_end, v_period_end, v_period_end,
+      v_now, v_period_end, v_period_end, v_period_end, NULL,
       v_plan.price_monthly, v_disc, v_expected_final,
       'kiwify', v_evt.kiwify_subscription_id, v_evt.kiwify_product_id, v_evt.kiwify_offer_id,
       v_evt.kiwify_order_id, false, NULL, NULL,
@@ -1498,6 +1682,7 @@ BEGIN
       current_period_end = EXCLUDED.current_period_end,
       next_due_date = EXCLUDED.next_due_date,
       access_until = EXCLUDED.access_until,
+      grace_until = NULL,
       unit_monthly_price = EXCLUDED.unit_monthly_price,
       discount_percent = EXCLUDED.discount_percent,
       final_cycle_amount = EXCLUDED.final_cycle_amount,
