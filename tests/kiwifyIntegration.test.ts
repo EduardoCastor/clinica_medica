@@ -575,6 +575,14 @@ test('16. Payload sem segredo ou com assinatura HMAC inválida é rejeitado fail
   const ingestFn = readProjectFile('supabase/functions/nexclin-kiwify-ingest/index.ts');
   assert.ok(!ingestFn.includes("searchParams.get('signature')"));
   assert.ok(!ingestFn.includes("searchParams.get('token')"));
+  assert.ok(!/from\s+['"]\.\.\//.test(ingestFn));
+  assert.ok(ingestFn.includes('verifyNexclinIngestSecret'));
+  assert.ok(ingestFn.includes('verifyOptionalKiwifySignature'));
+  assert.ok(ingestFn.includes('normalizeKiwifyWebhookPayload'));
+
+  const webhookFn = readProjectFile('supabase/functions/saas-payment-webhook/index.ts');
+  assert.ok(!/from\s+['"]\.\.\//.test(webhookFn));
+  assert.ok(webhookFn.includes('verifyWebhookHmacSignature'));
 });
 
 // 17. Evento não conciliado -> visualização e conciliação manual no Super Admin
