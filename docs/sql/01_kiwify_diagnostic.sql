@@ -1,6 +1,6 @@
 -- ============================================================================
 -- NEXCLIN — SCRIPT DE DIAGNÓSTICO SOMENTE LEITURA (KIWIFY + SUBSCRIPTIONS)
--- Projeto Supabase: knmzzndugadmklzzgtaa
+-- Projeto Supabase: ihebxlhbrihgzrjvwdwb
 -- Seguro para execução no Supabase SQL Editor (ZERO mutações / ZERO DDL / ZERO DML)
 -- ============================================================================
 

@@ -39,6 +39,12 @@ jobs:
         env:
           BUILD_TARGET: 'github'
           VITE_BASE_PATH: '/clinica_medica/'
+          VITE_APP_NAME: 'NexClin'
+          VITE_SITE_URL: 'https://nexclin.com.br'
+          VITE_APP_URL: 'https://app.nexclin.com.br'
+          VITE_ADMIN_DOMAIN: 'admin.nexclin.com.br'
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || vars.VITE_SUPABASE_URL || 'https://ihebxlhbrihgzrjvwdwb.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5

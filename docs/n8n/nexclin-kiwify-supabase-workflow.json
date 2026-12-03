@@ -37,7 +37,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "https://knmzzndugadmklzzgtaa.supabase.co/functions/v1/nexclin-kiwify-ingest",
+        "url": "https://ihebxlhbrihgzrjvwdwb.supabase.co/functions/v1/nexclin-kiwify-ingest",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [

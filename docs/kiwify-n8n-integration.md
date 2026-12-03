@@ -14,7 +14,7 @@ Fluxo oficial ponta a ponta sem liberação antecipada no cliente e com o Supaba
 2. **Kiwify → n8n (`docs/n8n/nexclin-kiwify-supabase-workflow.json`)**:
    - A Kiwify dispara webhooks transacionais para o endpoint Webhook POST do n8n (`kiwify/nexclin`).
    - O n8n atua apenas como roteador resiliente (sem regra de negócio ou cálculo de licença), preservando o `rawBody` e o cabeçalho `x-kiwify-signature`, e encaminha via HTTPS POST para:
-     `https://knmzzndugadmklzzgtaa.supabase.co/functions/v1/nexclin-kiwify-ingest`
+     `https://ihebxlhbrihgzrjvwdwb.supabase.co/functions/v1/nexclin-kiwify-ingest`
    - Inclui o cabeçalho obrigatório `x-nexclin-webhook-secret: $env.NEXCLIN_KIWIFY_INGEST_SECRET`.
 
 3. **Supabase Edge Function (`nexclin-kiwify-ingest`) + RPC PostgreSQL (`medsync_process_kiwify_webhook_event`)**:
@@ -49,7 +49,7 @@ Fluxo oficial ponta a ponta sem liberação antecipada no cliente e com o Supaba
 
 ## 4. Segredos / Variáveis de Ambiente Requeridos
 
-### Supabase Edge Functions (`knmzzndugadmklzzgtaa`)
+### Supabase Edge Functions (`ihebxlhbrihgzrjvwdwb`)
 - `SUPABASE_URL`
 - `SUPABASE_ANON_KEY`
 - `SUPABASE_SERVICE_ROLE_KEY` (exclusiva no servidor / Edge Functions)

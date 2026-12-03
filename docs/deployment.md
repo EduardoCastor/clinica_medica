@@ -5,9 +5,9 @@
 Crie um arquivo `.env` baseado em `.env.example`:
 
 ```env
-# Supabase Configuration
-VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+# Supabase Configuration (Projeto Oficial: ihebxlhbrihgzrjvwdwb)
+VITE_SUPABASE_URL=https://ihebxlhbrihgzrjvwdwb.supabase.co
+VITE_SUPABASE_ANON_KEY=<OBTER_NO_DASHBOARD_DO_PROJETO_ihebxlhbrihgzrjvwdwb>
 
 # NexClin Brand & Public Canonical URLs
 VITE_APP_NAME=NexClin
@@ -129,9 +129,20 @@ No painel do Supabase (**Authentication → URL Configuration** e **Emails / SMT
    - Sender email: `nao-responda@nexclin.com.br`
 4. **Templates de E-mail (Confirm Signup, Invite User, Reset Password, Magic Link)**:
    - Utilizar variáveis nativas `{{ .ConfirmationURL }}` e `{{ .SiteURL }}`, sem URLs de preview hardcoded.
-5. **Edge Function Secrets**:
+5. **Edge Function Secrets (Projeto `ihebxlhbrihgzrjvwdwb`)**:
    - `APP_URL=https://app.nexclin.com.br`
    - `SITE_URL=https://nexclin.com.br`
    - `ADMIN_URL=https://admin.nexclin.com.br`
+   - `NEXCLIN_KIWIFY_INGEST_SECRET`
+   - `KIWIFY_WEBHOOK_SECRET`
+   - `KIWIFY_SIGNATURE_ENFORCED=true`
 
+## 7. Vinculação e Publicação via Supabase CLI (`ihebxlhbrihgzrjvwdwb`)
 
+```bash
+supabase login
+supabase link --project-ref ihebxlhbrihgzrjvwdwb
+supabase functions deploy saas-billing saas-platform-admin saas-trial-signup admin-team-management clinic-website-domains
+supabase functions deploy nexclin-kiwify-ingest --no-verify-jwt
+supabase functions deploy saas-payment-webhook --no-verify-jwt
+```

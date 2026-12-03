@@ -668,7 +668,7 @@ test('21. Workflow n8n JSON válido apontando para nexclin-kiwify-ingest e UI co
   const httpNode = workflow.nodes.find((n) => n.type === 'n8n-nodes-base.httpRequest');
   assert.equal(
     httpNode?.parameters?.url,
-    'https://knmzzndugadmklzzgtaa.supabase.co/functions/v1/nexclin-kiwify-ingest'
+    'https://ihebxlhbrihgzrjvwdwb.supabase.co/functions/v1/nexclin-kiwify-ingest'
   );
   assert.ok(workflowRaw.includes('NEXCLIN_KIWIFY_INGEST_SECRET'));
 

@@ -527,7 +527,7 @@ export const SaasAdminDashboard: React.FC<SaasAdminDashboardProps> = ({
   const { url: supabaseUrl } = getSupabaseCredentials();
   const webhookEndpoint = supabaseUrl
     ? `${supabaseUrl}/functions/v1/nexclin-kiwify-ingest`
-    : 'https://knmzzndugadmklzzgtaa.supabase.co/functions/v1/nexclin-kiwify-ingest';
+    : 'https://ihebxlhbrihgzrjvwdwb.supabase.co/functions/v1/nexclin-kiwify-ingest';
 
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'overview', label: 'Dashboard Geral', icon: LayoutDashboard },

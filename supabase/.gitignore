@@ -1,0 +1,5 @@
+# Supabase CLI local state & sensitive files (nunca versionar tokens ou segredos)
+.branches
+.temp
+.env
+.env.*

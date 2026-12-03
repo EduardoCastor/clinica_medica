@@ -1,0 +1,16 @@
+# Configuração oficial do projeto NexClin no Supabase CLI
+# Dashboard: https://supabase.com/dashboard/project/ihebxlhbrihgzrjvwdwb
+
+project_id = "ihebxlhbrihgzrjvwdwb"
+
+[functions.nexclin-kiwify-ingest]
+verify_jwt = false
+
+[functions.saas-payment-webhook]
+verify_jwt = false
+
+[functions.saas-trial-signup]
+verify_jwt = false
+
+[functions.admin-team-management]
+verify_jwt = false
