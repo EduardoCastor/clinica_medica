@@ -90,6 +90,7 @@ export interface Organization {
   accessUntil?: string;
   graceUntil?: string;
   cancelAtPeriodEnd?: boolean;
+  timezone?: string;
   createdAt: string;
 }
 
@@ -406,6 +407,7 @@ export interface Professional {
   color: string;
   avatarUrl?: string;
   isActive: boolean;
+  googleCalendar?: ProfessionalGoogleCalendar | null;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -569,6 +571,17 @@ export interface Appointment {
   notes?: string;
   cancellationReason?: string;
   isOverbook?: boolean; // Encaixe
+  googleCalendarId?: string;
+  googleEventId?: string;
+  googleSyncStatus?:
+    | 'not_linked'
+    | 'pending_reservation'
+    | 'synced'
+    | 'sync_failed'
+    | 'cancelled_external';
+  googleSyncError?: string;
+  googleSyncedAt?: string;
+  bookingOrigin?: string;
   createdAt: string;
 }
 
@@ -1545,3 +1558,83 @@ export interface CallPanelSettings {
   patientNameDisplayMode: PatientNameDisplayMode;
   updatedAt?: string;
 }
+
+export type GoogleCalendarConnectionStatus =
+  | 'disconnected'
+  | 'pending_oauth'
+  | 'connected'
+  | 'error'
+  | 'revoked';
+
+export type GoogleCalendarOAuthStatus =
+  | 'pending'
+  | 'authorized'
+  | 'expired'
+  | 'revoked'
+  | 'error';
+
+export type ProfessionalGoogleCalendarSyncStatus =
+  | 'synced'
+  | 'pending'
+  | 'missing_external'
+  | 'error'
+  | 'inactive_professional';
+
+export interface GoogleCalendarIntegration {
+  id: string;
+  organizationId: string;
+  googleAccountEmail?: string;
+  connectionStatus: GoogleCalendarConnectionStatus;
+  oauthStatus: GoogleCalendarOAuthStatus;
+  scopes: string[];
+  connectedAt?: string;
+  connectedByUserId?: string;
+  connectedByProfileId?: string;
+  connectedByEmail?: string;
+  lastSyncAt?: string;
+  lastTestedAt?: string;
+  lastError?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ProfessionalGoogleCalendar {
+  id: string;
+  organizationId: string;
+  professionalId: string;
+  branchId?: string | null;
+  googleAccountEmail: string;
+  calendarId: string;
+  calendarName: string;
+  calendarTimezone: string;
+  isPrimaryCalendar: boolean;
+  isProtectedMapping: boolean;
+  syncStatus: ProfessionalGoogleCalendarSyncStatus;
+  lastSyncAt?: string;
+  lastTestedAt?: string;
+  lastError?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface GoogleCalendarSyncLog {
+  id: string;
+  organizationId: string;
+  professionalId?: string;
+  appointmentId?: string;
+  action: string;
+  status: 'success' | 'warning' | 'error' | 'skipped';
+  details?: Record<string, unknown>;
+  errorMessage?: string;
+  actorEmail?: string;
+  createdAt: string;
+}
+
+export interface GoogleAccountCalendarSummary {
+  id: string;
+  summary: string;
+  timeZone?: string;
+  primary?: boolean;
+  accessRole?: string;
+}
+

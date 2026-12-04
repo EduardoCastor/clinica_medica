@@ -68,7 +68,12 @@ function formatDateBr(isoDate: string): string {
 
 const StandaloneBookingPortal: React.FC = () => {
   const { organization, clinic, branches, tenantContext, refreshData } = useTenant();
-  const [professionals, setProfessionals] = useState(() => StorageService.getProfessionals());
+  const [professionals, setProfessionals] = useState(() =>
+    StorageService.getProfessionals().filter((p) => p.isActive !== false)
+  );
+  const [services, setServices] = useState(() =>
+    StorageService.getServices().filter((s) => s.isActive !== false)
+  );
   const hojeISO = formatLocalDateISO(new Date());
 
   const defaultBranch = branches.find((b) => b.isHeadquarters) || branches[0];
@@ -84,7 +89,9 @@ const StandaloneBookingPortal: React.FC = () => {
   const [especialista, setEspecialista] = useState<string>(
     defaultProf?.fullName || 'Profissional da Clínica'
   );
-  const [tipoAtendimento, setTipoAtendimento] = useState<string>('Primeira consulta');
+  const [tipoAtendimento, setTipoAtendimento] = useState<string>(
+    () => StorageService.getServices().find((s) => s.isActive !== false)?.name || 'Primeira consulta'
+  );
   const [dataSelecionada, setDataSelecionada] = useState<string>(() => obterProximoDiaUtil());
 
   // Slots fetched from n8n
@@ -113,10 +120,17 @@ const StandaloneBookingPortal: React.FC = () => {
 
   useEffect(() => {
     const syncCatalog = () => {
-      setProfessionals(StorageService.getProfessionals());
+      setProfessionals(StorageService.getProfessionals().filter((p) => p.isActive !== false));
+      setServices(StorageService.getServices().filter((s) => s.isActive !== false));
     };
     const handleStorage = (e: StorageEvent) => {
-      if (e.key === 'medsync_professionals' || e.key === 'medsync_clinic' || e.key === 'medsync_branches' || e.key === null) {
+      if (
+        e.key === 'medsync_professionals' ||
+        e.key === 'medsync_services' ||
+        e.key === 'medsync_clinic' ||
+        e.key === 'medsync_branches' ||
+        e.key === null
+      ) {
         syncCatalog();
       }
     };
@@ -144,7 +158,15 @@ const StandaloneBookingPortal: React.FC = () => {
         organizationId: tenantContext.organizationId || organization.id,
       });
       if (active) {
-        setProfessionals(StorageService.getProfessionals());
+        const activeProfs = StorageService.getProfessionals().filter((p) => p.isActive !== false);
+        const activeServices = StorageService.getServices().filter((s) => s.isActive !== false);
+        setProfessionals(activeProfs);
+        setServices(activeServices);
+        if (activeServices.length > 0) {
+          setTipoAtendimento((prev) =>
+            activeServices.some((s) => s.name === prev) ? prev : activeServices[0].name
+          );
+        }
         refreshData();
       }
     };
@@ -172,13 +194,26 @@ const StandaloneBookingPortal: React.FC = () => {
     }
   }, [branches, selectedBranchId, clinic.tradeName, organization.name]);
 
+  const procedureOptions =
+    services.length > 0 ? services.map((s) => s.name) : [...PROCEDIMENTOS_OFICIAIS];
+
+  const matchedService = services.find(
+    (s) => s.name.toLowerCase() === tipoAtendimento.toLowerCase()
+  );
+
+  const availableProfessionals =
+    matchedService?.professionalIds && matchedService.professionalIds.length > 0
+      ? professionals.filter((p) => matchedService.professionalIds?.includes(p.id))
+      : professionals;
+
   useEffect(() => {
-    const firstProf = professionals[0];
-    if (firstProf && (!selectedProfId || !professionals.some((p) => p.id === selectedProfId))) {
+    const pool = availableProfessionals.length > 0 ? availableProfessionals : professionals;
+    const firstProf = pool[0];
+    if (firstProf && (!selectedProfId || !pool.some((p) => p.id === selectedProfId))) {
       setSelectedProfId(firstProf.id);
       setEspecialista(firstProf.fullName);
     }
-  }, [professionals, selectedProfId]);
+  }, [availableProfessionals, professionals, selectedProfId]);
 
   const loadSlots = useCallback(
     async (targetDate: string) => {
@@ -189,6 +224,13 @@ const StandaloneBookingPortal: React.FC = () => {
       const res = await fetchAvailableSlots(targetDate, {
         webhookDisponibilidade: clinic.n8nWebhookDisponibilidade,
         tenantSlug: organization.slug,
+        organizationId: organization.id,
+        branchId: selectedBranchId,
+        professionalId: selectedProfId,
+        serviceId: matchedService?.id,
+        durationMinutes: matchedService?.durationMinutes,
+        timezone: organization.timezone,
+        preferEdge: !clinic.n8nWebhookDisponibilidade,
       });
 
       setSlots(res.slots);
@@ -203,7 +245,16 @@ const StandaloneBookingPortal: React.FC = () => {
       }
       setSlotsLoading(false);
     },
-    [clinic.n8nWebhookDisponibilidade, organization.slug]
+    [
+      clinic.n8nWebhookDisponibilidade,
+      organization.slug,
+      organization.id,
+      organization.timezone,
+      selectedBranchId,
+      selectedProfId,
+      matchedService?.id,
+      matchedService?.durationMinutes,
+    ]
   );
 
   useEffect(() => {
@@ -267,7 +318,9 @@ const StandaloneBookingPortal: React.FC = () => {
       branchId: selectedBranchId,
       especialista,
       professionalId: chosenProf?.id || '',
+      serviceId: matchedService?.id,
       tipoAtendimento,
+      durationMinutes: matchedService?.durationMinutes,
       nome: nome.trim(),
       cpfDigits: cleanCpf,
       celularDigits: cleanPhone,
@@ -283,6 +336,11 @@ const StandaloneBookingPortal: React.FC = () => {
         tenantSlug: organization.slug || '',
         organizationId: organization.id || '',
         clinicCnpj: clinic.documentNumber || '',
+        branchId: selectedBranchId,
+        professionalId: chosenProf?.id || '',
+        serviceId: matchedService?.id,
+        durationMinutes: matchedService?.durationMinutes,
+        timezone: organization.timezone,
       },
     });
 
@@ -456,7 +514,8 @@ const StandaloneBookingPortal: React.FC = () => {
                   id="booking-especialista"
                   value={selectedProfId || especialista}
                   onChange={(e) => {
-                    const prof = professionals.find((p) => p.id === e.target.value);
+                    const pool = availableProfessionals.length > 0 ? availableProfessionals : professionals;
+                    const prof = pool.find((p) => p.id === e.target.value);
                     if (prof) {
                       setSelectedProfId(prof.id);
                       setEspecialista(prof.fullName);
@@ -466,8 +525,8 @@ const StandaloneBookingPortal: React.FC = () => {
                   }}
                   className="w-full px-3 py-2.5 border border-slate-300 rounded-lg bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#b44d00]/40 focus:border-[#b44d00]"
                 >
-                  {professionals.length > 0 ? (
-                    professionals.map((p) => (
+                  {(availableProfessionals.length > 0 ? availableProfessionals : professionals).length > 0 ? (
+                    (availableProfessionals.length > 0 ? availableProfessionals : professionals).map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.fullName}
                         {p.councilNumber ? ` (${p.councilNumber})` : ''}
@@ -489,7 +548,7 @@ const StandaloneBookingPortal: React.FC = () => {
                   onChange={(e) => setTipoAtendimento(e.target.value)}
                   className="w-full px-3 py-2.5 border border-slate-300 rounded-lg bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#b44d00]/40 focus:border-[#b44d00]"
                 >
-                  {PROCEDIMENTOS_OFICIAIS.map((proc) => (
+                  {procedureOptions.map((proc) => (
                     <option key={proc} value={proc}>
                       {proc}
                     </option>

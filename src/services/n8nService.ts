@@ -1,14 +1,21 @@
 import { Appointment, Patient } from '../types';
 import { StorageService } from './storage';
-import { getSupabase } from './supabaseClient';
+import { getSupabase, getSupabaseCredentials } from './supabaseClient';
 import { formatCpf } from './brazilianFormatters';
 import { sendWhatsAppMessage, resolveMegaapiCredentials } from './megaApiService';
+import { GoogleCalendarService } from './googleCalendarService';
 
 export const DEFAULT_N8N_WEBHOOK_DISPONIBILIDADE =
   'https://n8n.srv1352561.hstgr.cloud/webhook/agendadisp';
 
 export const DEFAULT_N8N_WEBHOOK_AGENDAMENTO =
   'https://n8n.srv1352561.hstgr.cloud/webhook/agendaclinica';
+
+function isUuid(val?: string | null): val is string {
+  return Boolean(
+    val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim())
+  );
+}
 
 export interface N8nAvailableSlot {
   inicio: string;
@@ -27,6 +34,12 @@ export interface TenantN8nConfig {
   tenantSlug?: string;
   organizationId?: string;
   clinicCnpj?: string;
+  branchId?: string;
+  professionalId?: string;
+  serviceId?: string;
+  durationMinutes?: number;
+  timezone?: string;
+  preferEdge?: boolean;
 }
 
 export interface SubmitBookingInput {
@@ -34,6 +47,7 @@ export interface SubmitBookingInput {
   branchId: string;
   especialista: string;
   professionalId: string;
+  serviceId?: string;
   tipoAtendimento: string;
   nome: string;
   cpfDigits: string;
@@ -56,9 +70,74 @@ export interface SubmitBookingResult {
   syncedSupabase?: boolean;
 }
 
+async function fetchPublicAvailabilityFromEdge(
+  dataSelecionada: string,
+  tenantConfig?: TenantN8nConfig
+): Promise<FetchAvailableSlotsResponse | null> {
+  const { url, anonKey } = getSupabaseCredentials();
+  if (!url || !anonKey) return null;
+
+  const org = StorageService.getOrganization();
+  const orgId = isUuid(tenantConfig?.organizationId)
+    ? tenantConfig?.organizationId
+    : isUuid(org.id)
+      ? org.id
+      : undefined;
+  const tenantSlug = tenantConfig?.tenantSlug || org.slug || undefined;
+
+  if (!orgId && !tenantSlug) return null;
+
+  try {
+    const response = await fetch(`${url}/functions/v1/google-calendar-sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: anonKey,
+        Authorization: `Bearer ${anonKey}`,
+      },
+      body: JSON.stringify({
+        action: 'public_availability',
+        organizationId: orgId,
+        tenantSlug,
+        branchId: isUuid(tenantConfig?.branchId) ? tenantConfig?.branchId : undefined,
+        professionalId: isUuid(tenantConfig?.professionalId)
+          ? tenantConfig?.professionalId
+          : undefined,
+        serviceId: isUuid(tenantConfig?.serviceId) ? tenantConfig?.serviceId : undefined,
+        dateYmd: dataSelecionada,
+        durationMinutes: tenantConfig?.durationMinutes,
+        timezone: tenantConfig?.timezone || org.timezone,
+      }),
+    });
+
+    if (!response.ok) return null;
+    const data = (await response.json()) as Record<string, unknown>;
+    const rawSlots = Array.isArray(data?.slots) ? data.slots : [];
+    const slots: N8nAvailableSlot[] = (rawSlots as Array<{ inicio?: unknown; hora?: unknown }>)
+      .filter((s) => Boolean(s && typeof s === 'object'))
+      .map((s) => ({
+        inicio: String(s.inicio || ''),
+        hora: String(s.hora || ''),
+      }))
+      .filter((s) => Boolean(s.inicio && s.hora));
+
+    return {
+      slots,
+      mensagem:
+        typeof data?.mensagem === 'string' && data.mensagem
+          ? data.mensagem
+          : slots.length === 0
+            ? 'Nenhum horário disponível nesta data'
+            : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Fetches available time slots from the tenant's configured n8n availability webhook.
- * Expects response format: [{ slots: [{ inicio, hora }], mensagem }] or { slots, mensagem }.
+ * Fetches available time slots from the tenant's configured n8n availability webhook
+ * (passing multi-tenant clinic & professional identifiers) with Edge Function consolidation fallback.
  */
 export async function fetchAvailableSlots(
   dataSelecionada: string,
@@ -67,6 +146,11 @@ export async function fetchAvailableSlots(
   const clinic = StorageService.getClinic();
   const org = StorageService.getOrganization();
 
+  if (tenantConfig?.preferEdge) {
+    const edgeFirst = await fetchPublicAvailabilityFromEdge(dataSelecionada, tenantConfig);
+    if (edgeFirst) return edgeFirst;
+  }
+
   const webhookUrl = (
     tenantConfig?.webhookDisponibilidade ||
     clinic.n8nWebhookDisponibilidade ||
@@ -74,12 +158,28 @@ export async function fetchAvailableSlots(
   ).trim();
 
   const tenantSlug = tenantConfig?.tenantSlug || org.slug || 'dr-newton-mureb';
+  const orgId = isUuid(tenantConfig?.organizationId)
+    ? tenantConfig?.organizationId
+    : isUuid(org.id)
+      ? org.id
+      : '';
 
   try {
-    const separator = webhookUrl.includes('?') ? '&' : '?';
-    const url = `${webhookUrl}${separator}data=${encodeURIComponent(dataSelecionada)}&tenant=${encodeURIComponent(tenantSlug)}`;
+    const urlObj = new URL(webhookUrl);
+    urlObj.searchParams.set('data', dataSelecionada);
+    urlObj.searchParams.set('tenant', tenantSlug);
+    urlObj.searchParams.set('tenant_slug', tenantSlug);
+    if (orgId) urlObj.searchParams.set('organization_id', orgId);
+    if (isUuid(tenantConfig?.branchId)) urlObj.searchParams.set('branch_id', tenantConfig.branchId);
+    if (isUuid(tenantConfig?.professionalId)) {
+      urlObj.searchParams.set('professional_id', tenantConfig.professionalId);
+    }
+    if (isUuid(tenantConfig?.serviceId)) urlObj.searchParams.set('service_id', tenantConfig.serviceId);
+    if (tenantConfig?.durationMinutes && tenantConfig.durationMinutes > 0) {
+      urlObj.searchParams.set('duration_minutes', String(tenantConfig.durationMinutes));
+    }
 
-    const response = await fetch(url, {
+    const response = await fetch(urlObj.toString(), {
       method: 'GET',
       headers: {
         Accept: 'application/json',
@@ -87,6 +187,9 @@ export async function fetchAvailableSlots(
     });
 
     if (!response.ok) {
+      const edgeFallback = await fetchPublicAvailabilityFromEdge(dataSelecionada, tenantConfig);
+      if (edgeFallback) return edgeFallback;
+
       return {
         slots: [],
         mensagem: 'Não foi possível consultar os horários disponíveis no momento.',
@@ -114,6 +217,9 @@ export async function fetchAvailableSlots(
       mensagem,
     };
   } catch (err) {
+    const edgeFallback = await fetchPublicAvailabilityFromEdge(dataSelecionada, tenantConfig);
+    if (edgeFallback) return edgeFallback;
+
     const msg = err instanceof Error ? err.message : 'Erro de conexão com o serviço de agenda.';
     return {
       slots: [],
@@ -158,7 +264,8 @@ function buildStartEndIso(data: string, horaFormatada: string, inicio: string, d
 
 /**
  * Submits online booking to the n8n booking webhook and, upon HTTP 2xx,
- * automatically synchronizes patient + appointment into StorageService (ERP) and Supabase.
+ * automatically synchronizes patient + appointment into StorageService (ERP) and Supabase
+ * without creating duplicate Supabase rows or Google Calendar events.
  */
 export async function submitBookingToN8nAndSupabase(
   input: SubmitBookingInput
@@ -168,6 +275,16 @@ export async function submitBookingToN8nAndSupabase(
   const services = StorageService.getServices();
   const branches = StorageService.getBranches();
   const professionals = StorageService.getProfessionals();
+
+  const targetBranch = branches.find((b) => b.id === input.branchId) || branches[0];
+  const targetProfessional =
+    professionals.find((p) => p.id === input.professionalId) || professionals[0];
+  const matchedService =
+    (input.serviceId ? services.find((s) => s.id === input.serviceId) : undefined) ||
+    services.find((s) => s.name.toLowerCase() === input.tipoAtendimento.toLowerCase()) ||
+    services[0];
+
+  const duration = input.durationMinutes || matchedService?.durationMinutes || 50;
 
   const webhookAgendamento = (
     input.tenantConfig?.webhookAgendamento ||
@@ -187,8 +304,13 @@ export async function submitBookingToN8nAndSupabase(
 
   const payload = {
     unidade: input.unidade,
+    branch_id: targetBranch?.id || input.branchId || '',
     especialista: input.especialista,
+    professional_id: targetProfessional?.id || input.professionalId || '',
+    service_id: matchedService?.id || input.serviceId || '',
     tipo_atendimento: input.tipoAtendimento,
+    duration_minutes: duration,
+    appointment_type: 'presencial',
     nome: input.nome.trim(),
     cpf: cleanCpf,
     celular: celularE164,
@@ -221,29 +343,43 @@ export async function submitBookingToN8nAndSupabase(
     };
   }
 
-  if (!response.ok) {
-    let detail = `Erro HTTP ${response.status}`;
-    try {
-      const errBody = await response.text();
-      if (errBody) detail = `${detail}: ${errBody.slice(0, 140)}`;
-    } catch {
-      // ignore parse failure
+  let n8nParsed: Record<string, unknown> | null = null;
+  try {
+    const rawText = await response.text();
+    if (rawText.trim().startsWith('{') || rawText.trim().startsWith('[')) {
+      const parsed = JSON.parse(rawText);
+      n8nParsed = Array.isArray(parsed)
+        ? ((parsed[0] as Record<string, unknown>) || null)
+        : (parsed as Record<string, unknown>);
     }
+  } catch {
+    n8nParsed = null;
+  }
+
+  if (!response.ok || n8nParsed?.success === false) {
+    const parsedErr =
+      typeof n8nParsed?.error === 'string' && n8nParsed.error
+        ? n8nParsed.error
+        : typeof n8nParsed?.message === 'string' && n8nParsed.message
+          ? n8nParsed.message
+          : '';
+    const detail = parsedErr || `Erro HTTP ${response.status}`;
     return {
       success: false,
       error: `Não foi possível confirmar o agendamento no momento (${detail}). Tente novamente.`,
     };
   }
 
-  // 2. Sync Patient + Appointment to localStorage ERP immediately
-  const targetBranch = branches.find((b) => b.id === input.branchId) || branches[0];
-  const targetProfessional =
-    professionals.find((p) => p.id === input.professionalId) || professionals[0];
-  const matchedService =
-    services.find((s) => s.name.toLowerCase() === input.tipoAtendimento.toLowerCase()) ||
-    services[0];
+  const n8nAppointmentId =
+    typeof n8nParsed?.appointment_id === 'string' && isUuid(n8nParsed.appointment_id)
+      ? n8nParsed.appointment_id
+      : undefined;
+  const n8nGoogleCalendarId =
+    typeof n8nParsed?.google_calendar_id === 'string' ? n8nParsed.google_calendar_id : undefined;
+  const n8nGoogleEventId =
+    typeof n8nParsed?.google_event_id === 'string' ? n8nParsed.google_event_id : undefined;
 
-  const duration = input.durationMinutes || matchedService?.durationMinutes || 50;
+  // 2. Sync Patient + Appointment to localStorage ERP immediately
   const formattedCpf = formatCpf(cleanCpf);
   const nowIso = new Date().toISOString();
 
@@ -261,20 +397,25 @@ export async function submitBookingToN8nAndSupabase(
 
   const supabase = getSupabase();
   let publicRpcResult: Record<string, unknown> | null = null;
-  if (supabase) {
+  if (supabase && !n8nAppointmentId) {
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       if (sessionData?.session) {
-        const { data: orgRow } = await supabase
-          .from('organizations')
-          .select('id')
-          .limit(1)
-          .maybeSingle();
-        if (orgRow?.id) {
+        const supaOrgId = isUuid(organizationId) ? organizationId : undefined;
+        let checkOrgId = supaOrgId;
+        if (!checkOrgId) {
+          const { data: orgRow } = await supabase
+            .from('organizations')
+            .select('id')
+            .limit(1)
+            .maybeSingle();
+          checkOrgId = orgRow?.id ? String(orgRow.id) : undefined;
+        }
+        if (checkOrgId) {
           const { data: existingCloudPatient } = await supabase
             .from('patients')
             .select('id, is_active')
-            .eq('organization_id', orgRow.id)
+            .eq('organization_id', checkOrgId)
             .or(`document_cpf.eq.${formattedCpf},document_cpf.eq.${cleanCpf}`)
             .limit(1)
             .maybeSingle();
@@ -320,9 +461,9 @@ export async function submitBookingToN8nAndSupabase(
     duration
   );
 
-  // 3. Synchronize gracefully with Supabase (if VITE_SUPABASE_URL & KEY are active)
-  let syncedSupabase = false;
-  if (supabase) {
+  // 3. Synchronize gracefully with Supabase (if n8n didn't already persist via broker)
+  let syncedSupabase = Boolean(n8nAppointmentId);
+  if (supabase && !n8nAppointmentId) {
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       if (!sessionData?.session) {
@@ -367,16 +508,17 @@ export async function submitBookingToN8nAndSupabase(
     };
   }
 
+  const resolvedApptId = n8nAppointmentId || `apt_n8n_${Date.now()}`;
   const newAppointment: Appointment = {
-    id: `apt_n8n_${Date.now()}`,
+    id: resolvedApptId,
     organizationId,
     branchId: targetBranch?.id || 'branch_cf_centro',
     patientId: savedPatient.id,
     patientName: savedPatient.fullName,
     patientPhone: input.celularFormatted,
-    professionalId: targetProfessional?.id || '',
+    professionalId: targetProfessional?.id || input.professionalId || '',
     professionalName: input.especialista || targetProfessional?.fullName || 'Profissional da Clínica',
-    serviceId: matchedService?.id || 'srv_consulta',
+    serviceId: matchedService?.id || input.serviceId || 'srv_consulta',
     serviceName: input.tipoAtendimento,
     startTime: startIso,
     endTime: endIso,
@@ -384,6 +526,9 @@ export async function submitBookingToN8nAndSupabase(
     appointmentType: 'presencial',
     isOverbook: true,
     notes: `Agendamento online confirmado. Horário selecionado: ${input.data} às ${input.horaFormatada}.`,
+    googleCalendarId: n8nGoogleCalendarId,
+    googleEventId: n8nGoogleEventId,
+    googleSyncStatus: n8nGoogleEventId ? 'synced' : undefined,
     createdAt: nowIso,
   };
 
@@ -414,39 +559,68 @@ export async function submitBookingToN8nAndSupabase(
     });
   }
 
-  // Sessão autenticada no Supabase: sincroniza registro na base mantendo bloqueio de inativos
+  // Sessão autenticada no Supabase: sincroniza registro na base respeitando profissional/unidade/procedimento selecionados
   if (supabase && !syncedSupabase) {
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       if (sessionData?.session) {
-        const { data: orgRow } = await supabase
-          .from('organizations')
-          .select('id')
-          .limit(1)
-          .maybeSingle();
+        let supaOrgId = isUuid(organizationId) ? organizationId : undefined;
+        if (!supaOrgId) {
+          const { data: orgRow } = await supabase
+            .from('organizations')
+            .select('id')
+            .limit(1)
+            .maybeSingle();
+          supaOrgId = orgRow?.id ? String(orgRow.id) : undefined;
+        }
 
-        const supaOrgId = orgRow?.id;
         if (supaOrgId) {
-          const { data: branchRow } = await supabase
-            .from('branches')
-            .select('id')
-            .eq('organization_id', supaOrgId)
-            .limit(1)
-            .maybeSingle();
+          let resolvedBranchId = isUuid(targetBranch?.id)
+            ? targetBranch.id
+            : isUuid(input.branchId)
+              ? input.branchId
+              : undefined;
+          if (!resolvedBranchId) {
+            const { data: branchRow } = await supabase
+              .from('branches')
+              .select('id')
+              .eq('organization_id', supaOrgId)
+              .limit(1)
+              .maybeSingle();
+            resolvedBranchId = branchRow?.id ? String(branchRow.id) : undefined;
+          }
 
-          const { data: profRow } = await supabase
-            .from('professionals')
-            .select('id')
-            .eq('organization_id', supaOrgId)
-            .limit(1)
-            .maybeSingle();
+          let resolvedProfId = isUuid(targetProfessional?.id)
+            ? targetProfessional.id
+            : isUuid(input.professionalId)
+              ? input.professionalId
+              : undefined;
+          if (!resolvedProfId) {
+            const { data: profRow } = await supabase
+              .from('professionals')
+              .select('id')
+              .eq('organization_id', supaOrgId)
+              .eq('is_active', true)
+              .limit(1)
+              .maybeSingle();
+            resolvedProfId = profRow?.id ? String(profRow.id) : undefined;
+          }
 
-          const { data: srvRow } = await supabase
-            .from('services')
-            .select('id')
-            .eq('organization_id', supaOrgId)
-            .limit(1)
-            .maybeSingle();
+          let resolvedSrvId = isUuid(matchedService?.id)
+            ? matchedService.id
+            : isUuid(input.serviceId)
+              ? input.serviceId
+              : undefined;
+          if (!resolvedSrvId) {
+            const { data: srvRow } = await supabase
+              .from('services')
+              .select('id')
+              .eq('organization_id', supaOrgId)
+              .eq('is_active', true)
+              .limit(1)
+              .maybeSingle();
+            resolvedSrvId = srvRow?.id ? String(srvRow.id) : undefined;
+          }
 
           const { data: existingPatient } = await supabase
             .from('patients')
@@ -467,12 +641,12 @@ export async function submitBookingToN8nAndSupabase(
 
           let supaPatientId = existingPatient?.id as string | undefined;
 
-          if (!supaPatientId && branchRow?.id) {
+          if (!supaPatientId && resolvedBranchId) {
             const { data: insertedPatient } = await supabase
               .from('patients')
               .insert({
                 organization_id: supaOrgId,
-                origin_branch_id: branchRow.id,
+                origin_branch_id: resolvedBranchId,
                 full_name: savedPatient.fullName,
                 document_cpf: formattedCpf,
                 phone: input.celularFormatted,
@@ -489,21 +663,38 @@ export async function submitBookingToN8nAndSupabase(
             supaPatientId = insertedPatient?.id;
           }
 
-          if (supaPatientId && branchRow?.id && profRow?.id) {
-            const { error: aptError } = await supabase.from('appointments').insert({
-              organization_id: supaOrgId,
-              branch_id: branchRow.id,
-              patient_id: supaPatientId,
-              professional_id: profRow.id,
-              service_id: srvRow?.id || null,
-              start_time: startIso,
-              end_time: endIso,
-              status: 'scheduled',
-              appointment_type: 'presencial',
-              notes: newAppointment.notes,
-            });
-            if (!aptError) {
+          if (supaPatientId && resolvedBranchId && resolvedProfId) {
+            const { data: insertedApt, error: aptError } = await supabase
+              .from('appointments')
+              .insert({
+                organization_id: supaOrgId,
+                branch_id: resolvedBranchId,
+                patient_id: supaPatientId,
+                professional_id: resolvedProfId,
+                service_id: resolvedSrvId || null,
+                service_name_snapshot: input.tipoAtendimento,
+                service_duration_minutes_snapshot: duration,
+                start_time: startIso,
+                end_time: endIso,
+                status: 'scheduled',
+                appointment_type: 'presencial',
+                notes: newAppointment.notes,
+                booking_origin: 'portal',
+                google_calendar_id: n8nGoogleCalendarId || null,
+                google_event_id: n8nGoogleEventId || null,
+                google_sync_status: n8nGoogleEventId ? 'synced' : 'pending',
+              })
+              .select('id')
+              .single();
+
+            if (!aptError && insertedApt?.id) {
               syncedSupabase = true;
+              if (!n8nGoogleEventId) {
+                await GoogleCalendarService.syncAppointmentEvent(
+                  supaOrgId,
+                  String(insertedApt.id)
+                );
+              }
             }
           }
         }
@@ -520,3 +711,4 @@ export async function submitBookingToN8nAndSupabase(
     syncedSupabase,
   };
 }
+

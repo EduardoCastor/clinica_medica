@@ -4925,6 +4925,14 @@ export const StorageService = {
             ? String(row.cancellation_reason)
             : undefined,
           isOverbook: Boolean(row.is_overbook),
+          googleCalendarId: row.google_calendar_id ? String(row.google_calendar_id) : undefined,
+          googleEventId: row.google_event_id ? String(row.google_event_id) : undefined,
+          googleSyncStatus: row.google_sync_status
+            ? (String(row.google_sync_status) as Appointment['googleSyncStatus'])
+            : undefined,
+          googleSyncError: row.google_sync_error ? String(row.google_sync_error) : undefined,
+          googleSyncedAt: row.google_synced_at ? String(row.google_synced_at) : undefined,
+          bookingOrigin: row.booking_origin ? String(row.booking_origin) : undefined,
           createdAt: String(row.created_at || new Date().toISOString()),
         };
       });
@@ -4962,7 +4970,7 @@ export const StorageService = {
     appointmentId: string,
     newStatus: AppointmentStatus,
     notes?: string
-  ): Promise<{ success: boolean; error?: string }> => {
+  ): Promise<{ success: boolean; error?: string; googleWarning?: string }> => {
     const supabase = getSupabase();
     if (!supabase) {
       return { success: false, error: 'Conexão com o Supabase não configurada neste ambiente.' };
@@ -4988,10 +4996,12 @@ export const StorageService = {
         updatePayload.notes = notes;
       }
 
-      const { error } = await supabase
+      const { data: updatedRow, error } = await supabase
         .from('appointments')
         .update(updatePayload)
-        .eq('id', appointmentId);
+        .eq('id', appointmentId)
+        .select('id, organization_id')
+        .maybeSingle();
 
       if (error) {
         const msg = error.message || '';
@@ -5014,7 +5024,31 @@ export const StorageService = {
         newStatus === 'cancelled' ? notes : undefined
       );
 
-      return { success: true };
+      let googleWarning: string | undefined;
+      const orgId = updatedRow?.organization_id
+        ? String(updatedRow.organization_id)
+        : StorageService.getOrganization().id;
+
+      if (orgId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orgId)) {
+        try {
+          const { GoogleCalendarService } = await import('./googleCalendarService');
+          if (newStatus === 'cancelled') {
+            const gCancel = await GoogleCalendarService.cancelAppointmentEvent(orgId, appointmentId);
+            if (!gCancel.success && !gCancel.skipped && gCancel.error) {
+              googleWarning = `Consulta cancelada no NexClin, mas houve falha ao remover evento no Google Agenda: ${gCancel.error}`;
+            }
+          } else if (newStatus === 'scheduled' || newStatus === 'confirmed') {
+            const gSync = await GoogleCalendarService.syncAppointmentEvent(orgId, appointmentId);
+            if (!gSync.success && !gSync.skipped && gSync.error) {
+              googleWarning = `Status atualizado no NexClin, mas houve falha ao sincronizar no Google Agenda: ${gSync.error}`;
+            }
+          }
+        } catch {
+          // não bloqueia alteração de status no banco caso Edge Function não esteja publicada
+        }
+      }
+
+      return { success: true, ...(googleWarning ? { googleWarning } : {}) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { success: false, error: msg };
@@ -5047,7 +5081,12 @@ export const StorageService = {
     horaFormatada?: string;
     n8nInicio?: string;
     sendToN8n?: boolean;
-  }): Promise<{ success: boolean; appointment?: Appointment; message?: string }> => {
+  }): Promise<{
+    success: boolean;
+    appointment?: Appointment;
+    message?: string;
+    googleSyncWarning?: string;
+  }> => {
     const isUuid = (val?: string) =>
       Boolean(
         val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
@@ -5489,12 +5528,43 @@ export const StorageService = {
         appointmentType: input.appointmentType,
         notes: input.notes,
         isOverbook: input.isOverbook,
+        bookingOrigin: 'erp',
         createdAt: nowIso,
       };
 
+      // Sincronizar criação, alteração/reagendamento ou cancelamento com Google Agenda da clínica/profissional
+      let googleSyncWarning: string | undefined;
+      try {
+        const { GoogleCalendarService } = await import('./googleCalendarService');
+        if (input.status === 'cancelled') {
+          const gCancel = await GoogleCalendarService.cancelAppointmentEvent(supaOrgId, savedAptId);
+          if (gCancel.success) {
+            appointmentObj.googleSyncStatus = 'cancelled_external';
+          } else if (!gCancel.skipped && gCancel.error) {
+            appointmentObj.googleSyncStatus = 'sync_failed';
+            appointmentObj.googleSyncError = gCancel.error;
+            googleSyncWarning = `Agendamento salvo no NexClin, mas falhou ao cancelar evento no Google Agenda: ${gCancel.error}`;
+          }
+        } else {
+          const gSync = await GoogleCalendarService.syncAppointmentEvent(supaOrgId, savedAptId);
+          if (gSync.success && gSync.googleEventId) {
+            appointmentObj.googleCalendarId = gSync.googleCalendarId;
+            appointmentObj.googleEventId = gSync.googleEventId;
+            appointmentObj.googleSyncStatus = 'synced';
+            appointmentObj.googleSyncedAt = new Date().toISOString();
+          } else if (!gSync.skipped && gSync.error) {
+            appointmentObj.googleSyncStatus = 'sync_failed';
+            appointmentObj.googleSyncError = gSync.error;
+            googleSyncWarning = `Agendamento salvo no NexClin, mas falhou ao sincronizar com Google Agenda: ${gSync.error}`;
+          }
+        }
+      } catch {
+        // segue normalmente se a clínica ainda não configurou Google Agenda
+      }
+
       StorageService.saveAppointment(appointmentObj);
 
-      // Disparo opcional para n8n / WhatsApp apenas após confirmação no Supabase
+      // Disparo opcional para n8n / WhatsApp apenas após confirmação no Supabase + Google Agenda
       if (input.sendToN8n && !input.existingAppointmentId) {
         const webhookUrl = (
           clinic.n8nWebhookAgendamento ||
@@ -5525,7 +5595,10 @@ export const StorageService = {
               unidade: targetBranch
                 ? `${targetBranch.name} (${targetBranch.city}/${targetBranch.state})`
                 : 'Unidade',
+              branch_id: supaBranchId,
               especialista: targetProf?.fullName || 'Profissional Responsável',
+              professional_id: supaProfId,
+              service_id: supaServiceId || null,
               tipo_atendimento: input.serviceName || targetService?.name || 'Primeira consulta',
               nome: resolvedPatient.fullName,
               cpf: cleanCpf,
@@ -5539,6 +5612,11 @@ export const StorageService = {
               tenant_slug: org.slug || '',
               organization_id: supaOrgId,
               clinic_cnpj: clinic.documentNumber || '',
+              appointment_id: savedAptId,
+              google_calendar_id: appointmentObj.googleCalendarId || null,
+              google_event_id: appointmentObj.googleEventId || null,
+              already_persisted_in_supabase: true,
+              already_synced_google: Boolean(appointmentObj.googleEventId),
             }),
           });
         } catch (n8nErr) {
@@ -5584,7 +5662,11 @@ export const StorageService = {
         }
       }
 
-      return { success: true, appointment: appointmentObj };
+      return {
+        success: true,
+        appointment: appointmentObj,
+        ...(googleSyncWarning ? { googleSyncWarning } : {}),
+      };
     } catch (supaErr) {
       return {
         success: false,

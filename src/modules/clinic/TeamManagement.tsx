@@ -24,9 +24,12 @@ import {
   RotateCcw,
   X,
   Loader2,
+  Calendar,
 } from 'lucide-react';
 import {
   AuditLog,
+  GoogleAccountCalendarSummary,
+  GoogleCalendarIntegration,
   MenuKey,
   MenuPermissionSet,
   Professional,
@@ -35,6 +38,10 @@ import {
   UserProfile,
   UserRole,
 } from '../../types';
+import {
+  GoogleCalendarService,
+  maskCalendarIdForDisplay,
+} from '../../services/googleCalendarService';
 import { StorageService } from '../../services/storage';
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -122,6 +129,15 @@ export const TeamManagement: React.FC = () => {
   const [profLinkedUserId, setProfLinkedUserId] = useState<string>('');
   const [profIsActive, setProfIsActive] = useState(true);
   const [viewingProfessional, setViewingProfessional] = useState<Professional | null>(null);
+  const [googleIntegrationInfo, setGoogleIntegrationInfo] =
+    useState<GoogleCalendarIntegration | null>(null);
+  const [googleAccountCalendars, setGoogleAccountCalendars] = useState<
+    GoogleAccountCalendarSummary[]
+  >([]);
+  const [selectedReassociateCalendarId, setSelectedReassociateCalendarId] = useState('');
+  const [profGoogleBusy, setProfGoogleBusy] = useState(false);
+  const [profGoogleFeedback, setProfGoogleFeedback] = useState<string | null>(null);
+  const [profGoogleError, setProfGoogleError] = useState<string | null>(null);
 
   // Modal Criar Usuário
   const [createUserModalOpen, setCreateUserModalOpen] = useState(false);
@@ -204,6 +220,10 @@ export const TeamManagement: React.FC = () => {
       }
       if (res.error && isSupabaseAuthMode) {
         setFeedbackError(res.error);
+      }
+      if (isSupabaseAuthMode && isUuid(res.organizationId || organization.id)) {
+        const gRes = await GoogleCalendarService.fetchStatus(res.organizationId || organization.id);
+        setGoogleIntegrationInfo(gRes.integration);
       }
     } finally {
       setIsLoadingCloud(false);
@@ -301,6 +321,76 @@ export const TeamManagement: React.FC = () => {
     setProfModalOpen(true);
   };
 
+  const loadGoogleCalendarsForProfessionalModal = async (prof?: Professional | null) => {
+    setProfGoogleFeedback(null);
+    setProfGoogleError(null);
+    setSelectedReassociateCalendarId(prof?.googleCalendar?.calendarId || '');
+    if (!isSupabaseAuthMode || !isUuid(cloudOrgId)) return;
+    if (
+      (currentRole === 'super_admin' ||
+        currentRole === 'clinic_admin' ||
+        canAdminMenu('settings') ||
+        canEditInMenu('settings')) &&
+      googleIntegrationInfo?.connectionStatus === 'connected'
+    ) {
+      const calRes = await GoogleCalendarService.listAccountCalendars(cloudOrgId);
+      if (calRes.success) {
+        setGoogleAccountCalendars(calRes.calendars);
+      }
+    }
+  };
+
+  const handleTestProfessionalGoogleCalendar = async (profId: string) => {
+    setProfGoogleFeedback(null);
+    setProfGoogleError(null);
+    setProfGoogleBusy(true);
+    const res = await GoogleCalendarService.testProfessionalCalendar(cloudOrgId, profId);
+    setProfGoogleBusy(false);
+    if (!res.success) {
+      setProfGoogleError(res.error || 'Falha ao testar agenda Google do profissional.');
+      return;
+    }
+    setProfGoogleFeedback(
+      `Agenda "${res.calendarName || 'Google Agenda'}" validada com sucesso (${res.timeZone || 'America/Sao_Paulo'}).`
+    );
+    await loadTeamData();
+  };
+
+  const handleSyncProfessionalGoogleCalendarNow = async () => {
+    setProfGoogleFeedback(null);
+    setProfGoogleError(null);
+    setProfGoogleBusy(true);
+    const res = await GoogleCalendarService.syncOrganizationCalendars(cloudOrgId);
+    setProfGoogleBusy(false);
+    if (!res.success) {
+      setProfGoogleError(res.error || 'Não foi possível provisionar/sincronizar agenda Google.');
+      return;
+    }
+    setProfGoogleFeedback('Agenda Google individual sincronizada com sucesso.');
+    await loadTeamData();
+  };
+
+  const handleReassociateProfessionalCalendar = async (profId: string) => {
+    if (!selectedReassociateCalendarId) return;
+    setProfGoogleFeedback(null);
+    setProfGoogleError(null);
+    setProfGoogleBusy(true);
+    const res = await GoogleCalendarService.reassociateProfessionalCalendar(
+      cloudOrgId,
+      profId,
+      selectedReassociateCalendarId
+    );
+    setProfGoogleBusy(false);
+    if (!res.success) {
+      setProfGoogleError(res.error || 'Não foi possível reassociar a agenda Google.');
+      return;
+    }
+    setProfGoogleFeedback(
+      `Agenda reassociada para "${res.professionalCalendar?.calendarName || 'selecionada'}".`
+    );
+    await loadTeamData();
+  };
+
   const openEditProfessionalModal = (prof: Professional) => {
     clearFeedback();
     setEditingProfId(prof.id);
@@ -313,6 +403,7 @@ export const TeamManagement: React.FC = () => {
     setProfBranchIds(prof.branchIds.length > 0 ? prof.branchIds : branches[0]?.id ? [branches[0].id] : []);
     setProfLinkedUserId(prof.userProfileId || '');
     setProfIsActive(prof.isActive !== false);
+    void loadGoogleCalendarsForProfessionalModal(prof);
     setProfModalOpen(true);
   };
 
@@ -368,12 +459,22 @@ export const TeamManagement: React.FC = () => {
           return;
         }
 
+        let googleAutoMsg = '';
+        if (googleIntegrationInfo?.connectionStatus === 'connected') {
+          const gSync = await GoogleCalendarService.syncOrganizationCalendars(cloudOrgId);
+          if (gSync.success) {
+            googleAutoMsg = ' Agenda Google individual sincronizada automaticamente.';
+          } else if (gSync.error) {
+            googleAutoMsg = ` (Aviso Google Agenda: ${gSync.error})`;
+          }
+        }
+
         await loadTeamData();
         setProfModalOpen(false);
         setFeedbackSuccess(
-          editingProfId
+          (editingProfId
             ? `Profissional ${profName.trim()} atualizado com sucesso.`
-            : `Profissional ${profName.trim()} cadastrado com sucesso.`
+            : `Profissional ${profName.trim()} cadastrado com sucesso.`) + googleAutoMsg
         );
       } else if (isDevSimulationMode) {
         const profObj: Professional = {
@@ -2144,6 +2245,145 @@ export const TeamManagement: React.FC = () => {
                 </span>
               </label>
 
+              {editingProfId && isSupabaseAuthMode && (
+                <div className="p-3.5 rounded-xl bg-sky-50/60 border border-sky-200 space-y-2.5">
+                  {(() => {
+                    const currentProf = professionals.find((p) => p.id === editingProfId);
+                    const gcal = currentProf?.googleCalendar || null;
+                    const canManageGoogle =
+                      currentRole === 'super_admin' ||
+                      currentRole === 'clinic_admin' ||
+                      canAdminMenu('settings') ||
+                      canEditInMenu('settings');
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                            <Calendar className="w-4 h-4 text-sky-600" />
+                            <span>Integração com Google Agenda</span>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              gcal?.syncStatus === 'synced'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : gcal?.syncStatus === 'inactive_professional'
+                                  ? 'bg-slate-200 text-slate-700'
+                                  : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {gcal ? gcal.syncStatus : 'Não vinculada'}
+                          </span>
+                        </div>
+
+                        {profGoogleError && (
+                          <div className="p-2 rounded bg-rose-50 border border-rose-200 text-[11px] text-rose-800">
+                            {profGoogleError}
+                          </div>
+                        )}
+                        {profGoogleFeedback && (
+                          <div className="p-2 rounded bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800">
+                            {profGoogleFeedback}
+                          </div>
+                        )}
+
+                        {gcal ? (
+                          <div className="space-y-1 text-[11px] text-slate-700">
+                            <p>
+                              <strong>Agenda vinculada:</strong> {gcal.calendarName}{' '}
+                              {gcal.isProtectedMapping && (
+                                <span className="ml-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold text-[10px]">
+                                  Protegida
+                                </span>
+                              )}
+                            </p>
+                            <p>
+                              <strong>Conta Google central:</strong> {gcal.googleAccountEmail}
+                            </p>
+                            <p className="font-mono">
+                              <strong>ID da agenda:</strong>{' '}
+                              {canManageGoogle
+                                ? gcal.calendarId
+                                : maskCalendarIdForDisplay(gcal.calendarId)}
+                            </p>
+                            <p>
+                              <strong>Última sincronização:</strong>{' '}
+                              {gcal.lastSyncAt
+                                ? new Date(gcal.lastSyncAt).toLocaleString('pt-BR')
+                                : '—'}
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-600">
+                            {googleIntegrationInfo?.connectionStatus === 'connected'
+                              ? 'Agenda Google ainda não provisionada para este profissional. Clique abaixo para criar/vincular automaticamente.'
+                              : 'Conecte a conta Google da clínica em Configurações → Integrações para provisionar a agenda individual.'}
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {gcal && (
+                            <button
+                              type="button"
+                              disabled={profGoogleBusy}
+                              onClick={() => void handleTestProfessionalGoogleCalendar(editingProfId)}
+                              className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 font-semibold text-slate-700 inline-flex items-center gap-1"
+                            >
+                              {profGoogleBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>Testar Agenda</span>
+                            </button>
+                          )}
+
+                          {canManageGoogle && googleIntegrationInfo?.connectionStatus === 'connected' && (
+                            <button
+                              type="button"
+                              disabled={profGoogleBusy}
+                              onClick={() => void handleSyncProfessionalGoogleCalendarNow()}
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold"
+                            >
+                              {gcal ? 'Ressincronizar Agenda' : 'Provisionar Agenda Google'}
+                            </button>
+                          )}
+                        </div>
+
+                        {canManageGoogle &&
+                          !gcal?.isProtectedMapping &&
+                          googleAccountCalendars.length > 0 && (
+                            <div className="pt-2 border-t border-sky-200/70 space-y-1.5">
+                              <label className="block text-[11px] font-semibold text-slate-700">
+                                Reassociar agenda existente nesta conta Google:
+                              </label>
+                              <div className="flex items-center gap-2">
+                                <select
+                                  value={selectedReassociateCalendarId}
+                                  onChange={(e) => setSelectedReassociateCalendarId(e.target.value)}
+                                  className="flex-1 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-[11px]"
+                                >
+                                  <option value="">Selecionar agenda da conta...</option>
+                                  {googleAccountCalendars.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.summary} ({c.primary ? 'Principal' : 'Secundária'})
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={profGoogleBusy || !selectedReassociateCalendarId}
+                                  onClick={() =>
+                                    void handleReassociateProfessionalCalendar(editingProfId)
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white font-semibold text-[11px]"
+                                >
+                                  Reassociar
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
+
               <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">
                 <button
                   type="button"
@@ -2187,6 +2427,55 @@ export const TeamManagement: React.FC = () => {
               <p><strong>Status:</strong> {viewingProfessional.isActive !== false ? 'Ativo' : 'Inativo'}</p>
               <p><strong>Biografia:</strong> {viewingProfessional.bio || '—'}</p>
             </div>
+
+            <div className="p-3 rounded-xl bg-sky-50/60 border border-sky-200 space-y-1.5 text-[11px] text-slate-700">
+              <div className="flex items-center justify-between">
+                <strong className="text-slate-900 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-sky-600" />
+                  <span>Integração com Google Agenda</span>
+                </strong>
+                <span className="px-2 py-0.5 rounded bg-white border border-slate-200 font-semibold">
+                  {viewingProfessional.googleCalendar?.syncStatus || 'Não vinculada'}
+                </span>
+              </div>
+              {viewingProfessional.googleCalendar ? (
+                <>
+                  <p>
+                    <strong>Agenda:</strong> {viewingProfessional.googleCalendar.calendarName}
+                  </p>
+                  <p>
+                    <strong>Conta Google:</strong> {viewingProfessional.googleCalendar.googleAccountEmail}
+                  </p>
+                  <p className="font-mono">
+                    <strong>Calendar ID:</strong>{' '}
+                    {maskCalendarIdForDisplay(viewingProfessional.googleCalendar.calendarId)}
+                  </p>
+                  <p>
+                    <strong>Última sincronização:</strong>{' '}
+                    {viewingProfessional.googleCalendar.lastSyncAt
+                      ? new Date(viewingProfessional.googleCalendar.lastSyncAt).toLocaleString('pt-BR')
+                      : '—'}
+                  </p>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      disabled={profGoogleBusy}
+                      onClick={() => void handleTestProfessionalGoogleCalendar(viewingProfessional.id)}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 font-semibold text-slate-700"
+                    >
+                      {profGoogleBusy ? 'Testando...' : 'Testar Agenda'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p className="text-slate-600">
+                  Nenhuma agenda Google vinculada a este profissional ainda.
+                </p>
+              )}
+              {profGoogleError && <p className="text-rose-700 font-medium">{profGoogleError}</p>}
+              {profGoogleFeedback && <p className="text-emerald-700 font-medium">{profGoogleFeedback}</p>}
+            </div>
+
             <div className="pt-3 border-t border-slate-100 flex justify-end">
               <button
                 type="button"

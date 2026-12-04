@@ -19,9 +19,19 @@ import {
   Edit3,
   Loader2,
   X,
+  ShieldCheck,
+  ExternalLink,
+  Unlink,
+  CheckCircle2,
 } from 'lucide-react';
 import { useTenant } from '../../contexts/TenantContext';
-import { Branch, Room, ClinicDomain } from '../../types';
+import {
+  Branch,
+  Room,
+  ClinicDomain,
+  GoogleCalendarIntegration,
+  ProfessionalGoogleCalendar,
+} from '../../types';
 import { StorageService } from '../../services/storage';
 import { hasCloudBackend } from '../../services/supabaseClient';
 import {
@@ -39,6 +49,10 @@ import {
   MegaapiConnectionResult,
   normalizeMegaapiBaseUrl,
 } from '../../services/megaApiService';
+import {
+  GoogleCalendarService,
+  maskCalendarIdForDisplay,
+} from '../../services/googleCalendarService';
 
 export const ClinicSettings: React.FC = () => {
   const { clinic, organization, updateClinic, branches, refreshData, refreshClinicFromCloud } =
@@ -74,6 +88,19 @@ export const ClinicSettings: React.FC = () => {
   const [isSavingClinic, setIsSavingClinic] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+
+  // Google Agenda Multi-Tenant State
+  const [googleIntegration, setGoogleIntegration] = useState<GoogleCalendarIntegration | null>(
+    null
+  );
+  const [profGoogleCalendars, setProfGoogleCalendars] = useState<ProfessionalGoogleCalendar[]>([]);
+  const [googleCentralEmailInput, setGoogleCentralEmailInput] = useState('');
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [googleBusyAction, setGoogleBusyAction] = useState<string | null>(null);
+  const [googleFeedback, setGoogleFeedback] = useState<string | null>(null);
+  const [googleError, setGoogleError] = useState<string | null>(null);
+  const [pendingGoogleAuthUrl, setPendingGoogleAuthUrl] = useState<string | null>(null);
+  const [confirmDisconnectGoogle, setConfirmDisconnectGoogle] = useState(false);
 
   // Logo upload & preview states
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -130,13 +157,148 @@ export const ClinicSettings: React.FC = () => {
     setMegaapiInstanceUrl(clinic.megaapiInstanceUrl || '');
     setMegaapiInstanceKey(clinic.megaapiInstanceKey || '');
     setMegaapiToken(clinic.megaapiToken || '');
+
     if (!isUploadingLogo) {
       setLogoUrl(clinic.logoUrl || '');
       setLogoPreviewError(false);
     }
     setRooms(StorageService.getRooms());
     setDomains(StorageService.getDomainsByClinic(clinic.id));
+
+    const loadGoogleStatus = async () => {
+      if (!organization.id) return;
+      setGoogleLoading(true);
+      const res = await GoogleCalendarService.fetchStatus(organization.id);
+      setGoogleIntegration(res.integration);
+      setProfGoogleCalendars(res.professionalCalendars);
+      if (res.integration?.googleAccountEmail) {
+        setGoogleCentralEmailInput(res.integration.googleAccountEmail);
+      } else if (!googleCentralEmailInput && clinic.email) {
+        setGoogleCentralEmailInput(clinic.email);
+      }
+      setGoogleLoading(false);
+    };
+    void loadGoogleStatus();
   }, [clinic, organization.id, branches, isUploadingLogo]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!event?.data || typeof event.data !== 'object') return;
+      const payload = event.data as Record<string, unknown>;
+      if (payload.type !== 'nexclin:google-oauth-result') return;
+      if (payload.organizationId && payload.organizationId !== organization.id) return;
+
+      setPendingGoogleAuthUrl(null);
+      if (payload.success) {
+        setGoogleError(null);
+        setGoogleFeedback(
+          String(
+            payload.message ||
+              `Conta Google (${String(payload.googleAccountEmail || '')}) conectada com sucesso.`
+          )
+        );
+      } else {
+        setGoogleFeedback(null);
+        setGoogleError(String(payload.message || 'Não foi possível concluir a autorização Google.'));
+      }
+      void GoogleCalendarService.fetchStatus(organization.id).then((res) => {
+        setGoogleIntegration(res.integration);
+        setProfGoogleCalendars(res.professionalCalendars);
+        if (res.integration?.googleAccountEmail) {
+          setGoogleCentralEmailInput(res.integration.googleAccountEmail);
+        }
+      });
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [organization.id]);
+
+  const refreshGoogleIntegration = async () => {
+    if (!organization.id) return;
+    setGoogleLoading(true);
+    const res = await GoogleCalendarService.fetchStatus(organization.id);
+    setGoogleIntegration(res.integration);
+    setProfGoogleCalendars(res.professionalCalendars);
+    if (res.integration?.googleAccountEmail) {
+      setGoogleCentralEmailInput(res.integration.googleAccountEmail);
+    }
+    setGoogleLoading(false);
+  };
+
+  const handleConnectGoogleOAuth = async () => {
+    setGoogleError(null);
+    setGoogleFeedback(null);
+    setGoogleBusyAction('oauth');
+    const res = await GoogleCalendarService.startOAuthAuthorization(
+      organization.id,
+      googleCentralEmailInput.trim() || undefined
+    );
+    setGoogleBusyAction(null);
+    if (!res.success || !res.authUrl) {
+      setGoogleError(res.error || 'Falha ao iniciar fluxo OAuth com o Google.');
+      return;
+    }
+
+    setPendingGoogleAuthUrl(res.authUrl);
+    // Dispara link externo seguro sem usar window.open; mantém botão explícito caso popup seja bloqueado
+    const anchor = document.createElement('a');
+    anchor.href = res.authUrl;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+  };
+
+  const handleTestGoogleConnection = async () => {
+    setGoogleError(null);
+    setGoogleFeedback(null);
+    setGoogleBusyAction('test');
+    const res = await GoogleCalendarService.testConnection(organization.id);
+    setGoogleBusyAction(null);
+    if (!res.success) {
+      setGoogleError(res.error || 'Falha ao testar conexão com Google Agenda.');
+    } else {
+      setGoogleFeedback(
+        `Conexão validada com sucesso para ${res.googleAccountEmail || 'a conta Google'} (${res.calendarsCount ?? 0} agendas acessíveis).`
+      );
+    }
+    await refreshGoogleIntegration();
+  };
+
+  const handleSyncProfessionalsGoogle = async () => {
+    setGoogleError(null);
+    setGoogleFeedback(null);
+    setGoogleBusyAction('sync_profs');
+    const res = await GoogleCalendarService.syncOrganizationCalendars(organization.id);
+    setGoogleBusyAction(null);
+    if (!res.success) {
+      setGoogleError(res.error || 'Não foi possível sincronizar agendas dos profissionais.');
+    } else {
+      setGoogleFeedback(
+        `Sincronização concluída: ${res.syncedCount ?? 0} profissional(is) vinculado(s) (${res.createdCount ?? 0} nova(s) agenda(s) criada(s)).`
+      );
+      if (res.professionalCalendars) {
+        setProfGoogleCalendars(res.professionalCalendars);
+      }
+    }
+    await refreshGoogleIntegration();
+  };
+
+  const handleDisconnectGoogle = async () => {
+    setGoogleError(null);
+    setGoogleFeedback(null);
+    setGoogleBusyAction('disconnect');
+    const res = await GoogleCalendarService.disconnect(organization.id);
+    setGoogleBusyAction(null);
+    setConfirmDisconnectGoogle(false);
+    if (!res.success) {
+      setGoogleError(res.error || 'Não foi possível desconectar a conta Google.');
+    } else {
+      setGoogleFeedback('Conta Google desconectada. Os agendamentos e históricos permanecem preservados.');
+    }
+    await refreshGoogleIntegration();
+  };
 
   useEffect(() => {
     if (!roomBranchId && branches[0]?.id) {
@@ -490,7 +652,313 @@ export const ClinicSettings: React.FC = () => {
       </div>
 
       {activeSection === 'integracoes' ? (
-        <form onSubmit={handleSaveClinic} className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-5">
+        <div className="space-y-6">
+          {/* Card: Google Agenda Multi-Tenant (OAuth 2.0 por Clínica) */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100">
+              <div className="flex items-start gap-2.5">
+                <div className="p-2 bg-sky-50 text-sky-600 rounded-xl border border-sky-100">
+                  <Calendar className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Google Agenda da Clínica (OAuth 2.0 Multi-Tenant)
+                    </h2>
+                    {googleIntegration?.connectionStatus === 'connected' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Conectado
+                      </span>
+                    ) : googleIntegration?.connectionStatus === 'pending_oauth' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                        OAuth pendente
+                      </span>
+                    ) : googleIntegration?.connectionStatus === 'revoked' ||
+                      googleIntegration?.connectionStatus === 'error' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                        {googleIntegration.connectionStatus === 'revoked'
+                          ? 'Token revogado'
+                          : 'Erro de conexão'}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                        Desconectado
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Cada clínica autentica sua conta Google central. O NexClin cria e vincula automaticamente uma agenda individual por profissional ativo.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void refreshGoogleIntegration()}
+                disabled={googleLoading || googleBusyAction !== null}
+                className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${googleLoading ? 'animate-spin' : ''}`} />
+                <span>Atualizar</span>
+              </button>
+            </div>
+
+            {googleError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{googleError}</span>
+              </div>
+            )}
+
+            {googleFeedback && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-start gap-2">
+                <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <span>{googleFeedback}</span>
+              </div>
+            )}
+
+            {pendingGoogleAuthUrl && (
+              <div className="p-3.5 bg-sky-50 border border-sky-200 rounded-xl text-xs text-sky-900 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <strong className="font-bold block">Autorização Google pronta</strong>
+                  <span>
+                    Se a nova aba de consentimento não abriu automaticamente, clique no botão ao lado para autorizar o Google Agenda desta clínica.
+                  </span>
+                </div>
+                <a
+                  href={pendingGoogleAuthUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold inline-flex items-center gap-1.5"
+                >
+                  <span>Autorizar no Google</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Conta Google / Gmail Central da Clínica
+                </label>
+                <input
+                  type="email"
+                  value={googleCentralEmailInput}
+                  onChange={(e) => setGoogleCentralEmailInput(e.target.value)}
+                  placeholder="agenda@suaclinica.com.br"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Utilizado como sugestão no login OAuth 2.0. Tokens são armazenados criptografados exclusivamente no servidor.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <span className="block text-[10px] uppercase font-bold text-slate-500">
+                    Status OAuth
+                  </span>
+                  <span className="font-semibold text-slate-800">
+                    {googleIntegration?.oauthStatus || 'pending'}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase font-bold text-slate-500">
+                    Agendas vinculadas
+                  </span>
+                  <span className="font-semibold text-slate-800">
+                    {profGoogleCalendars.length} profissional(is)
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase font-bold text-slate-500">
+                    Conectado em
+                  </span>
+                  <span className="text-slate-700">
+                    {googleIntegration?.connectedAt
+                      ? new Date(googleIntegration.connectedAt).toLocaleString('pt-BR')
+                      : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] uppercase font-bold text-slate-500">
+                    Última sincronização
+                  </span>
+                  <span className="text-slate-700">
+                    {googleIntegration?.lastSyncAt
+                      ? new Date(googleIntegration.lastSyncAt).toLocaleString('pt-BR')
+                      : '—'}
+                  </span>
+                </div>
+                {googleIntegration?.connectedByEmail && (
+                  <div className="col-span-2 pt-1 border-t border-slate-200 text-[11px] text-slate-600">
+                    Autorizado por: <strong>{googleIntegration.connectedByEmail}</strong>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {googleIntegration?.lastError && (
+              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                <strong>Último aviso registrado:</strong> {googleIntegration.lastError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleConnectGoogleOAuth()}
+                disabled={googleBusyAction !== null}
+                className="px-4 py-2 text-xs font-bold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-60 rounded-xl shadow-xs transition inline-flex items-center gap-1.5"
+              >
+                {googleBusyAction === 'oauth' ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4" />
+                )}
+                <span>
+                  {googleIntegration?.connectionStatus === 'connected'
+                    ? 'Reconectar Conta Google'
+                    : 'Conectar Google Agenda'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleTestGoogleConnection()}
+                disabled={
+                  googleBusyAction !== null ||
+                  !googleIntegration ||
+                  googleIntegration.connectionStatus === 'disconnected'
+                }
+                className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-xl transition inline-flex items-center gap-1.5"
+              >
+                {googleBusyAction === 'test' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>Testar Conexão</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSyncProfessionalsGoogle()}
+                disabled={
+                  googleBusyAction !== null ||
+                  googleIntegration?.connectionStatus !== 'connected'
+                }
+                className="px-3.5 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 disabled:opacity-50 rounded-xl transition inline-flex items-center gap-1.5"
+              >
+                {googleBusyAction === 'sync_profs' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Calendar className="w-3.5 h-3.5" />
+                )}
+                <span>Sincronizar Profissionais</span>
+              </button>
+
+              {googleIntegration &&
+                googleIntegration.connectionStatus !== 'disconnected' &&
+                (!confirmDisconnectGoogle ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDisconnectGoogle(true)}
+                    disabled={googleBusyAction !== null}
+                    className="px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-xl transition inline-flex items-center gap-1.5 ml-auto"
+                  >
+                    <Unlink className="w-3.5 h-3.5" />
+                    <span>Desconectar</span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2 ml-auto bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl text-xs">
+                    <span className="text-rose-900 font-medium">Confirmar desconexão?</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleDisconnectGoogle()}
+                      disabled={googleBusyAction !== null}
+                      className="px-2.5 py-1 bg-rose-600 text-white font-bold rounded-lg hover:bg-rose-700"
+                    >
+                      Sim, desconectar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDisconnectGoogle(false)}
+                      className="px-2 py-1 text-slate-600 hover:text-slate-900"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                ))}
+            </div>
+
+            {profGoogleCalendars.length > 0 && (
+              <div className="pt-3 border-t border-slate-100">
+                <h3 className="text-xs font-bold text-slate-800 mb-2">
+                  Agendas Individuais Vinculadas por Profissional
+                </h3>
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-2">Nome da Agenda</th>
+                        <th className="px-3 py-2">Conta Central</th>
+                        <th className="px-3 py-2">ID da Agenda</th>
+                        <th className="px-3 py-2">Status</th>
+                        <th className="px-3 py-2">Último Sync</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {profGoogleCalendars.map((cal) => (
+                        <tr key={cal.id} className="hover:bg-slate-50/70">
+                          <td className="px-3 py-2 font-semibold text-slate-900">
+                            <div className="flex items-center gap-1.5">
+                              <span>{cal.calendarName}</span>
+                              {cal.isProtectedMapping && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 rounded">
+                                  Protegida
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">{cal.googleAccountEmail}</td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-500">
+                            {maskCalendarIdForDisplay(cal.calendarId)}
+                          </td>
+                          <td className="px-3 py-2">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                cal.syncStatus === 'synced'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : cal.syncStatus === 'inactive_professional'
+                                    ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                              }`}
+                            >
+                              {cal.syncStatus === 'synced'
+                                ? 'Sincronizada'
+                                : cal.syncStatus === 'inactive_professional'
+                                  ? 'Profissional inativo'
+                                  : cal.syncStatus}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-slate-500">
+                            {cal.lastSyncAt
+                              ? new Date(cal.lastSyncAt).toLocaleString('pt-BR')
+                              : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <form onSubmit={handleSaveClinic} className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-5">
           <div className="flex items-center justify-between pb-3 border-b border-slate-100">
             <div className="flex items-center gap-2">
               <Link2 className="w-5 h-5 text-sky-600" />
@@ -677,6 +1145,7 @@ export const ClinicSettings: React.FC = () => {
             </div>
           </div>
         </form>
+        </div>
       ) : (
         <>
 

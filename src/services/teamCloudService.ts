@@ -7,6 +7,7 @@ import {
   MenuPermissionSet,
   Organization,
   Professional,
+  ProfessionalGoogleCalendar,
   RolePermissionTemplate,
   Specialty,
   UserMenuPermissionRecord,
@@ -23,6 +24,7 @@ import {
 } from './rbacConfig';
 import { mapDbOrgRowToOrganization } from './saasCloudService';
 import { getEmailConfirmRedirectUrl, getPasswordResetRedirectUrl } from '../config/appConfig';
+import { mapProfessionalGoogleCalendarRow } from './googleCalendarService';
 
 export const isUuid = (val?: string | null): val is string =>
   Boolean(
@@ -1030,6 +1032,7 @@ export const TeamCloudService = {
         userMenuPermsRes,
         rolePermsRes,
         auditRes,
+        profGoogleCalsRes,
       ] = await Promise.all([
         supabase
           .from('branches')
@@ -1064,6 +1067,10 @@ export const TeamCloudService = {
           .eq('organization_id', orgId)
           .order('created_at', { ascending: false })
           .limit(50),
+        supabase
+          .from('professional_google_calendars')
+          .select('*')
+          .eq('organization_id', orgId),
       ]);
 
       const branches = (branchesRes.data || []).map((r) => mapBranchRow(r as Record<string, unknown>));
@@ -1078,6 +1085,16 @@ export const TeamCloudService = {
           isActive: r.is_active !== false,
         };
       });
+
+      const profGoogleMap = new Map<string, ProfessionalGoogleCalendar>();
+      if (!profGoogleCalsRes.error && Array.isArray(profGoogleCalsRes.data)) {
+        for (const row of profGoogleCalsRes.data as Array<Record<string, unknown>>) {
+          const mapped = mapProfessionalGoogleCalendarRow(row);
+          if (mapped?.professionalId) {
+            profGoogleMap.set(mapped.professionalId, mapped);
+          }
+        }
+      }
 
       const profBranchRows = (profBranchesRes.data || []) as Array<Record<string, unknown>>;
       const professionals: Professional[] = (profsRes.data || []).map((row) => {
@@ -1108,6 +1125,7 @@ export const TeamCloudService = {
           color: String(r.color || '#0284c7'),
           avatarUrl: r.avatar_url ? String(r.avatar_url) : undefined,
           isActive: r.is_active !== false,
+          googleCalendar: profGoogleMap.get(profId) || null,
           createdAt: r.created_at ? String(r.created_at) : undefined,
           updatedAt: r.updated_at ? String(r.updated_at) : undefined,
         };

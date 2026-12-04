@@ -42,7 +42,7 @@ interface AppointmentFormModalProps {
   preselectedNotes?: string;
   defaultOverbook?: boolean;
   defaultDate?: string;
-  onSaveSuccess: () => void;
+  onSaveSuccess: (googleSyncWarning?: string) => void;
 }
 
 function getLocalTodayIso(): string {
@@ -383,10 +383,17 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       setAvailabilityRules(schedRes.rules);
       setTimeBlocks(schedRes.blocks);
 
-      if (clinic.n8nWebhookDisponibilidade) {
+      if (clinic.n8nWebhookDisponibilidade || (organization.id && professionalId)) {
         const res = await fetchAvailableSlots(targetDate, {
           webhookDisponibilidade: clinic.n8nWebhookDisponibilidade,
           tenantSlug: organization.slug,
+          organizationId: organization.id,
+          branchId,
+          professionalId,
+          serviceId,
+          durationMinutes,
+          timezone: organization.timezone,
+          preferEdge: !clinic.n8nWebhookDisponibilidade,
         });
         setN8nSlots(res.slots);
         if (res.slots.length === 0 && res.mensagem) {
@@ -404,7 +411,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     if (isOpen && date) {
       void loadSlots(date);
     }
-  }, [isOpen, date]);
+  }, [isOpen, date, branchId, professionalId, serviceId, durationMinutes]);
 
   if (!isOpen) return null;
 
@@ -490,7 +497,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       return;
     }
 
-    onSaveSuccess();
+    onSaveSuccess(res.googleSyncWarning);
     onClose();
   };
 
@@ -498,17 +505,21 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   const branchRooms = matchedBranchRooms.length > 0 ? matchedBranchRooms : rooms;
 
   const displayedSlots =
-    localSlotSuggestions.length > 0
-      ? localSlotSuggestions
-      : n8nSlots.map((s) => {
-          const calc = calculateEndTimeFromStart(date, s.hora, durationMinutes);
-          return {
-            hora: s.hora,
-            endHm: calc.endHm,
-            startIso: s.inicio,
-            endIso: calc.endIso,
-          };
-        });
+    n8nSlots.length > 0 && localSlotSuggestions.length > 0
+      ? localSlotSuggestions.filter((localSlot) =>
+          n8nSlots.some((ext) => ext.hora === localSlot.hora)
+        )
+      : localSlotSuggestions.length > 0
+        ? localSlotSuggestions
+        : n8nSlots.map((s) => {
+            const calc = calculateEndTimeFromStart(date, s.hora, durationMinutes);
+            return {
+              hora: s.hora,
+              endHm: calc.endHm,
+              startIso: s.inicio,
+              endIso: calc.endIso,
+            };
+          });
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">

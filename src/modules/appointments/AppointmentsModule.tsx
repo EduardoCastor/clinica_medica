@@ -37,6 +37,7 @@ import { getSupabase } from '../../services/supabaseClient';
 import { DomainResolver } from '../../services/domainResolver';
 import { getClinicWebsitePublicUrl } from '../../services/websiteTemplateService';
 import { sendWhatsAppMessage, resolveMegaapiCredentials } from '../../services/megaApiService';
+import { GoogleCalendarService } from '../../services/googleCalendarService';
 import { AppointmentFormModal } from './AppointmentFormModal';
 import { WaitlistModal } from './WaitlistModal';
 import { BillClinicalOriginModal } from '../financial/BillClinicalOriginModal';
@@ -136,6 +137,11 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [googleFeedback, setGoogleFeedback] = useState<{
+    type: 'success' | 'warning';
+    text: string;
+  } | null>(null);
+  const [retryingGoogleId, setRetryingGoogleId] = useState<string | null>(null);
   const [copiedAgendaLink, setCopiedAgendaLink] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
 
@@ -285,11 +291,34 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
     const res = await StorageService.updateAppointmentStatusInCloud(id, status, reasonOrNotes);
     if (!res.success && res.error) {
       setSyncError(`Não foi possível atualizar o status no servidor (${res.error}).`);
+    } else if (res.googleWarning) {
+      setGoogleFeedback({ type: 'warning', text: res.googleWarning });
     }
     setAppointments(
       StorageService.getAppointments(shouldFilterByBranch ? activeBranchId : undefined)
     );
     setUpdatingId(null);
+  };
+
+  const handleRetryGoogleSync = async (apt: Appointment) => {
+    const targetOrgId = apt.organizationId || organization.id;
+    if (!targetOrgId) return;
+    setRetryingGoogleId(apt.id);
+    setGoogleFeedback(null);
+    const res = await GoogleCalendarService.syncAppointmentEvent(targetOrgId, apt.id);
+    setRetryingGoogleId(null);
+    if (res.success) {
+      setGoogleFeedback({
+        type: 'success',
+        text: `Agendamento de ${apt.patientName} sincronizado na agenda individual do profissional no Google Agenda.`,
+      });
+      void loadAppointments(true);
+    } else {
+      setGoogleFeedback({
+        type: 'warning',
+        text: res.error || 'Não foi possível sincronizar o agendamento com o Google Agenda.',
+      });
+    }
   };
 
   const handleSendAppointmentWhatsapp = async (apt: Appointment, branchAddr?: string) => {
@@ -788,6 +817,25 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
         </div>
       )}
 
+      {googleFeedback && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+            googleFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <span>{googleFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setGoogleFeedback(null)}
+            className="text-[11px] font-bold underline shrink-0"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
+
       {/* Appointments Table (responsive overflow-x with unclipped Actions column) */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
@@ -914,6 +962,35 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                       {/* Status */}
                       <td className="py-3 px-3.5 whitespace-nowrap">
                         {statusBadge(apt.status)}
+                        {apt.googleSyncStatus === 'synced' && (
+                          <span
+                            className="inline-flex items-center gap-1 mt-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded"
+                            title="Sincronizado com o Google Agenda do profissional"
+                          >
+                            <Calendar className="w-2.5 h-2.5" />
+                            Google Agenda
+                          </span>
+                        )}
+                        {apt.googleSyncStatus === 'sync_failed' && (
+                          <div className="mt-1 flex items-center gap-1 flex-wrap">
+                            <span
+                              className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded"
+                              title={apt.googleSyncError || 'Falha ao sincronizar com Google Agenda'}
+                            >
+                              Falha Google
+                            </span>
+                            {canEditAppointment && !isPatientInactive && (
+                              <button
+                                type="button"
+                                disabled={retryingGoogleId === apt.id}
+                                onClick={() => void handleRetryGoogleSync(apt)}
+                                className="text-[10px] font-bold text-sky-700 hover:underline disabled:opacity-50"
+                              >
+                                {retryingGoogleId === apt.id ? 'Reenviando...' : 'Reenviar'}
+                              </button>
+                            )}
+                          </div>
+                        )}
                         {apt.cancellationReason && (
                           <p
                             className="text-[10px] text-rose-500 italic mt-0.5 max-w-[130px] truncate"
@@ -1257,7 +1334,12 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
         preselectedNotes={preselectedNotes}
         defaultOverbook={defaultOverbook}
         defaultDate={referenceDate}
-        onSaveSuccess={() => void loadAppointments(true)}
+        onSaveSuccess={(warning) => {
+          void loadAppointments(true);
+          if (warning) {
+            setGoogleFeedback({ type: 'warning', text: warning });
+          }
+        }}
       />
 
       {/* Waitlist Modal */}
