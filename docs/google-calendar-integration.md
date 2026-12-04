@@ -69,14 +69,14 @@ Endpoints preservados:
 
 ## 5. Procedimento Seguro de Migração — Clínica Dr. Newton Mureb (`AGENDA CLÍNICA`)
 
-1. Aplicar a migration `/supabase/migrations/20261209000000_multi_tenant_google_calendar.sql` no projeto `ihebxlhbrihgzrjvwdwb`.
-2. Publicar as Edge Functions `google-calendar-oauth` e `google-calendar-sync`.
+1. Aplicar as migrations `/supabase/migrations/20261209000000_multi_tenant_google_calendar.sql` e `/supabase/migrations/20261210000000_google_oauth_single_use_states.sql` no projeto `ihebxlhbrihgzrjvwdwb`.
+2. Publicar as Edge Functions `google-calendar-oauth` (com `--no-verify-jwt`, pois o callback GET do Google não envia header `Authorization`) e `google-calendar-sync`.
 3. Acessar `https://app.nexclin.com.br` com administrador da Clínica Dr. Newton Mureb.
 4. Ir em **Configurações → Integrações → Google Agenda**:
    - Informar `admin@drnewtonmureb.com.br` no campo de conta sugerida e clicar em **Conectar com Google Agenda**.
    - Concluir o consentimento OAuth com a conta `admin@drnewtonmureb.com.br`.
 5. No callback automático:
-   - O sistema busca as agendas da conta e localiza `AGENDA CLÍNICA`.
+   - O sistema valida o `state` (assinatura HMAC-SHA256, expiração e consumo atômico de uso único em `google_calendar_oauth_states`), troca o código por tokens no servidor, busca as agendas da conta e localiza `AGENDA CLÍNICA`.
    - Vincula o registro do Dr. Newton Mureb diretamente a `AGENDA CLÍNICA` com `is_primary_calendar = true` e `is_protected_mapping = true`.
    - Para demais profissionais da mesma clínica, gera/associa agendas individuais no formato `AGENDA - NOME DO PROFISSIONAL`.
 6. Atualizar o workflow no n8n importando `/docs/n8n/Atendimento Clínica - Supabase.json` e ativando-o com `NEXCLIN_GOOGLE_N8N_SECRET`.
@@ -87,10 +87,12 @@ Endpoints preservados:
 ### Deploy
 ```bash
 supabase db push --linked
-supabase functions deploy google-calendar-oauth --project-ref ihebxlhbrihgzrjvwdwb
-supabase functions deploy google-calendar-sync --project-ref ihebxlhbrihgzrjvwdwb
+supabase functions deploy google-calendar-oauth --project-ref ihebxlhbrihgzrjvwdwb --no-verify-jwt
+supabase functions deploy google-calendar-sync --project-ref ihebxlhbrihgzrjvwdwb --no-verify-jwt
 npm run build
 ```
+
+> **Importante (Supabase Dashboard):** caso realize deploy pelo Dashboard, mantenha a opção **Enforce JWT Verification / Verify JWT with legacy secret** DESATIVADA em `google-calendar-oauth`, pois a rota `start_oauth` valida manualmente o JWT via `auth.getUser()` + RBAC e a rota `GET` de callback do Google não recebe JWT do navegador.
 
 ### Checklist para cada nova clínica
 - [ ] Garantir fuso horário da organização preenchido (`organizations.timezone`, padrão `America/Sao_Paulo`).

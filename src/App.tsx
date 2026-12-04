@@ -66,7 +66,14 @@ const MainAppContent: React.FC = () => {
     currentRole,
   } = useAuth();
 
-  const [activeClinicTab, setActiveClinicTab] = useState<ClinicTab>('dashboard');
+  const [activeClinicTab, setActiveClinicTab] = useState<ClinicTab>(() => {
+    if (typeof window === 'undefined') return 'dashboard';
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('gcal_tab') === 'settings' || params.has('gcal_oauth')) {
+      return 'settings';
+    }
+    return 'dashboard';
+  });
   const [isSupabaseModalOpen, setIsSupabaseModalOpen] = useState(false);
   const [targetPatientForRecord, setTargetPatientForRecord] = useState<Patient | null>(null);
   const [targetFinancialDeepLink, setTargetFinancialDeepLink] = useState<FinancialDeepLink | null>(null);

@@ -83,7 +83,13 @@ export const ClinicSettings: React.FC = () => {
   const [megaapiStatus, setMegaapiStatus] = useState<MegaapiConnectionResult | null>(null);
   const [isTestingMegaapi, setIsTestingMegaapi] = useState(false);
 
-  const [activeSection, setActiveSection] = useState<'geral' | 'integracoes'>('geral');
+  const [activeSection, setActiveSection] = useState<'geral' | 'integracoes'>(() => {
+    if (typeof window === 'undefined') return 'geral';
+    const params = new URLSearchParams(window.location.search);
+    return params.get('gcal_tab') === 'settings' || params.has('gcal_oauth')
+      ? 'integracoes'
+      : 'geral';
+  });
   const [isSaved, setIsSaved] = useState(false);
   const [isSavingClinic, setIsSavingClinic] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -182,6 +188,43 @@ export const ClinicSettings: React.FC = () => {
   }, [clinic, organization.id, branches, isUploadingLogo]);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || !organization.id) return;
+    const url = new URL(window.location.href);
+    const oauthResultParam = url.searchParams.get('gcal_oauth');
+    const oauthOrgParam = url.searchParams.get('gcal_org');
+    if (!oauthResultParam && !url.searchParams.has('gcal_tab')) return;
+
+    url.searchParams.delete('gcal_tab');
+    url.searchParams.delete('gcal_oauth');
+    url.searchParams.delete('gcal_org');
+    const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+
+    if (oauthOrgParam && oauthOrgParam !== organization.id) return;
+
+    setActiveSection('integracoes');
+    setPendingGoogleAuthUrl(null);
+    void GoogleCalendarService.fetchStatus(organization.id).then((res) => {
+      setGoogleIntegration(res.integration);
+      setProfGoogleCalendars(res.professionalCalendars);
+      if (res.integration?.googleAccountEmail) {
+        setGoogleCentralEmailInput(res.integration.googleAccountEmail);
+      }
+      if (oauthResultParam === 'success' && res.integration?.connectionStatus === 'connected') {
+        setGoogleError(null);
+        setGoogleFeedback(
+          `Conta Google (${res.integration.googleAccountEmail || 'clínica'}) conectada e agendas sincronizadas com sucesso.`
+        );
+      } else if (oauthResultParam === 'error') {
+        setGoogleFeedback(null);
+        setGoogleError(
+          res.integration?.lastError || 'Não foi possível concluir a autorização Google.'
+        );
+      }
+    });
+  }, [organization.id]);
+
+  useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!event?.data || typeof event.data !== 'object') return;
       const payload = event.data as Record<string, unknown>;
@@ -212,6 +255,42 @@ export const ClinicSettings: React.FC = () => {
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [organization.id]);
+
+  useEffect(() => {
+    if (!pendingGoogleAuthUrl || !organization.id) return;
+    const syncWhenReturned = () => {
+      if (document.visibilityState === 'hidden') return;
+      void GoogleCalendarService.fetchStatus(organization.id).then((res) => {
+        setGoogleIntegration(res.integration);
+        setProfGoogleCalendars(res.professionalCalendars);
+        if (res.integration?.googleAccountEmail) {
+          setGoogleCentralEmailInput(res.integration.googleAccountEmail);
+        }
+        if (res.integration?.connectionStatus === 'connected') {
+          setPendingGoogleAuthUrl(null);
+          setGoogleError(null);
+          setGoogleFeedback(
+            `Conta Google (${res.integration.googleAccountEmail || ''}) conectada com sucesso.`
+          );
+        } else if (
+          res.integration?.connectionStatus === 'error' ||
+          res.integration?.connectionStatus === 'revoked'
+        ) {
+          setPendingGoogleAuthUrl(null);
+          setGoogleFeedback(null);
+          setGoogleError(
+            res.integration.lastError || 'Não foi possível concluir a autorização Google.'
+          );
+        }
+      });
+    };
+    window.addEventListener('focus', syncWhenReturned);
+    document.addEventListener('visibilitychange', syncWhenReturned);
+    return () => {
+      window.removeEventListener('focus', syncWhenReturned);
+      document.removeEventListener('visibilitychange', syncWhenReturned);
+    };
+  }, [pendingGoogleAuthUrl, organization.id]);
 
   const refreshGoogleIntegration = async () => {
     if (!organization.id) return;

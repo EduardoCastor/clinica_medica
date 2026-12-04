@@ -1,6 +1,11 @@
 // Supabase Edge Function: google-calendar-oauth
 // Gerencia o fluxo OAuth 2.0 multi-tenant do Google Agenda por organização/clínica.
 // Autocontida para deploy via CLI/Dashboard sem dependências relativas externas.
+// IMPORTANTE: O callback GET do Google OAuth NÃO envia header Authorization; portanto,
+// esta função DEVE operar com verify_jwt = false no gateway do Supabase, realizando
+// validação manual rigorosa de JWT + RBAC nas rotas POST autenticadas e validação
+// independente (HMAC + expiração + consumo atômico de uso único) no callback GET.
+//
 // Segredos obrigatórios no Supabase Edge Function Secrets:
 // - SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
 // - GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET
@@ -9,15 +14,14 @@
 // - GOOGLE_OAUTH_REDIRECT_URI (padrão: ${SUPABASE_URL}/functions/v1/google-calendar-oauth)
 // - GOOGLE_OAUTH_STATE_SECRET (fallback para GOOGLE_TOKENS_ENCRYPTION_KEY)
 // - APP_URL (padrão: https://app.nexclin.com.br)
+// - ALLOWED_APP_ORIGINS (lista separada por vírgulas)
 
 import { createClient, SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.49.8';
 
 const NEWTON_MUREB_ADMIN_EMAIL = 'admin@drnewtonmureb.com.br';
 const PROTECTED_AGENDA_CLINICA_NAME = 'AGENDA CLÍNICA';
 const DEFAULT_TIMEZONE = 'America/Sao_Paulo';
-const DEFAULT_APP_URL = (Deno.env.get('APP_URL') || 'https://app.nexclin.com.br')
-  .trim()
-  .replace(/\/+$/, '');
+const FALLBACK_APP_URL = 'https://app.nexclin.com.br';
 
 const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/calendar',
@@ -31,6 +35,7 @@ const ALLOWED_RETURN_HOSTS = new Set([
   'www.nexclin.com.br',
   'app.nexclin.com.br',
   'admin.nexclin.com.br',
+  'app.drnewtonmureb.com.br',
   'localhost',
   '127.0.0.1',
 ]);
@@ -41,10 +46,41 @@ const corsHeaders: Record<string, string> = {
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 };
 
+export interface GoogleOAuthHandlerDeps {
+  getEnv?: (key: string) => string | undefined;
+  createAdminClient?: (url: string, serviceRoleKey: string) => SupabaseClient;
+  createAuthClient?: (url: string, anonKey: string, authHeader: string) => SupabaseClient;
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+}
+
+function readRuntimeEnv(key: string, customGetEnv?: (k: string) => string | undefined): string {
+  if (customGetEnv) {
+    return (customGetEnv(key) || '').trim();
+  }
+  const denoObj = (globalThis as unknown as {
+    Deno?: { env?: { get?: (k: string) => string | undefined } };
+  }).Deno;
+  if (denoObj?.env?.get) {
+    return (denoObj.env.get(key) || '').trim();
+  }
+  const procObj = (globalThis as unknown as {
+    process?: { env?: Record<string, string | undefined> };
+  }).process;
+  if (procObj?.env) {
+    return (procObj.env[key] || '').trim();
+  }
+  return '';
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: {
+      ...corsHeaders,
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    },
   });
 }
 
@@ -64,19 +100,48 @@ function isUuid(val: unknown): val is string {
   );
 }
 
-function resolveSafeReturnOrigin(raw: unknown): string {
-  if (typeof raw !== 'string' || !raw.trim()) return DEFAULT_APP_URL;
+function parseAllowedHostsFromEnv(rawAllowedOrigins: string): Set<string> {
+  const hosts = new Set<string>();
+  for (const item of rawAllowedOrigins.split(',')) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      hosts.add(parsed.hostname.toLowerCase());
+    } catch {
+      hosts.add(trimmed.toLowerCase().replace(/:\d+$/, ''));
+    }
+  }
+  return hosts;
+}
+
+function resolveSafeReturnOrigin(
+  raw: unknown,
+  defaultAppUrl: string,
+  extraAllowedHosts?: Set<string>
+): string {
+  const safeFallback = (() => {
+    try {
+      return new URL(defaultAppUrl || FALLBACK_APP_URL).origin;
+    } catch {
+      return FALLBACK_APP_URL;
+    }
+  })();
+
+  if (typeof raw !== 'string' || !raw.trim()) return safeFallback;
   try {
     const parsed = new URL(raw.trim());
     const host = parsed.hostname.toLowerCase();
     const isLocal = parsed.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1');
-    const isAllowed =
+    const isAllowedHttps =
       parsed.protocol === 'https:' &&
-      (ALLOWED_RETURN_HOSTS.has(host) || host.endsWith('.nexclin.com.br'));
-    if (!isLocal && !isAllowed) return DEFAULT_APP_URL;
+      (ALLOWED_RETURN_HOSTS.has(host) ||
+        host.endsWith('.nexclin.com.br') ||
+        Boolean(extraAllowedHosts?.has(host)));
+    if (!isLocal && !isAllowedHttps) return safeFallback;
     return parsed.origin;
   } catch {
-    return DEFAULT_APP_URL;
+    return safeFallback;
   }
 }
 
@@ -91,6 +156,17 @@ function normalizeText(value: string | null | undefined): string {
 
 function isProtectedAgendaClinicaName(summary: string | null | undefined): boolean {
   return normalizeText(summary) === 'AGENDA CLINICA';
+}
+
+function sanitizeLogErrorMessage(raw: unknown, fallback = 'Falha operacional na integração Google OAuth.'): string {
+  const msg = String(raw || '').trim();
+  if (!msg) return fallback;
+  return msg
+    .replace(/ya29\.[A-Za-z0-9\-_]+/g, '[REDACTED_TOKEN]')
+    .replace(/1\/\/[A-Za-z0-9\-_]+/g, '[REDACTED_REFRESH_TOKEN]')
+    .replace(/GOCSPX-[A-Za-z0-9\-_]+/g, '[REDACTED_SECRET]')
+    .replace(/4\/[A-Za-z0-9\-_]+/g, '[REDACTED_CODE]')
+    .slice(0, 400);
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -197,13 +273,18 @@ async function signState(payload: OAuthStatePayload, secret: string): Promise<st
 
 async function verifyState(
   token: string,
-  secret: string
+  secret: string,
+  nowMs: number
 ): Promise<{ valid: boolean; payload?: OAuthStatePayload; error?: string }> {
   try {
     if (!token || !token.includes('.')) {
       return { valid: false, error: 'Parâmetro state inválido.' };
     }
-    const [body, sig] = token.split('.');
+    const parts = token.split('.');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return { valid: false, error: 'Formato do parâmetro state OAuth inválido.' };
+    }
+    const [body, sig] = parts;
     const key = await crypto.subtle.importKey(
       'raw',
       new TextEncoder().encode(secret),
@@ -223,7 +304,10 @@ async function verifyState(
     if (!isUuid(parsed.organizationId) || !isUuid(parsed.userId)) {
       return { valid: false, error: 'Contexto organizacional do OAuth inválido.' };
     }
-    if (typeof parsed.exp !== 'number' || Date.now() > parsed.exp) {
+    if (typeof parsed.nonce !== 'string' || parsed.nonce.trim().length < 8) {
+      return { valid: false, error: 'Identificador único (nonce) do state OAuth ausente.' };
+    }
+    if (typeof parsed.exp !== 'number' || !Number.isFinite(parsed.exp) || nowMs > parsed.exp) {
       return { valid: false, error: 'Sessão de autorização expirada. Tente conectar novamente.' };
     }
     return { valid: true, payload: parsed };
@@ -235,6 +319,7 @@ async function verifyState(
 async function authorizeCallerForOrg(
   adminClient: SupabaseClient,
   authClient: SupabaseClient,
+  accessToken: string,
   organizationId: string
 ): Promise<{
   authorized: boolean;
@@ -244,17 +329,40 @@ async function authorizeCallerForOrg(
   error?: string;
   status?: number;
 }> {
-  const { data: userRes, error: userErr } = await authClient.auth.getUser();
+  const { data: userRes, error: userErr } = await authClient.auth.getUser(accessToken);
   const user = userRes?.user;
-  if (userErr || !user) {
+  if (userErr || !user || !user.id) {
     return { authorized: false, error: 'Sessão inválida ou expirada.', status: 401 };
   }
 
-  const { data: profileRows } = await adminClient
-    .from('user_profiles')
-    .select('id, organization_id, role_code, is_active, email')
-    .eq('user_id', user.id)
-    .eq('is_active', true);
+  const [{ data: orgRow }, { data: profileRows, error: profileErr }] = await Promise.all([
+    adminClient
+      .from('organizations')
+      .select('id, status')
+      .eq('id', organizationId)
+      .maybeSingle(),
+    adminClient
+      .from('user_profiles')
+      .select('id, organization_id, role_code, is_active, email')
+      .eq('user_id', user.id)
+      .eq('is_active', true),
+  ]);
+
+  if (!orgRow) {
+    return {
+      authorized: false,
+      error: 'Clínica não encontrada ou indisponível para integração.',
+      status: 404,
+    };
+  }
+
+  if (profileErr) {
+    return {
+      authorized: false,
+      error: 'Não foi possível validar o perfil e as permissões do usuário.',
+      status: 500,
+    };
+  }
 
   const profiles = (profileRows || []) as Array<Record<string, unknown>>;
   const orgProfile = profiles.find((p) => String(p.organization_id || '') === organizationId);
@@ -268,8 +376,24 @@ async function authorizeCallerForOrg(
     };
   }
 
+  if (!superAdminProfile && String(orgRow.status || '') === 'suspended') {
+    return {
+      authorized: false,
+      error: 'Esta organização está suspensa e não pode alterar integrações.',
+      status: 403,
+    };
+  }
+
   const activeProfile = orgProfile || superAdminProfile;
-  const roleCode = String(activeProfile?.role_code || '');
+  const roleCode = String(activeProfile?.role_code || '').trim();
+  if (!roleCode || roleCode === 'patient') {
+    return {
+      authorized: false,
+      error: 'Operação não permitida para este perfil de acesso.',
+      status: 403,
+    };
+  }
+
   if (roleCode === 'super_admin' || roleCode === 'clinic_admin') {
     return {
       authorized: true,
@@ -331,18 +455,21 @@ async function authorizeCallerForOrg(
   };
 }
 
-async function refreshGoogleAccessToken(params: {
-  refreshToken: string;
-  clientId: string;
-  clientSecret: string;
-}): Promise<{ accessToken: string; expiresIn: number; scope?: string }> {
+async function refreshGoogleAccessToken(
+  params: {
+    refreshToken: string;
+    clientId: string;
+    clientSecret: string;
+  },
+  fetchImpl: typeof fetch
+): Promise<{ accessToken: string; expiresIn: number; scope?: string }> {
   const form = new URLSearchParams({
     client_id: params.clientId,
     client_secret: params.clientSecret,
     refresh_token: params.refreshToken,
     grant_type: 'refresh_token',
   });
-  const res = await fetch('https://oauth2.googleapis.com/token', {
+  const res = await fetchImpl('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form.toString(),
@@ -360,7 +487,10 @@ async function refreshGoogleAccessToken(params: {
   };
 }
 
-async function fetchGoogleCalendarList(accessToken: string): Promise<
+async function fetchGoogleCalendarList(
+  accessToken: string,
+  fetchImpl: typeof fetch
+): Promise<
   Array<{
     id: string;
     summary: string;
@@ -383,7 +513,7 @@ async function fetchGoogleCalendarList(accessToken: string): Promise<
     url.searchParams.set('maxResults', '250');
     if (pageToken) url.searchParams.set('pageToken', pageToken);
 
-    const res = await fetch(url.toString(), {
+    const res = await fetchImpl(url.toString(), {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     const data = (await res.json()) as Record<string, unknown>;
@@ -418,7 +548,8 @@ async function reconcileCalendarsOnConnect(
     accessToken: string;
     actorUserId: string;
     actorEmail?: string;
-  }
+  },
+  fetchImpl: typeof fetch
 ) {
   try {
     const { data: orgRow } = await adminClient
@@ -438,7 +569,7 @@ async function reconcileCalendarsOnConnect(
         .from('professional_google_calendars')
         .select('*')
         .eq('organization_id', params.organizationId),
-      fetchGoogleCalendarList(params.accessToken),
+      fetchGoogleCalendarList(params.accessToken, fetchImpl),
     ]);
 
     const existingMap = new Map<string, Record<string, unknown>>();
@@ -504,7 +635,7 @@ async function reconcileCalendarsOnConnect(
       );
 
       if (!targetCalendar) {
-        const createRes = await fetch('https://www.googleapis.com/calendar/v3/calendars', {
+        const createRes = await fetchImpl('https://www.googleapis.com/calendar/v3/calendars', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${params.accessToken}`,
@@ -572,7 +703,7 @@ async function reconcileCalendarsOnConnect(
       organization_id: params.organizationId,
       action: 'oauth_connected_initial_sync',
       status: 'warning',
-      error_message: err instanceof Error ? err.message : String(err),
+      error_message: sanitizeLogErrorMessage(err),
       actor_user_id: params.actorUserId,
       actor_email: params.actorEmail || null,
     });
@@ -585,7 +716,22 @@ function buildOAuthCallbackHtml(params: {
   organizationId?: string;
   googleAccountEmail?: string;
   returnOrigin: string;
+  extraAllowedHosts?: Set<string>;
+  statusCode?: number;
 }): Response {
+  const safeOrigin = resolveSafeReturnOrigin(
+    params.returnOrigin,
+    FALLBACK_APP_URL,
+    params.extraAllowedHosts
+  );
+  const returnUrlObj = new URL(safeOrigin);
+  returnUrlObj.searchParams.set('gcal_tab', 'settings');
+  returnUrlObj.searchParams.set('gcal_oauth', params.success ? 'success' : 'error');
+  if (params.organizationId && isUuid(params.organizationId)) {
+    returnUrlObj.searchParams.set('gcal_org', params.organizationId);
+  }
+  const safeReturnUrl = returnUrlObj.toString();
+
   const payloadJson = JSON.stringify({
     type: 'nexclin:google-oauth-result',
     success: params.success,
@@ -593,8 +739,12 @@ function buildOAuthCallbackHtml(params: {
     organizationId: params.organizationId || null,
     googleAccountEmail: params.googleAccountEmail || null,
   });
-  const safeTargetOrigin = JSON.stringify(params.returnOrigin || DEFAULT_APP_URL);
-  const titleText = params.success ? 'Google Agenda conectado com sucesso' : 'Falha ao conectar Google Agenda';
+  const safeTargetOriginJson = JSON.stringify(safeOrigin);
+  const safeReturnUrlJson = JSON.stringify(safeReturnUrl);
+
+  const titleText = params.success
+    ? 'Google Agenda conectado com sucesso'
+    : 'Falha ao conectar Google Agenda';
   const badgeClass = params.success
     ? 'background:#dcfce7;color:#166534;border:1px solid #86efac;'
     : 'background:#ffe4e6;color:#9f1239;border:1px solid #fda4af;';
@@ -613,21 +763,34 @@ function buildOAuthCallbackHtml(params: {
     </div>
     <h1 style="font-size:18px;margin:16px 0 8px;">${escapeHtml(params.googleAccountEmail || 'Integração Google Agenda')}</h1>
     <p style="font-size:13px;color:#475569;line-height:1.5;margin:0 0 20px;">${escapeHtml(params.message)}</p>
-    <button type="button" onclick="window.close()" style="background:#0284c7;color:#fff;border:none;border-radius:10px;padding:10px 18px;font-size:13px;font-weight:600;cursor:pointer;">
-      Fechar janela e voltar ao NexClin
-    </button>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;justify-content:center;">
+      <a href="${escapeHtml(safeReturnUrl)}" style="background:#0284c7;color:#fff;text-decoration:none;border-radius:10px;padding:10px 18px;font-size:13px;font-weight:600;display:inline-block;">
+        Voltar ao NexClin
+      </a>
+      <button type="button" onclick="window.close()" style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;border-radius:10px;padding:10px 18px;font-size:13px;font-weight:600;cursor:pointer;">
+        Fechar aba
+      </button>
+    </div>
   </div>
   <script>
     (function () {
       var data = ${payloadJson};
-      var targetOrigin = ${safeTargetOrigin};
+      var targetOrigin = ${safeTargetOriginJson};
+      var returnUrl = ${safeReturnUrlJson};
+      var notifiedOpener = false;
       try {
         if (window.opener && !window.opener.closed) {
           window.opener.postMessage(data, targetOrigin);
-          setTimeout(function () { window.close(); }, 1100);
+          notifiedOpener = true;
+          setTimeout(function () { window.close(); }, 900);
         }
       } catch (e) {
-        // fallback para fechamento manual
+        notifiedOpener = false;
+      }
+      if (!notifiedOpener) {
+        setTimeout(function () {
+          window.location.replace(returnUrl);
+        }, 1200);
       }
     })();
   </script>
@@ -635,493 +798,877 @@ function buildOAuthCallbackHtml(params: {
 </html>`;
 
   return new Response(html, {
-    status: params.success ? 200 : 400,
-    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    status: params.statusCode ?? (params.success ? 200 : 400),
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      'X-Content-Type-Options': 'nosniff',
+    },
   });
 }
 
-Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
-  }
+export function createGoogleOAuthHandler(deps: GoogleOAuthHandlerDeps = {}) {
+  const getEnv = (key: string) => readRuntimeEnv(key, deps.getEnv);
+  const fetchImpl = deps.fetchImpl || fetch;
+  const nowFn = deps.now || (() => Date.now());
 
-  const supabaseUrl = (Deno.env.get('SUPABASE_URL') || '').trim();
-  const anonKey = (Deno.env.get('SUPABASE_ANON_KEY') || '').trim();
-  const serviceRoleKey = (Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim();
-  const googleClientId = (Deno.env.get('GOOGLE_OAUTH_CLIENT_ID') || '').trim();
-  const googleClientSecret = (Deno.env.get('GOOGLE_OAUTH_CLIENT_SECRET') || '').trim();
-  const encryptionKey = (Deno.env.get('GOOGLE_TOKENS_ENCRYPTION_KEY') || '').trim();
-  const stateSecret = (Deno.env.get('GOOGLE_OAUTH_STATE_SECRET') || encryptionKey).trim();
-  const redirectUri = (
-    Deno.env.get('GOOGLE_OAUTH_REDIRECT_URI') ||
-    `${supabaseUrl}/functions/v1/google-calendar-oauth`
-  ).trim();
-
-  if (!supabaseUrl || !anonKey || !serviceRoleKey) {
-    return jsonResponse({ error: 'Variáveis base do Supabase não configuradas.' }, 500);
-  }
-
-  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
-  // 1. GET Callback direto do Google OAuth 2.0
-  if (req.method === 'GET') {
-    const reqUrl = new URL(req.url);
-    const code = reqUrl.searchParams.get('code') || '';
-    const stateToken = reqUrl.searchParams.get('state') || '';
-    const oauthError = reqUrl.searchParams.get('error') || '';
-
-    if (!stateSecret || stateSecret.length < 16) {
-      return buildOAuthCallbackHtml({
-        success: false,
-        message: 'Segredo de criptografia OAuth não configurado no servidor Supabase.',
-        returnOrigin: DEFAULT_APP_URL,
-      });
+  return async (req: Request): Promise<Response> => {
+    if (req.method === 'OPTIONS') {
+      return new Response('ok', { headers: corsHeaders });
     }
 
-    const verifiedState = await verifyState(stateToken, stateSecret);
-    if (!verifiedState.valid || !verifiedState.payload) {
-      return buildOAuthCallbackHtml({
-        success: false,
-        message: verifiedState.error || 'Parâmetro de segurança OAuth inválido ou expirado.',
-        returnOrigin: DEFAULT_APP_URL,
-      });
+    const supabaseUrl = getEnv('SUPABASE_URL');
+    const anonKey = getEnv('SUPABASE_ANON_KEY');
+    const serviceRoleKey = getEnv('SUPABASE_SERVICE_ROLE_KEY');
+    const googleClientId = getEnv('GOOGLE_OAUTH_CLIENT_ID');
+    const googleClientSecret = getEnv('GOOGLE_OAUTH_CLIENT_SECRET');
+    const encryptionKey = getEnv('GOOGLE_TOKENS_ENCRYPTION_KEY');
+    const stateSecret = getEnv('GOOGLE_OAUTH_STATE_SECRET') || encryptionKey;
+    const defaultAppUrl = (getEnv('APP_URL') || FALLBACK_APP_URL).replace(/\/+$/, '');
+    const extraAllowedHosts = parseAllowedHostsFromEnv(getEnv('ALLOWED_APP_ORIGINS'));
+    const redirectUri =
+      getEnv('GOOGLE_OAUTH_REDIRECT_URI') || `${supabaseUrl}/functions/v1/google-calendar-oauth`;
+
+    if (!supabaseUrl || !anonKey || !serviceRoleKey) {
+      return jsonResponse({ error: 'Variáveis base do Supabase não configuradas.' }, 500);
     }
 
-    const state = verifiedState.payload;
+    const adminClient = deps.createAdminClient
+      ? deps.createAdminClient(supabaseUrl, serviceRoleKey)
+      : createClient(supabaseUrl, serviceRoleKey, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        });
 
-    if (oauthError) {
-      await adminClient.from('google_calendar_integrations').upsert(
+    // 1. GET Callback direto do Google OAuth 2.0 (não exige Authorization header do browser)
+    if (req.method === 'GET') {
+      const reqUrl = new URL(req.url);
+      const code = (reqUrl.searchParams.get('code') || '').trim();
+      const stateToken = (reqUrl.searchParams.get('state') || '').trim();
+      const oauthError = (reqUrl.searchParams.get('error') || '').trim();
+
+      if (!stateSecret || stateSecret.length < 16) {
+        return buildOAuthCallbackHtml({
+          success: false,
+          message: 'Segredo de criptografia OAuth não configurado no servidor Supabase.',
+          returnOrigin: defaultAppUrl,
+          statusCode: 500,
+        });
+      }
+
+      if (!stateToken) {
+        return buildOAuthCallbackHtml({
+          success: false,
+          message: 'Parâmetro de segurança state OAuth ausente no retorno do Google.',
+          returnOrigin: defaultAppUrl,
+          statusCode: 400,
+        });
+      }
+
+      // Validação independente 1: assinatura HMAC-SHA256 + estrutura + TTL
+      const verifiedState = await verifyState(stateToken, stateSecret, nowFn());
+      if (!verifiedState.valid || !verifiedState.payload) {
+        return buildOAuthCallbackHtml({
+          success: false,
+          message: verifiedState.error || 'Parâmetro de segurança OAuth inválido ou expirado.',
+          returnOrigin: defaultAppUrl,
+          statusCode: 400,
+        });
+      }
+
+      const state = verifiedState.payload;
+
+      // Validação independente 2: consumo atômico de uso único no banco (anti-replay / anti-tampering)
+      const { data: consumeResult, error: consumeErr } = await adminClient.rpc(
+        'medsync_consume_google_oauth_state',
         {
-          organization_id: state.organizationId,
-          connection_status: 'error',
-          oauth_status: oauthError === 'access_denied' ? 'revoked' : 'error',
-          last_error: `Autorização Google recusada ou cancelada (${oauthError}).`,
-        },
-        { onConflict: 'organization_id' }
+          p_state_nonce: state.nonce,
+          p_organization_id: state.organizationId,
+          p_user_id: state.userId,
+        }
       );
-      return buildOAuthCallbackHtml({
-        success: false,
-        message: `Autorização cancelada ou recusada no Google (${oauthError}).`,
-        organizationId: state.organizationId,
-        returnOrigin: state.returnOrigin,
-      });
-    }
 
-    if (!code || !googleClientId || !googleClientSecret || !encryptionKey || encryptionKey.length < 16) {
-      return buildOAuthCallbackHtml({
-        success: false,
-        message: 'Credenciais OAuth do Google ou chave de criptografia ausentes no servidor.',
-        organizationId: state.organizationId,
-        returnOrigin: state.returnOrigin,
-      });
-    }
-
-    try {
-      const tokenForm = new URLSearchParams({
-        code,
-        client_id: googleClientId,
-        client_secret: googleClientSecret,
-        redirect_uri: redirectUri,
-        grant_type: 'authorization_code',
-      });
-
-      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: tokenForm.toString(),
-      });
-      const tokenData = (await tokenRes.json()) as Record<string, unknown>;
-
-      if (!tokenRes.ok || !tokenData.access_token) {
-        const errMsg = String(tokenData.error_description || tokenData.error || 'Falha na troca do código OAuth.');
-        await adminClient.from('google_calendar_integrations').upsert(
-          {
-            organization_id: state.organizationId,
-            connection_status: 'error',
-            oauth_status: 'error',
-            last_error: errMsg,
-          },
-          { onConflict: 'organization_id' }
+      const consumeData = (consumeResult || {}) as Record<string, unknown>;
+      if (
+        consumeErr ||
+        consumeData.valid !== true ||
+        String(consumeData.organization_id || '') !== state.organizationId ||
+        String(consumeData.user_id || '') !== state.userId
+      ) {
+        const errMessage =
+          typeof consumeData.message === 'string' && consumeData.message
+            ? consumeData.message
+            : 'Sessão de autorização OAuth inválida, expirada ou já utilizada.';
+        const fallbackOrigin = resolveSafeReturnOrigin(
+          state.returnOrigin,
+          defaultAppUrl,
+          extraAllowedHosts
         );
         return buildOAuthCallbackHtml({
           success: false,
-          message: errMsg,
+          message: errMessage,
           organizationId: state.organizationId,
-          returnOrigin: state.returnOrigin,
+          returnOrigin: fallbackOrigin,
+          extraAllowedHosts,
+          statusCode: 400,
         });
       }
 
-      const accessToken = String(tokenData.access_token);
-      const refreshToken = tokenData.refresh_token ? String(tokenData.refresh_token) : '';
-      const expiresIn = Number(tokenData.expires_in || 3500);
-      const grantedScopes = String(tokenData.scope || GOOGLE_SCOPES.join(' '))
-        .split(/\s+/)
-        .filter(Boolean);
+      const persistedReturnOrigin =
+        typeof consumeData.return_origin === 'string' && consumeData.return_origin.trim()
+          ? consumeData.return_origin.trim()
+          : state.returnOrigin;
 
-      // Identificar e-mail real autenticado no Google
-      const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      const userInfo = (await userInfoRes.json()) as Record<string, unknown>;
-      const googleEmail = String(userInfo.email || state.expectedEmail || '').trim().toLowerCase();
-      const googleSub = userInfo.id ? String(userInfo.id) : null;
+      const callbackExtraHosts = new Set([
+        ...extraAllowedHosts,
+        ...(() => {
+          try {
+            const parsed = new URL(persistedReturnOrigin);
+            return parsed.protocol === 'https:' ? [parsed.hostname.toLowerCase()] : [];
+          } catch {
+            return [];
+          }
+        })(),
+      ]);
 
-      if (!googleEmail) {
+      const safeReturnOrigin = resolveSafeReturnOrigin(
+        persistedReturnOrigin,
+        defaultAppUrl,
+        callbackExtraHosts
+      );
+
+      // Verifica se a organização já possui uma conexão ativa antes de registrar falhas de reautorização
+      const { data: existingIntegration } = await adminClient
+        .from('google_calendar_integrations')
+        .select('id, connection_status, oauth_status, google_account_email')
+        .eq('organization_id', state.organizationId)
+        .maybeSingle();
+
+      const hasActiveConnection = existingIntegration?.connection_status === 'connected';
+      const activeAccountEmail = existingIntegration?.google_account_email
+        ? String(existingIntegration.google_account_email)
+        : undefined;
+
+      if (oauthError) {
+        const sanitizedOAuthErr = oauthError.replace(/[^a-zA-Z0-9_\-.]/g, '').slice(0, 64) || 'oauth_error';
+        const isConsentCancelled = oauthError === 'access_denied';
+
+        await adminClient
+          .from('google_calendar_oauth_states')
+          .update({ status: 'failed', error_code: sanitizedOAuthErr })
+          .eq('state_nonce', state.nonce);
+
+        if (hasActiveConnection) {
+          await adminClient.from('google_calendar_sync_logs').insert({
+            organization_id: state.organizationId,
+            action: isConsentCancelled ? 'oauth_reconnect_cancelled' : 'oauth_reconnect_error',
+            status: isConsentCancelled ? 'warning' : 'error',
+            error_message: isConsentCancelled
+              ? 'Reautorização Google cancelada pelo usuário (access_denied). Conexão ativa preservada.'
+              : `Falha na reautorização Google (${sanitizedOAuthErr}). Conexão ativa preservada.`,
+            actor_user_id: state.userId,
+            actor_email: state.actorEmail || null,
+          });
+
+          return buildOAuthCallbackHtml({
+            success: false,
+            message: isConsentCancelled
+              ? 'Autorização cancelada no Google (access_denied). A conexão ativa existente da clínica foi preservada.'
+              : `Não foi possível concluir a reautorização no Google (${sanitizedOAuthErr}). A conexão ativa existente da clínica foi preservada.`,
+            organizationId: state.organizationId,
+            googleAccountEmail: activeAccountEmail,
+            returnOrigin: safeReturnOrigin,
+            extraAllowedHosts: callbackExtraHosts,
+            statusCode: 400,
+          });
+        }
+
+        await adminClient.from('google_calendar_integrations').upsert(
+          {
+            organization_id: state.organizationId,
+            connection_status: isConsentCancelled ? 'disconnected' : 'error',
+            oauth_status: isConsentCancelled ? 'pending' : 'error',
+            last_error: isConsentCancelled
+              ? 'Autorização Google cancelada pelo usuário (access_denied).'
+              : `Falha técnica na autorização Google (${sanitizedOAuthErr}).`,
+          },
+          { onConflict: 'organization_id' }
+        );
+
+        await adminClient.from('google_calendar_sync_logs').insert({
+          organization_id: state.organizationId,
+          action: isConsentCancelled ? 'oauth_consent_cancelled' : 'oauth_callback_error',
+          status: isConsentCancelled ? 'warning' : 'error',
+          error_message: isConsentCancelled
+            ? 'Consentimento OAuth cancelado pelo usuário (access_denied).'
+            : `Erro no retorno OAuth do Google (${sanitizedOAuthErr}).`,
+          actor_user_id: state.userId,
+          actor_email: state.actorEmail || null,
+        });
+
         return buildOAuthCallbackHtml({
           success: false,
-          message: 'Não foi possível identificar o e-mail da conta Google autorizada.',
+          message: isConsentCancelled
+            ? 'Autorização cancelada no Google pelo usuário (access_denied).'
+            : `Autorização recusada ou com erro técnico no Google (${sanitizedOAuthErr}).`,
           organizationId: state.organizationId,
-          returnOrigin: state.returnOrigin,
+          returnOrigin: safeReturnOrigin,
+          extraAllowedHosts: callbackExtraHosts,
+          statusCode: 400,
         });
       }
 
-      // Se Google não reemitiu refresh_token (raro com prompt=consent), preserva existente se for mesma conta
-      let refreshTokenToStore = refreshToken;
-      if (!refreshTokenToStore) {
-        const { data: prevSecret } = await adminClient
-          .from('google_calendar_oauth_secrets')
-          .select('encrypted_refresh_token, encryption_iv')
-          .eq('organization_id', state.organizationId)
-          .maybeSingle();
-        if (prevSecret?.encrypted_refresh_token && prevSecret?.encryption_iv) {
-          refreshTokenToStore = await decryptAesGcm(
-            String(prevSecret.encrypted_refresh_token),
-            String(prevSecret.encryption_iv),
-            encryptionKey
+      if (!code) {
+        await adminClient
+          .from('google_calendar_oauth_states')
+          .update({ status: 'failed', error_code: 'missing_code' })
+          .eq('state_nonce', state.nonce);
+
+        if (!hasActiveConnection) {
+          await adminClient.from('google_calendar_integrations').upsert(
+            {
+              organization_id: state.organizationId,
+              connection_status: 'error',
+              oauth_status: 'error',
+              last_error: 'Código de autorização OAuth ausente no retorno do Google.',
+            },
+            { onConflict: 'organization_id' }
           );
+        }
+
+        await adminClient.from('google_calendar_sync_logs').insert({
+          organization_id: state.organizationId,
+          action: hasActiveConnection ? 'oauth_reconnect_error' : 'oauth_callback_error',
+          status: 'error',
+          error_message: hasActiveConnection
+            ? 'Código OAuth ausente no retorno da reautorização. Conexão ativa preservada.'
+            : 'Código de autorização OAuth ausente no retorno do Google.',
+          actor_user_id: state.userId,
+          actor_email: state.actorEmail || null,
+        });
+
+        return buildOAuthCallbackHtml({
+          success: false,
+          message: hasActiveConnection
+            ? 'Código de autorização do Google não informado. A conexão ativa existente da clínica foi preservada.'
+            : 'Código de autorização do Google não informado no retorno.',
+          organizationId: state.organizationId,
+          googleAccountEmail: activeAccountEmail,
+          returnOrigin: safeReturnOrigin,
+          extraAllowedHosts: callbackExtraHosts,
+          statusCode: 400,
+        });
+      }
+
+      if (!googleClientId || !googleClientSecret || !encryptionKey || encryptionKey.length < 16) {
+        return buildOAuthCallbackHtml({
+          success: false,
+          message: 'Credenciais OAuth do Google ou chave de criptografia ausentes no servidor.',
+          organizationId: state.organizationId,
+          googleAccountEmail: activeAccountEmail,
+          returnOrigin: safeReturnOrigin,
+          extraAllowedHosts: callbackExtraHosts,
+          statusCode: 500,
+        });
+      }
+
+      try {
+        const tokenForm = new URLSearchParams({
+          code,
+          client_id: googleClientId,
+          client_secret: googleClientSecret,
+          redirect_uri: redirectUri,
+          grant_type: 'authorization_code',
+        });
+
+        const tokenRes = await fetchImpl('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: tokenForm.toString(),
+        });
+        const tokenData = (await tokenRes.json()) as Record<string, unknown>;
+
+        if (!tokenRes.ok || !tokenData.access_token) {
+          const errMsg = sanitizeLogErrorMessage(
+            tokenData.error_description || tokenData.error,
+            'Falha na troca do código OAuth junto ao Google.'
+          );
+          await adminClient
+            .from('google_calendar_oauth_states')
+            .update({ status: 'failed', error_code: String(tokenData.error || 'token_exchange_failed').slice(0, 80) })
+            .eq('state_nonce', state.nonce);
+
+          if (!hasActiveConnection) {
+            await adminClient.from('google_calendar_integrations').upsert(
+              {
+                organization_id: state.organizationId,
+                connection_status: 'error',
+                oauth_status: 'error',
+                last_error: errMsg,
+              },
+              { onConflict: 'organization_id' }
+            );
+          }
+
+          await adminClient.from('google_calendar_sync_logs').insert({
+            organization_id: state.organizationId,
+            action: 'oauth_token_exchange',
+            status: 'error',
+            error_message: hasActiveConnection
+              ? `${errMsg} (Conexão ativa anterior preservada.)`
+              : errMsg,
+            actor_user_id: state.userId,
+            actor_email: state.actorEmail || null,
+          });
+
+          return buildOAuthCallbackHtml({
+            success: false,
+            message: hasActiveConnection
+              ? `${errMsg} A conexão ativa existente da clínica foi preservada.`
+              : errMsg,
+            organizationId: state.organizationId,
+            googleAccountEmail: activeAccountEmail,
+            returnOrigin: safeReturnOrigin,
+            extraAllowedHosts: callbackExtraHosts,
+            statusCode: 400,
+          });
+        }
+
+        const accessToken = String(tokenData.access_token);
+        const refreshToken = tokenData.refresh_token ? String(tokenData.refresh_token) : '';
+        const expiresIn = Number(tokenData.expires_in || 3500);
+        const grantedScopes = String(tokenData.scope || GOOGLE_SCOPES.join(' '))
+          .split(/\s+/)
+          .filter(Boolean);
+
+        // Identificar e-mail real autenticado no Google
+        const userInfoRes = await fetchImpl('https://www.googleapis.com/oauth2/v2/userinfo', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        const userInfo = (await userInfoRes.json()) as Record<string, unknown>;
+        if (!userInfoRes.ok) {
+          throw new Error('Falha ao consultar informações da conta Google autorizada.');
+        }
+
+        const googleEmail = String(userInfo.email || state.expectedEmail || '').trim().toLowerCase();
+        const googleSub = userInfo.id ? String(userInfo.id) : null;
+
+        if (!googleEmail) {
+          if (!hasActiveConnection) {
+            await adminClient
+              .from('google_calendar_integrations')
+              .upsert(
+                {
+                  organization_id: state.organizationId,
+                  connection_status: 'error',
+                  oauth_status: 'error',
+                  last_error: 'Não foi possível identificar o e-mail da conta Google autorizada.',
+                },
+                { onConflict: 'organization_id' }
+              );
+          }
+          return buildOAuthCallbackHtml({
+            success: false,
+            message: hasActiveConnection
+              ? 'Não foi possível identificar o e-mail da conta Google autorizada. A conexão ativa existente foi preservada.'
+              : 'Não foi possível identificar o e-mail da conta Google autorizada.',
+            organizationId: state.organizationId,
+            googleAccountEmail: activeAccountEmail,
+            returnOrigin: safeReturnOrigin,
+            extraAllowedHosts: callbackExtraHosts,
+            statusCode: 400,
+          });
+        }
+
+        // Se Google não reemitiu refresh_token, preserva existente somente se for a mesma conta Google
+        let refreshTokenToStore = refreshToken;
+        if (!refreshTokenToStore) {
+          const { data: prevSecret } = await adminClient
+            .from('google_calendar_oauth_secrets')
+            .select('encrypted_refresh_token, encryption_iv')
+            .eq('organization_id', state.organizationId)
+            .maybeSingle();
+
+          const prevEmail = String(existingIntegration?.google_account_email || '').trim().toLowerCase();
+          const sameGoogleAccount = !prevEmail || prevEmail === googleEmail;
+          if (sameGoogleAccount && prevSecret?.encrypted_refresh_token && prevSecret?.encryption_iv) {
+            refreshTokenToStore = await decryptAesGcm(
+              String(prevSecret.encrypted_refresh_token),
+              String(prevSecret.encryption_iv),
+              encryptionKey
+            );
+          }
+        }
+
+        if (!refreshTokenToStore) {
+          if (!hasActiveConnection) {
+            await adminClient.from('google_calendar_integrations').upsert(
+              {
+                organization_id: state.organizationId,
+                google_account_email: googleEmail,
+                connection_status: 'error',
+                oauth_status: 'error',
+                last_error:
+                  'O Google não retornou refresh_token offline. Remova o acesso anterior na conta Google e reconecte.',
+              },
+              { onConflict: 'organization_id' }
+            );
+          }
+          return buildOAuthCallbackHtml({
+            success: false,
+            message: hasActiveConnection
+              ? 'O Google não retornou um refresh_token offline para a nova conta. A conexão ativa anterior foi preservada.'
+              : 'O Google não retornou um refresh_token offline. Remova o acesso anterior na sua conta Google e reconecte.',
+            organizationId: state.organizationId,
+            googleAccountEmail: activeAccountEmail || googleEmail,
+            returnOrigin: safeReturnOrigin,
+            extraAllowedHosts: callbackExtraHosts,
+            statusCode: 400,
+          });
+        }
+
+        const encryptedRefresh = await encryptAesGcm(refreshTokenToStore, encryptionKey);
+        const encryptedAccess = await encryptAesGcm(accessToken, encryptionKey);
+        const expiresAtIso = new Date(nowFn() + expiresIn * 1000).toISOString();
+
+        const { error: secretSaveErr } = await adminClient
+          .from('google_calendar_oauth_secrets')
+          .upsert(
+            {
+              organization_id: state.organizationId,
+              encrypted_refresh_token: encryptedRefresh.ciphertext,
+              encryption_iv: encryptedRefresh.iv,
+              encryption_key_version: 1,
+              encrypted_access_token: encryptedAccess.ciphertext,
+              access_token_iv: encryptedAccess.iv,
+              token_expires_at: expiresAtIso,
+            },
+            { onConflict: 'organization_id' }
+          );
+
+        if (secretSaveErr) {
+          throw new Error('Não foi possível salvar os tokens criptografados da clínica.');
+        }
+
+        const { error: integrationSaveErr } = await adminClient
+          .from('google_calendar_integrations')
+          .upsert(
+            {
+              organization_id: state.organizationId,
+              google_account_email: googleEmail,
+              google_subject_id: googleSub,
+              connection_status: 'connected',
+              oauth_status: 'authorized',
+              scopes: grantedScopes,
+              connected_at: new Date(nowFn()).toISOString(),
+              connected_by_user_id: state.userId,
+              connected_by_profile_id: isUuid(state.profileId) ? state.profileId : null,
+              connected_by_email: state.actorEmail || null,
+              last_error: null,
+            },
+            { onConflict: 'organization_id' }
+          );
+
+        if (integrationSaveErr) {
+          throw new Error('Não foi possível atualizar o status da integração Google da clínica.');
+        }
+
+        await reconcileCalendarsOnConnect(
+          adminClient,
+          {
+            organizationId: state.organizationId,
+            googleAccountEmail: googleEmail,
+            accessToken,
+            actorUserId: state.userId,
+            actorEmail: state.actorEmail,
+          },
+          fetchImpl
+        );
+
+        return buildOAuthCallbackHtml({
+          success: true,
+          message: 'Conta Google conectada e agendas dos profissionais sincronizadas com segurança.',
+          organizationId: state.organizationId,
+          googleAccountEmail: googleEmail,
+          returnOrigin: safeReturnOrigin,
+          extraAllowedHosts: callbackExtraHosts,
+          statusCode: 200,
+        });
+      } catch (err) {
+        const msg = sanitizeLogErrorMessage(err, 'Erro interno ao concluir OAuth Google.');
+        await adminClient
+          .from('google_calendar_oauth_states')
+          .update({ status: 'failed', error_code: 'callback_internal_error' })
+          .eq('state_nonce', state.nonce);
+
+        if (!hasActiveConnection) {
+          await adminClient.from('google_calendar_integrations').upsert(
+            {
+              organization_id: state.organizationId,
+              connection_status: 'error',
+              oauth_status: 'error',
+              last_error: msg,
+            },
+            { onConflict: 'organization_id' }
+          );
+        }
+
+        await adminClient.from('google_calendar_sync_logs').insert({
+          organization_id: state.organizationId,
+          action: 'oauth_callback_error',
+          status: 'error',
+          error_message: hasActiveConnection
+            ? `${msg} (Conexão ativa anterior preservada.)`
+            : msg,
+          actor_user_id: state.userId,
+          actor_email: state.actorEmail || null,
+        });
+
+        return buildOAuthCallbackHtml({
+          success: false,
+          message: hasActiveConnection
+            ? `${msg} A conexão ativa existente da clínica foi preservada.`
+            : msg,
+          organizationId: state.organizationId,
+          googleAccountEmail: activeAccountEmail,
+          returnOrigin: safeReturnOrigin,
+          extraAllowedHosts: callbackExtraHosts,
+          statusCode: 500,
+        });
+      }
+    }
+
+    // 2. Rotas POST autenticadas manualmente via JWT + RBAC
+    if (req.method !== 'POST') {
+      return jsonResponse({ error: 'Método não permitido.' }, 405);
+    }
+
+    const authHeader = (req.headers.get('Authorization') || '').trim();
+    if (!authHeader.toLowerCase().startsWith('bearer ')) {
+      return jsonResponse({ error: 'Token de autenticação não informado.' }, 401);
+    }
+    const accessToken = authHeader.slice(7).trim();
+    if (!accessToken) {
+      return jsonResponse({ error: 'Token de autenticação não informado.' }, 401);
+    }
+
+    const authClient = deps.createAuthClient
+      ? deps.createAuthClient(supabaseUrl, anonKey, authHeader)
+      : createClient(supabaseUrl, anonKey, {
+          global: { headers: { Authorization: authHeader } },
+          auth: { persistSession: false, autoRefreshToken: false },
+        });
+
+    let body: Record<string, unknown> = {};
+    try {
+      body = (await req.json()) as Record<string, unknown>;
+    } catch {
+      return jsonResponse({ error: 'Corpo JSON inválido.' }, 400);
+    }
+
+    const action = String(body.action || '').trim();
+    const organizationId = String(body.organizationId || '').trim();
+
+    if (!isUuid(organizationId)) {
+      return jsonResponse({ error: 'organizationId inválido ou ausente.' }, 400);
+    }
+
+    const caller = await authorizeCallerForOrg(
+      adminClient,
+      authClient,
+      accessToken,
+      organizationId
+    );
+    if (!caller.authorized || !caller.userId) {
+      return jsonResponse({ error: caller.error || 'Acesso negado.' }, caller.status || 403);
+    }
+
+    if (action === 'start_oauth') {
+      if (
+        !googleClientId ||
+        !googleClientSecret ||
+        !encryptionKey ||
+        encryptionKey.length < 16 ||
+        !stateSecret ||
+        stateSecret.length < 16
+      ) {
+        return jsonResponse(
+          {
+            error:
+              'Credenciais do Google OAuth (GOOGLE_OAUTH_CLIENT_ID / SECRET / GOOGLE_TOKENS_ENCRYPTION_KEY) não configuradas no Supabase Edge Functions.',
+          },
+          500
+        );
+      }
+
+      const expectedEmail =
+        typeof body.googleAccountEmail === 'string' && body.googleAccountEmail.trim()
+          ? body.googleAccountEmail.trim().toLowerCase()
+          : undefined;
+
+      // Verifica se o returnOrigin informado pertence aos domínios globais ou a um domínio verificado da organização
+      const dynamicAllowedHosts = new Set(extraAllowedHosts);
+      if (typeof body.returnOrigin === 'string' && body.returnOrigin.trim()) {
+        try {
+          const parsedOrigin = new URL(body.returnOrigin.trim());
+          if (parsedOrigin.protocol === 'https:') {
+            const candidateHost = parsedOrigin.hostname.toLowerCase();
+            const { data: domainMatch } = await adminClient
+              .from('clinic_domains')
+              .select('domain')
+              .eq('organization_id', organizationId)
+              .eq('domain', candidateHost)
+              .eq('is_active', true)
+              .maybeSingle();
+            if (domainMatch?.domain) {
+              dynamicAllowedHosts.add(candidateHost);
+            }
+          }
+        } catch {
+          // URL inválida cai no fallback seguro
         }
       }
 
-      if (!refreshTokenToStore) {
-        return buildOAuthCallbackHtml({
-          success: false,
-          message: 'O Google não retornou um refresh_token offline. Remova o acesso anterior na sua conta Google e reconecte.',
-          organizationId: state.organizationId,
-          returnOrigin: state.returnOrigin,
+      const returnOrigin = resolveSafeReturnOrigin(
+        body.returnOrigin,
+        defaultAppUrl,
+        dynamicAllowedHosts
+      );
+
+      const nowMs = nowFn();
+      const expMs = nowMs + 15 * 60 * 1000;
+      const nonce = crypto.randomUUID();
+
+      const { error: statePersistErr } = await adminClient
+        .from('google_calendar_oauth_states')
+        .insert({
+          state_nonce: nonce,
+          organization_id: organizationId,
+          user_id: caller.userId,
+          profile_id: isUuid(caller.profileId) ? caller.profileId : null,
+          expected_email: expectedEmail || null,
+          return_origin: returnOrigin,
+          status: 'pending',
+          expires_at: new Date(expMs).toISOString(),
         });
+
+      if (statePersistErr) {
+        return jsonResponse(
+          { error: 'Não foi possível registrar sessão de segurança para o fluxo OAuth.' },
+          500
+        );
       }
 
-      const encryptedRefresh = await encryptAesGcm(refreshTokenToStore, encryptionKey);
-      const encryptedAccess = await encryptAesGcm(accessToken, encryptionKey);
-      const expiresAtIso = new Date(Date.now() + expiresIn * 1000).toISOString();
+      const statePayload: OAuthStatePayload = {
+        organizationId,
+        userId: caller.userId,
+        profileId: caller.profileId,
+        actorEmail: caller.userEmail,
+        expectedEmail,
+        returnOrigin,
+        nonce,
+        iat: nowMs,
+        exp: expMs,
+      };
 
-      await adminClient.from('google_calendar_oauth_secrets').upsert(
-        {
-          organization_id: state.organizationId,
-          encrypted_refresh_token: encryptedRefresh.ciphertext,
-          encryption_iv: encryptedRefresh.iv,
-          encryption_key_version: 1,
-          encrypted_access_token: encryptedAccess.ciphertext,
-          access_token_iv: encryptedAccess.iv,
-          token_expires_at: expiresAtIso,
-        },
-        { onConflict: 'organization_id' }
-      );
+      const signedState = await signState(statePayload, stateSecret);
 
-      await adminClient.from('google_calendar_integrations').upsert(
-        {
-          organization_id: state.organizationId,
-          google_account_email: googleEmail,
-          google_subject_id: googleSub,
-          connection_status: 'connected',
-          oauth_status: 'authorized',
-          scopes: grantedScopes,
-          connected_at: new Date().toISOString(),
-          connected_by_user_id: state.userId,
-          connected_by_profile_id: isUuid(state.profileId) ? state.profileId : null,
-          connected_by_email: state.actorEmail || null,
-          last_error: null,
-        },
-        { onConflict: 'organization_id' }
-      );
-
-      await reconcileCalendarsOnConnect(adminClient, {
-        organizationId: state.organizationId,
-        googleAccountEmail: googleEmail,
-        accessToken,
-        actorUserId: state.userId,
-        actorEmail: state.actorEmail,
-      });
-
-      return buildOAuthCallbackHtml({
-        success: true,
-        message: 'Conta Google conectada e agendas dos profissionais sincronizadas com segurança.',
-        organizationId: state.organizationId,
-        googleAccountEmail: googleEmail,
-        returnOrigin: state.returnOrigin,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro interno ao concluir OAuth Google.';
-      await adminClient.from('google_calendar_integrations').upsert(
-        {
-          organization_id: state.organizationId,
-          connection_status: 'error',
-          oauth_status: 'error',
-          last_error: msg,
-        },
-        { onConflict: 'organization_id' }
-      );
-      return buildOAuthCallbackHtml({
-        success: false,
-        message: msg,
-        organizationId: state.organizationId,
-        returnOrigin: state.returnOrigin,
-      });
-    }
-  }
-
-  if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Método não permitido.' }, 405);
-  }
-
-  const authHeader = req.headers.get('Authorization') || '';
-  if (!authHeader.startsWith('Bearer ')) {
-    return jsonResponse({ error: 'Token de autenticação não informado.' }, 401);
-  }
-
-  const authClient = createClient(supabaseUrl, anonKey, {
-    global: { headers: { Authorization: authHeader } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
-  let body: Record<string, unknown> = {};
-  try {
-    body = (await req.json()) as Record<string, unknown>;
-  } catch {
-    return jsonResponse({ error: 'Corpo JSON inválido.' }, 400);
-  }
-
-  const action = String(body.action || '').trim();
-  const organizationId = String(body.organizationId || '').trim();
-
-  if (!isUuid(organizationId)) {
-    return jsonResponse({ error: 'organizationId inválido ou ausente.' }, 400);
-  }
-
-  const caller = await authorizeCallerForOrg(adminClient, authClient, organizationId);
-  if (!caller.authorized || !caller.userId) {
-    return jsonResponse({ error: caller.error || 'Acesso negado.' }, caller.status || 403);
-  }
-
-  if (action === 'start_oauth') {
-    if (!googleClientId || !googleClientSecret || !encryptionKey || encryptionKey.length < 16) {
-      return jsonResponse(
-        {
-          error:
-            'Credenciais do Google OAuth (GOOGLE_OAUTH_CLIENT_ID / SECRET / GOOGLE_TOKENS_ENCRYPTION_KEY) não configuradas no Supabase Edge Functions.',
-        },
-        500
-      );
-    }
-
-    const expectedEmail =
-      typeof body.googleAccountEmail === 'string'
-        ? body.googleAccountEmail.trim().toLowerCase()
-        : undefined;
-    const returnOrigin = resolveSafeReturnOrigin(body.returnOrigin);
-
-    const statePayload: OAuthStatePayload = {
-      organizationId,
-      userId: caller.userId,
-      profileId: caller.profileId,
-      actorEmail: caller.userEmail,
-      expectedEmail,
-      returnOrigin,
-      nonce: crypto.randomUUID(),
-      iat: Date.now(),
-      exp: Date.now() + 15 * 60 * 1000,
-    };
-
-    const signedState = await signState(statePayload, stateSecret);
-
-    // Só marca pending_oauth se ainda não estiver connected (preserva integração ativa caso usuário feche o popup)
-    const { data: existingInt } = await adminClient
-      .from('google_calendar_integrations')
-      .select('id, connection_status')
-      .eq('organization_id', organizationId)
-      .maybeSingle();
-
-    if (!existingInt) {
-      await adminClient.from('google_calendar_integrations').insert({
-        organization_id: organizationId,
-        google_account_email: expectedEmail || null,
-        connection_status: 'pending_oauth',
-        oauth_status: 'pending',
-      });
-    } else if (existingInt.connection_status !== 'connected') {
-      await adminClient
+      // Só marca pending_oauth se ainda não estiver connected (preserva integração ativa caso usuário feche a aba)
+      const { data: existingInt } = await adminClient
         .from('google_calendar_integrations')
-        .update({
-          ...(expectedEmail ? { google_account_email: expectedEmail } : {}),
+        .select('id, connection_status')
+        .eq('organization_id', organizationId)
+        .maybeSingle();
+
+      if (!existingInt) {
+        await adminClient.from('google_calendar_integrations').insert({
+          organization_id: organizationId,
+          google_account_email: expectedEmail || null,
           connection_status: 'pending_oauth',
           oauth_status: 'pending',
-          last_error: null,
-        })
-        .eq('organization_id', organizationId);
-    }
+        });
+      } else if (existingInt.connection_status !== 'connected') {
+        await adminClient
+          .from('google_calendar_integrations')
+          .update({
+            ...(expectedEmail ? { google_account_email: expectedEmail } : {}),
+            connection_status: 'pending_oauth',
+            oauth_status: 'pending',
+            last_error: null,
+          })
+          .eq('organization_id', organizationId);
+      }
 
-    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-    authUrl.searchParams.set('client_id', googleClientId);
-    authUrl.searchParams.set('redirect_uri', redirectUri);
-    authUrl.searchParams.set('response_type', 'code');
-    authUrl.searchParams.set('scope', GOOGLE_SCOPES.join(' '));
-    authUrl.searchParams.set('access_type', 'offline');
-    authUrl.searchParams.set('prompt', 'consent');
-    authUrl.searchParams.set('include_granted_scopes', 'true');
-    authUrl.searchParams.set('state', signedState);
-    if (expectedEmail) {
-      authUrl.searchParams.set('login_hint', expectedEmail);
-    }
-
-    return jsonResponse({
-      success: true,
-      authUrl: authUrl.toString(),
-      redirectUri,
-    });
-  }
-
-  if (action === 'test_connection' || action === 'list_account_calendars') {
-    if (!googleClientId || !googleClientSecret || !encryptionKey) {
-      return jsonResponse({ error: 'Segredos Google OAuth não configurados no servidor.' }, 500);
-    }
-
-    const { data: secretRow } = await adminClient
-      .from('google_calendar_oauth_secrets')
-      .select('encrypted_refresh_token, encryption_iv')
-      .eq('organization_id', organizationId)
-      .maybeSingle();
-
-    if (!secretRow?.encrypted_refresh_token || !secretRow?.encryption_iv) {
-      return jsonResponse(
-        { error: 'Nenhuma conta Google conectada para esta clínica.' },
-        400
-      );
-    }
-
-    try {
-      const refreshToken = await decryptAesGcm(
-        String(secretRow.encrypted_refresh_token),
-        String(secretRow.encryption_iv),
-        encryptionKey
-      );
-      const tokenInfo = await refreshGoogleAccessToken({
-        refreshToken,
-        clientId: googleClientId,
-        clientSecret: googleClientSecret,
-      });
-
-      const [userInfoRes, calendars] = await Promise.all([
-        fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-          headers: { Authorization: `Bearer ${tokenInfo.accessToken}` },
-        }),
-        fetchGoogleCalendarList(tokenInfo.accessToken),
-      ]);
-
-      const userInfo = (await userInfoRes.json()) as Record<string, unknown>;
-      const verifiedEmail = userInfo.email ? String(userInfo.email).toLowerCase() : null;
-
-      await adminClient
-        .from('google_calendar_integrations')
-        .update({
-          ...(verifiedEmail ? { google_account_email: verifiedEmail } : {}),
-          connection_status: 'connected',
-          oauth_status: 'authorized',
-          last_tested_at: new Date().toISOString(),
-          last_error: null,
-        })
-        .eq('organization_id', organizationId);
-
-      await adminClient.from('google_calendar_sync_logs').insert({
-        organization_id: organizationId,
-        action: action === 'test_connection' ? 'test_connection' : 'list_account_calendars',
-        status: 'success',
-        details: { calendars_count: calendars.length, google_account_email: verifiedEmail },
-        actor_user_id: caller.userId,
-        actor_email: caller.userEmail || null,
-      });
+      const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+      authUrl.searchParams.set('client_id', googleClientId);
+      authUrl.searchParams.set('redirect_uri', redirectUri);
+      authUrl.searchParams.set('response_type', 'code');
+      authUrl.searchParams.set('scope', GOOGLE_SCOPES.join(' '));
+      authUrl.searchParams.set('access_type', 'offline');
+      authUrl.searchParams.set('prompt', 'consent');
+      authUrl.searchParams.set('include_granted_scopes', 'true');
+      authUrl.searchParams.set('state', signedState);
+      if (expectedEmail) {
+        authUrl.searchParams.set('login_hint', expectedEmail);
+      }
 
       return jsonResponse({
         success: true,
-        googleAccountEmail: verifiedEmail,
-        calendarsCount: calendars.length,
-        calendars: action === 'list_account_calendars' ? calendars : undefined,
+        authUrl: authUrl.toString(),
+        redirectUri,
       });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao validar conexão Google.';
-      const isRevoked = msg.includes('invalid_grant');
-      await adminClient
-        .from('google_calendar_integrations')
-        .update({
-          connection_status: isRevoked ? 'revoked' : 'error',
-          oauth_status: isRevoked ? 'revoked' : 'error',
-          last_tested_at: new Date().toISOString(),
-          last_error: msg,
-        })
-        .eq('organization_id', organizationId);
-
-      await adminClient.from('google_calendar_sync_logs').insert({
-        organization_id: organizationId,
-        action,
-        status: 'error',
-        error_message: msg,
-        actor_user_id: caller.userId,
-        actor_email: caller.userEmail || null,
-      });
-
-      return jsonResponse({ error: msg }, 400);
     }
-  }
 
-  if (action === 'disconnect') {
-    const { data: secretRow } = await adminClient
-      .from('google_calendar_oauth_secrets')
-      .select('encrypted_refresh_token, encryption_iv')
-      .eq('organization_id', organizationId)
-      .maybeSingle();
+    if (action === 'test_connection' || action === 'list_account_calendars') {
+      if (!googleClientId || !googleClientSecret || !encryptionKey) {
+        return jsonResponse({ error: 'Segredos Google OAuth não configurados no servidor.' }, 500);
+      }
 
-    if (secretRow?.encrypted_refresh_token && secretRow?.encryption_iv && encryptionKey) {
+      const { data: secretRow } = await adminClient
+        .from('google_calendar_oauth_secrets')
+        .select('encrypted_refresh_token, encryption_iv')
+        .eq('organization_id', organizationId)
+        .maybeSingle();
+
+      if (!secretRow?.encrypted_refresh_token || !secretRow?.encryption_iv) {
+        return jsonResponse(
+          { error: 'Nenhuma conta Google conectada para esta clínica.' },
+          400
+        );
+      }
+
       try {
         const refreshToken = await decryptAesGcm(
           String(secretRow.encrypted_refresh_token),
           String(secretRow.encryption_iv),
           encryptionKey
         );
-        await fetch('https://oauth2.googleapis.com/revoke', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ token: refreshToken }).toString(),
+        const tokenInfo = await refreshGoogleAccessToken(
+          {
+            refreshToken,
+            clientId: googleClientId,
+            clientSecret: googleClientSecret,
+          },
+          fetchImpl
+        );
+
+        const [userInfoRes, calendars] = await Promise.all([
+          fetchImpl('https://www.googleapis.com/oauth2/v2/userinfo', {
+            headers: { Authorization: `Bearer ${tokenInfo.accessToken}` },
+          }),
+          fetchGoogleCalendarList(tokenInfo.accessToken, fetchImpl),
+        ]);
+
+        const userInfo = (await userInfoRes.json()) as Record<string, unknown>;
+        const verifiedEmail = userInfo.email ? String(userInfo.email).toLowerCase() : null;
+
+        await adminClient
+          .from('google_calendar_integrations')
+          .update({
+            ...(verifiedEmail ? { google_account_email: verifiedEmail } : {}),
+            connection_status: 'connected',
+            oauth_status: 'authorized',
+            last_tested_at: new Date(nowFn()).toISOString(),
+            last_error: null,
+          })
+          .eq('organization_id', organizationId);
+
+        await adminClient.from('google_calendar_sync_logs').insert({
+          organization_id: organizationId,
+          action: action === 'test_connection' ? 'test_connection' : 'list_account_calendars',
+          status: 'success',
+          details: { calendars_count: calendars.length, google_account_email: verifiedEmail },
+          actor_user_id: caller.userId,
+          actor_email: caller.userEmail || null,
         });
-      } catch {
-        // Segue limpeza local mesmo se token já tiver sido revogado externamente
+
+        return jsonResponse({
+          success: true,
+          googleAccountEmail: verifiedEmail,
+          calendarsCount: calendars.length,
+          calendars: action === 'list_account_calendars' ? calendars : undefined,
+        });
+      } catch (err) {
+        const msg = sanitizeLogErrorMessage(err, 'Falha ao validar conexão Google.');
+        const isRevoked = msg.includes('invalid_grant');
+        await adminClient
+          .from('google_calendar_integrations')
+          .update({
+            connection_status: isRevoked ? 'revoked' : 'error',
+            oauth_status: isRevoked ? 'revoked' : 'error',
+            last_tested_at: new Date(nowFn()).toISOString(),
+            last_error: msg,
+          })
+          .eq('organization_id', organizationId);
+
+        await adminClient.from('google_calendar_sync_logs').insert({
+          organization_id: organizationId,
+          action,
+          status: 'error',
+          error_message: msg,
+          actor_user_id: caller.userId,
+          actor_email: caller.userEmail || null,
+        });
+
+        return jsonResponse({ error: msg }, 400);
       }
     }
 
-    await adminClient
-      .from('google_calendar_oauth_secrets')
-      .delete()
-      .eq('organization_id', organizationId);
+    if (action === 'disconnect') {
+      const { data: secretRow } = await adminClient
+        .from('google_calendar_oauth_secrets')
+        .select('encrypted_refresh_token, encryption_iv')
+        .eq('organization_id', organizationId)
+        .maybeSingle();
 
-    await adminClient
-      .from('google_calendar_integrations')
-      .update({
-        connection_status: 'disconnected',
-        oauth_status: 'pending',
-        last_error: null,
-      })
-      .eq('organization_id', organizationId);
+      if (secretRow?.encrypted_refresh_token && secretRow?.encryption_iv && encryptionKey) {
+        try {
+          const refreshToken = await decryptAesGcm(
+            String(secretRow.encrypted_refresh_token),
+            String(secretRow.encryption_iv),
+            encryptionKey
+          );
+          await fetchImpl('https://oauth2.googleapis.com/revoke', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ token: refreshToken }).toString(),
+          });
+        } catch {
+          // Segue limpeza local mesmo se token já tiver sido revogado externamente
+        }
+      }
 
-    await adminClient.from('google_calendar_sync_logs').insert({
-      organization_id: organizationId,
-      action: 'disconnect_google_account',
-      status: 'success',
-      actor_user_id: caller.userId,
-      actor_email: caller.userEmail || null,
-    });
+      await adminClient
+        .from('google_calendar_oauth_secrets')
+        .delete()
+        .eq('organization_id', organizationId);
 
-    return jsonResponse({ success: true });
-  }
+      await adminClient
+        .from('google_calendar_integrations')
+        .update({
+          connection_status: 'disconnected',
+          oauth_status: 'pending',
+          last_error: null,
+        })
+        .eq('organization_id', organizationId);
 
-  return jsonResponse({ error: `Ação desconhecida: ${action}` }, 400);
-});
+      await adminClient.from('google_calendar_sync_logs').insert({
+        organization_id: organizationId,
+        action: 'disconnect_google_account',
+        status: 'success',
+        actor_user_id: caller.userId,
+        actor_email: caller.userEmail || null,
+      });
+
+      return jsonResponse({ success: true });
+    }
+
+    return jsonResponse({ error: `Ação desconhecida: ${action}` }, 400);
+  };
+}
+
+const denoRuntime = (globalThis as unknown as {
+  Deno?: { serve?: (handler: (req: Request) => Promise<Response> | Response) => void };
+}).Deno;
+if (denoRuntime && typeof denoRuntime.serve === 'function') {
+  denoRuntime.serve(createGoogleOAuthHandler());
+}
