@@ -6,6 +6,7 @@ import {
   Room,
   UserProfile,
   Specialty,
+  ProfessionalSpecialtyLink,
   Professional,
   Service,
   Patient,
@@ -74,6 +75,7 @@ import {
   isReservedNexclinSubdomain,
   resolveClinicWebsiteByHostname,
 } from './websiteTemplateService';
+import { mapDbSpecialtyRow } from './specialtiesCloudService';
 
 const STORAGE_KEYS = {
   PLANS: 'medsync_saas_plans',
@@ -521,6 +523,7 @@ function getStored<T>(key: string, fallback: T): T {
 
 function setStored<T>(key: string, value: T): void {
   if (typeof window === 'undefined') return;
+  runDataMigrationIfNeeded();
   try {
     localStorage.setItem(key, JSON.stringify(value));
     window.dispatchEvent(new Event('medsync_storage_update'));
@@ -1426,6 +1429,9 @@ export const StorageService = {
         serviceProfsRes,
         roomsRes,
         specialtiesRes,
+        specialtyBranchesRes,
+        profSpecialtiesRes,
+        serviceSpecialtiesRes,
         websiteRes,
         domainsRes,
       ] = await Promise.all([
@@ -1436,7 +1442,14 @@ export const StorageService = {
         supabase.from('services').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
         supabase.from('service_professionals').select('service_id, professional_id').eq('organization_id', organizationId),
         supabase.from('rooms').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
-        supabase.from('specialties').select('*').eq('organization_id', organizationId).order('name', { ascending: true }),
+        supabase
+          .from('specialties')
+          .select('*')
+          .or(`organization_id.eq.${organizationId},is_global_catalog.eq.true`)
+          .order('name', { ascending: true }),
+        supabase.from('specialty_branches').select('specialty_id, branch_id').eq('organization_id', organizationId),
+        supabase.from('professional_specialties').select('*').eq('organization_id', organizationId),
+        supabase.from('service_specialties').select('service_id, specialty_id').eq('organization_id', organizationId),
         supabase.from('websites').select('*').eq('organization_id', organizationId).limit(1).maybeSingle(),
         supabase.from('clinic_domains').select('*').eq('organization_id', organizationId).order('is_subdomain', { ascending: false }).order('created_at', { ascending: true }),
       ]);
@@ -1525,37 +1538,108 @@ export const StorageService = {
         });
       }
 
-      if (!specialtiesRes.error && Array.isArray(specialtiesRes.data)) {
-        const mappedSpecs: Specialty[] = (specialtiesRes.data as Array<Record<string, unknown>>).map((s) => ({
-          id: String(s.id),
-          organizationId: String(s.organization_id || organizationId),
-          name: String(s.name || ''),
-          councilType: (String(s.council_type || 'CRM') as Specialty['councilType']),
-          description: s.description ? String(s.description) : undefined,
-          isActive: s.is_active !== false,
-        }));
+      const specBranchMap = new Map<string, string[]>();
+      if (!specialtyBranchesRes.error && Array.isArray(specialtyBranchesRes.data)) {
+        for (const sb of specialtyBranchesRes.data as Array<Record<string, unknown>>) {
+          const sId = String(sb.specialty_id || '');
+          const bId = String(sb.branch_id || '');
+          if (!sId || !bId) continue;
+          const list = specBranchMap.get(sId) || [];
+          if (!list.includes(bId)) list.push(bId);
+          specBranchMap.set(sId, list);
+        }
+      }
+
+      let rawSpecialtiesData = specialtiesRes.data as Array<Record<string, unknown>> | null;
+      let rawSpecialtiesErr = specialtiesRes.error;
+      if (rawSpecialtiesErr && rawSpecialtiesErr.message?.includes('is_global_catalog')) {
+        const legacySpecsRes = await supabase
+          .from('specialties')
+          .select('*')
+          .eq('organization_id', organizationId)
+          .order('name', { ascending: true });
+        rawSpecialtiesData = legacySpecsRes.data as Array<Record<string, unknown>> | null;
+        rawSpecialtiesErr = legacySpecsRes.error;
+      }
+
+      let mappedSpecs: Specialty[] = [];
+      if (!rawSpecialtiesErr && Array.isArray(rawSpecialtiesData)) {
+        mappedSpecs = rawSpecialtiesData
+          .map((s) => mapDbSpecialtyRow(s, specBranchMap))
+          .filter((s) => Boolean(s.isGlobalCatalog) || s.organizationId === organizationId)
+          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
         setStored(STORAGE_KEYS.SPECIALTIES, mappedSpecs);
+      }
+      const specById = new Map(mappedSpecs.map((s) => [s.id, s]));
+
+      const profSpecRowsMap = new Map<string, Array<Record<string, unknown>>>();
+      if (!profSpecialtiesRes.error && Array.isArray(profSpecialtiesRes.data)) {
+        for (const ps of profSpecialtiesRes.data as Array<Record<string, unknown>>) {
+          const pid = String(ps.professional_id || '');
+          if (!pid) continue;
+          const cur = profSpecRowsMap.get(pid) || [];
+          cur.push(ps);
+          profSpecRowsMap.set(pid, cur);
+        }
       }
 
       if (!professionalsRes.error && Array.isArray(professionalsRes.data)) {
         const defaultBranchIds = StorageService.getBranches().map((b) => b.id);
-        const mappedProfs: Professional[] = (professionalsRes.data as Array<Record<string, unknown>>).map((p) => ({
-          id: String(p.id),
-          organizationId: String(p.organization_id || organizationId),
-          userProfileId: p.user_profile_id ? String(p.user_profile_id) : undefined,
-          fullName: String(p.full_name || ''),
-          councilNumber: String(p.council_number || ''),
-          specialtyId: String(p.specialty_id || ''),
-          branchIds: branchMap.get(String(p.id)) || defaultBranchIds,
-          phone: String(p.phone || ''),
-          email: String(p.email || ''),
-          bio: String(p.bio || ''),
-          color: String(p.color || '#0284c7'),
-          avatarUrl: p.avatar_url ? String(p.avatar_url) : undefined,
-          isActive: p.is_active !== false,
-          createdAt: p.created_at ? String(p.created_at) : undefined,
-          updatedAt: p.updated_at ? String(p.updated_at) : undefined,
-        }));
+        const mappedProfs: Professional[] = (professionalsRes.data as Array<Record<string, unknown>>).map((p) => {
+          const profId = String(p.id);
+          const rawLinks = (profSpecRowsMap.get(profId) || []).sort(
+            (a, b) => Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary))
+          );
+          const links: ProfessionalSpecialtyLink[] = rawLinks.map((row) => {
+            const sId = String(row.specialty_id || '');
+            const specObj = specById.get(sId);
+            return {
+              id: row.id ? String(row.id) : undefined,
+              organizationId: String(row.organization_id || organizationId),
+              professionalId: profId,
+              specialtyId: sId,
+              specialtyName: specObj?.name,
+              isPrimary: Boolean(row.is_primary),
+              branchScope: 'inherit',
+              isSpecialtyActive: specObj?.isActive !== false,
+              associatedAt: row.associated_at ? String(row.associated_at) : undefined,
+              updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+              updatedBy: row.updated_by ? String(row.updated_by) : undefined,
+            };
+          });
+          const legacyPrimaryId = p.specialty_id ? String(p.specialty_id) : '';
+          const specialtyIds = links.length > 0
+            ? Array.from(new Set(links.map((l) => l.specialtyId).filter(Boolean)))
+            : legacyPrimaryId
+            ? [legacyPrimaryId]
+            : [];
+          const primarySpecialtyId = specialtyIds[0] || '';
+          const specialtyNames = specialtyIds
+            .map((id) => specById.get(id)?.name || '')
+            .filter(Boolean);
+
+          return {
+            id: profId,
+            organizationId: String(p.organization_id || organizationId),
+            userProfileId: p.user_profile_id ? String(p.user_profile_id) : undefined,
+            fullName: String(p.full_name || ''),
+            councilNumber: String(p.council_number || ''),
+            specialtyId: primarySpecialtyId,
+            specialtyName: specById.get(primarySpecialtyId)?.name || specialtyNames[0],
+            specialtyIds,
+            specialtyNames,
+            professionalSpecialties: links,
+            branchIds: branchMap.get(profId) || defaultBranchIds,
+            phone: String(p.phone || ''),
+            email: String(p.email || ''),
+            bio: String(p.bio || ''),
+            color: String(p.color || '#0284c7'),
+            avatarUrl: p.avatar_url ? String(p.avatar_url) : undefined,
+            isActive: p.is_active !== false,
+            createdAt: p.created_at ? String(p.created_at) : undefined,
+            updatedAt: p.updated_at ? String(p.updated_at) : undefined,
+          };
+        });
         setStored(STORAGE_KEYS.PROFESSIONALS, mappedProfs);
       }
 
@@ -1572,10 +1656,24 @@ export const StorageService = {
             }
           }
         }
+        const srvSpecMap = new Map<string, string[]>();
+        if (!serviceSpecialtiesRes.error && Array.isArray(serviceSpecialtiesRes.data)) {
+          for (const link of serviceSpecialtiesRes.data as Array<Record<string, unknown>>) {
+            const sId = String(link.service_id || '');
+            const spId = String(link.specialty_id || '');
+            if (sId && spId) {
+              const cur = srvSpecMap.get(sId) || [];
+              if (!cur.includes(spId)) cur.push(spId);
+              srvSpecMap.set(sId, cur);
+            }
+          }
+        }
         const mappedServices: Service[] = (servicesRes.data as Array<Record<string, unknown>>).map((s) => {
           const sId = String(s.id);
           const defProfId = s.default_professional_id ? String(s.default_professional_id) : undefined;
           const linkedProfs = srvProfMap.get(sId) || (defProfId ? [defProfId] : []);
+          const legacySpecId = s.specialty_id ? String(s.specialty_id) : undefined;
+          const linkedSpecs = srvSpecMap.get(sId) || (legacySpecId ? [legacySpecId] : []);
           return {
             id: sId,
             organizationId: String(s.organization_id || organizationId),
@@ -1583,7 +1681,9 @@ export const StorageService = {
             durationMinutes: Number(s.duration_minutes || 50),
             price: Number(s.price || 0),
             description: s.description ? String(s.description) : undefined,
-            specialtyId: s.specialty_id ? String(s.specialty_id) : undefined,
+            specialtyId: linkedSpecs[0] || legacySpecId,
+            specialtyIds: linkedSpecs,
+            specialtyNames: linkedSpecs.map((id) => specById.get(id)?.name || '').filter(Boolean),
             defaultProfessionalId: defProfId,
             professionalIds: linkedProfs,
             isActive: s.is_active !== false,
@@ -2030,15 +2130,30 @@ export const StorageService = {
     setStored(STORAGE_KEYS.ROLE_PERMISSIONS, templates);
   },
 
-  // Specialties
-  getSpecialties: (organizationId?: string): Specialty[] =>
-    filterByOrganizationScope(
-      getStored<Specialty[]>(
-        STORAGE_KEYS.SPECIALTIES,
-        hasCloudBackend() ? [] : INITIAL_SPECIALTIES
-      ),
-      organizationId
-    ),
+  // Specialties (global reference catalog + private clinic specialties)
+  getSpecialties: (organizationId?: string): Specialty[] => {
+    const items = getStored<Specialty[]>(
+      STORAGE_KEYS.SPECIALTIES,
+      hasCloudBackend() ? [] : INITIAL_SPECIALTIES
+    );
+    const isVisibleToOrg = (item: Specialty, targetOrgId: string) =>
+      (Boolean(item.isGlobalCatalog) && !item.organizationId) || item.organizationId === targetOrgId;
+
+    if (organizationId !== undefined) {
+      const trimmed = organizationId.trim();
+      if (!trimmed) return [];
+      if (trimmed === 'all') return items;
+      return items.filter((item) => isVisibleToOrg(item, trimmed));
+    }
+    if (hasCloudBackend()) {
+      const cachedOrgId = getCachedOrganizationId()?.trim();
+      if (isUuidString(cachedOrgId)) {
+        return items.filter((item) => isVisibleToOrg(item, cachedOrgId));
+      }
+      return [];
+    }
+    return items;
+  },
   saveSpecialty: (specialty: Specialty): void => {
     const list = StorageService.getSpecialties();
     const index = list.findIndex(s => s.id === specialty.id);

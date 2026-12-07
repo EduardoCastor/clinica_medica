@@ -19,6 +19,7 @@ import {
   ProfessionalAvailabilityRule,
   ProfessionalTimeBlock,
   Service,
+  Specialty,
 } from '../../types';
 import { StorageService } from '../../services/storage';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
@@ -29,6 +30,11 @@ import {
   evaluateLocalSlotAvailability,
   resolveProfessionalSelectionOnServiceChange,
 } from '../../services/servicesCloudService';
+import {
+  SpecialtiesCloudService,
+  getProfessionalSpecialtyIds,
+  isSpecialtyVisibleToOrgAndBranch,
+} from '../../services/specialtiesCloudService';
 import { useTenant } from '../../contexts/TenantContext';
 import { fetchAvailableSlots, N8nAvailableSlot } from '../../services/n8nService';
 import { formatCpf, formatPhone } from '../../services/brazilianFormatters';
@@ -76,6 +82,9 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   );
   const [availabilityRules, setAvailabilityRules] = useState<ProfessionalAvailabilityRule[]>([]);
   const [timeBlocks, setTimeBlocks] = useState<ProfessionalTimeBlock[]>([]);
+  const [specialties, setSpecialties] = useState<Specialty[]>(() =>
+    StorageService.getSpecialties(organization.id)
+  );
   const rooms = StorageService.getRooms(organization.id);
 
   const defaultBranch = activeBranchId !== 'all' ? activeBranchId : branches[0]?.id || '';
@@ -83,6 +92,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   const [patientMode, setPatientMode] = useState<'existing' | 'new'>('existing');
   const [branchId, setBranchId] = useState(defaultBranch);
   const [patientId, setPatientId] = useState(patients[0]?.id || '');
+  const [specialtyFilter, setSpecialtyFilter] = useState<string>('all');
   const [professionalId, setProfessionalId] = useState(professionals[0]?.id || '');
   const [serviceId, setServiceId] = useState('');
   const [roomId, setRoomId] = useState(rooms[0]?.id || '');
@@ -128,6 +138,8 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     setPatients(latestPatients);
     setProfessionals(latestProfs);
     setAllServices(latestServices);
+    setSpecialties(StorageService.getSpecialties(organization.id));
+    setSpecialtyFilter('all');
     setCloudAppointments(StorageService.getAppointments(undefined, organization.id));
     setErrorMessage('');
 
@@ -206,8 +218,15 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       StorageService.fetchAppointmentsFromCloudDetailed(undefined, {
         organizationId: organization.id,
       }),
-    ]).then(([patRes, srvRes, schedRes, aptRes]) => {
+      SpecialtiesCloudService.fetchSpecialtiesFromCloud({
+        organizationId: organization.id,
+        includeInactive: false,
+      }),
+    ]).then(([patRes, srvRes, schedRes, aptRes, specRes]) => {
       if (cancelled) return;
+      if (specRes.specialties.length > 0) {
+        setSpecialties(specRes.specialties);
+      }
 
       const activeList = patRes.patients.filter((p) => p.isActive !== false);
       setPatients(activeList);
@@ -301,6 +320,41 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   const compatibleProfessionals = professionalMatch.compatibleProfessionals;
   const isSingleCompatibleProf = professionalMatch.isAutoSelectedSingle;
 
+  const visibleSpecialties = useMemo(
+    () =>
+      specialties.filter(
+        (s) =>
+          s.isActive !== false &&
+          isSpecialtyVisibleToOrgAndBranch(s, organization.id, branchId)
+      ),
+    [specialties, organization.id, branchId]
+  );
+
+  useEffect(() => {
+    if (specialtyFilter !== 'all' && !visibleSpecialties.some((s) => s.id === specialtyFilter)) {
+      setSpecialtyFilter('all');
+    }
+  }, [specialtyFilter, visibleSpecialties]);
+
+  const filteredCompatibleProfessionals = useMemo(() => {
+    if (specialtyFilter === 'all') return compatibleProfessionals;
+    return compatibleProfessionals.filter((p) => {
+      if (existingAppointment && existingAppointment.professionalId === p.id) return true;
+      return getProfessionalSpecialtyIds(p).includes(specialtyFilter);
+    });
+  }, [compatibleProfessionals, specialtyFilter, existingAppointment]);
+
+  const handleSelectSpecialtyFilter = (nextSpecId: string) => {
+    setSpecialtyFilter(nextSpecId);
+    if (nextSpecId === 'all') return;
+    const matching = compatibleProfessionals.filter((p) =>
+      getProfessionalSpecialtyIds(p).includes(nextSpecId)
+    );
+    if (!matching.some((p) => p.id === professionalId)) {
+      setProfessionalId(matching[0]?.id || '');
+    }
+  };
+
   const handleSelectService = (nextServiceId: string) => {
     setServiceId(nextServiceId);
     const srv = allServices.find((s) => s.id === nextServiceId);
@@ -312,7 +366,18 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
         professionalId,
         branchId
       );
-      setProfessionalId(profRes.selectedProfessionalId);
+      if (specialtyFilter !== 'all') {
+        const matching = profRes.compatibleProfessionals.filter((p) =>
+          getProfessionalSpecialtyIds(p).includes(specialtyFilter)
+        );
+        setProfessionalId(
+          matching.some((p) => p.id === professionalId)
+            ? professionalId
+            : matching[0]?.id || profRes.selectedProfessionalId
+        );
+      } else {
+        setProfessionalId(profRes.selectedProfessionalId);
+      }
     }
   };
 
@@ -709,6 +774,28 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
             )}
           </div>
 
+          {/* Filtro opcional por Especialidade Médica */}
+          {visibleSpecialties.length > 0 && (
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Filtrar Profissional por Especialidade (opcional)
+              </label>
+              <select
+                value={specialtyFilter}
+                onChange={(e) => handleSelectSpecialtyFilter(e.target.value)}
+                aria-label="Filtrar profissional por especialidade"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+              >
+                <option value="all">Todas as especialidades (sem filtro)</option>
+                {visibleSpecialties.map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    {sp.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Procedimento / Serviço (SOMENTE Nome + Duração; SEM preço/valor) & Profissional Habilitado */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -745,14 +832,22 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
               </div>
               <select
                 value={professionalId}
-                disabled={isSingleCompatibleProf && compatibleProfessionals.length === 1}
+                disabled={
+                  isSingleCompatibleProf &&
+                  compatibleProfessionals.length === 1 &&
+                  filteredCompatibleProfessionals.length <= 1
+                }
                 onChange={(e) => setProfessionalId(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
-                {compatibleProfessionals.length === 0 && (
-                  <option value="">Nenhum profissional habilitado</option>
+                {filteredCompatibleProfessionals.length === 0 && (
+                  <option value="">
+                    {specialtyFilter !== 'all'
+                      ? 'Nenhum profissional com esta especialidade para o procedimento'
+                      : 'Nenhum profissional habilitado'}
+                  </option>
                 )}
-                {compatibleProfessionals.map((pr) => (
+                {filteredCompatibleProfessionals.map((pr) => (
                   <option key={pr.id} value={pr.id}>
                     {pr.fullName} ({pr.councilNumber})
                   </option>

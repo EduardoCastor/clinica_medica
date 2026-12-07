@@ -8,6 +8,7 @@ import {
   Organization,
   Professional,
   ProfessionalGoogleCalendar,
+  ProfessionalSpecialtyLink,
   RolePermissionTemplate,
   Specialty,
   UserMenuPermissionRecord,
@@ -25,6 +26,11 @@ import {
 import { mapDbOrgRowToOrganization } from './saasCloudService';
 import { getEmailConfirmRedirectUrl, getPasswordResetRedirectUrl } from '../config/appConfig';
 import { mapProfessionalGoogleCalendarRow } from './googleCalendarService';
+import {
+  mapDbSpecialtyRow,
+  SpecialtiesCloudService,
+  validateSpecialtyAssociationIntegrity,
+} from './specialtiesCloudService';
 
 export const isUuid = (val?: string | null): val is string =>
   Boolean(
@@ -1025,8 +1031,10 @@ export const TeamCloudService = {
       const [
         branchesRes,
         specsRes,
+        specBranchesRes,
         profsRes,
         profBranchesRes,
+        profSpecsRes,
         usersRes,
         userBranchesRes,
         userMenuPermsRes,
@@ -1042,14 +1050,16 @@ export const TeamCloudService = {
         supabase
           .from('specialties')
           .select('*')
-          .eq('organization_id', orgId)
+          .or(`organization_id.eq.${orgId},is_global_catalog.eq.true`)
           .order('name', { ascending: true }),
+        supabase.from('specialty_branches').select('specialty_id, branch_id').eq('organization_id', orgId),
         supabase
           .from('professionals')
           .select('*')
           .eq('organization_id', orgId)
           .order('created_at', { ascending: true }),
         supabase.from('professional_branches').select('*').eq('organization_id', orgId),
+        supabase.from('professional_specialties').select('*').eq('organization_id', orgId),
         supabase
           .from('user_profiles')
           .select('*')
@@ -1074,17 +1084,35 @@ export const TeamCloudService = {
       ]);
 
       const branches = (branchesRes.data || []).map((r) => mapBranchRow(r as Record<string, unknown>));
-      const specialties: Specialty[] = (specsRes.data || []).map((row) => {
-        const r = row as Record<string, unknown>;
-        return {
-          id: String(r.id),
-          organizationId: String(r.organization_id),
-          name: String(r.name || ''),
-          councilType: (r.council_type as Specialty['councilType']) || 'CRM',
-          description: r.description ? String(r.description) : undefined,
-          isActive: r.is_active !== false,
-        };
-      });
+
+      const specBranchMap = new Map<string, string[]>();
+      if (!specBranchesRes.error && Array.isArray(specBranchesRes.data)) {
+        for (const sb of specBranchesRes.data as Array<Record<string, unknown>>) {
+          const sId = String(sb.specialty_id || '');
+          const bId = String(sb.branch_id || '');
+          if (!sId || !bId) continue;
+          const list = specBranchMap.get(sId) || [];
+          if (!list.includes(bId)) list.push(bId);
+          specBranchMap.set(sId, list);
+        }
+      }
+
+      let rawSpecData = specsRes.data as Array<Record<string, unknown>> | null;
+      if (specsRes.error && specsRes.error.message?.includes('is_global_catalog')) {
+        const legacySpecsRes = await supabase
+          .from('specialties')
+          .select('*')
+          .eq('organization_id', orgId)
+          .order('name', { ascending: true });
+        rawSpecData = legacySpecsRes.data as Array<Record<string, unknown>> | null;
+      }
+
+      const specialties: Specialty[] = (rawSpecData || [])
+        .map((row) => mapDbSpecialtyRow(row, specBranchMap))
+        .filter((s) => Boolean(s.isGlobalCatalog) || s.organizationId === orgId)
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+
+      const specById = new Map(specialties.map((s) => [s.id, s]));
 
       const profGoogleMap = new Map<string, ProfessionalGoogleCalendar>();
       if (!profGoogleCalsRes.error && Array.isArray(profGoogleCalsRes.data)) {
@@ -1097,13 +1125,51 @@ export const TeamCloudService = {
       }
 
       const profBranchRows = (profBranchesRes.data || []) as Array<Record<string, unknown>>;
+      const profSpecRows = (!profSpecsRes.error && Array.isArray(profSpecsRes.data)
+        ? profSpecsRes.data
+        : []) as Array<Record<string, unknown>>;
+
       const professionals: Professional[] = (profsRes.data || []).map((row) => {
         const r = row as Record<string, unknown>;
         const profId = String(r.id);
         const linkedBranchIds = profBranchRows
           .filter((pb) => String(pb.professional_id) === profId)
           .map((pb) => String(pb.branch_id));
-        const spec = specialties.find((s) => s.id === String(r.specialty_id || ''));
+
+        const rawLinks = profSpecRows
+          .filter((ps) => String(ps.professional_id) === profId)
+          .sort((a, b) => Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary)));
+
+        const links: ProfessionalSpecialtyLink[] = rawLinks.map((l) => {
+          const sId = String(l.specialty_id || '');
+          const specObj = specById.get(sId);
+          return {
+            id: l.id ? String(l.id) : undefined,
+            organizationId: String(l.organization_id || orgId),
+            professionalId: profId,
+            specialtyId: sId,
+            specialtyName: specObj?.name,
+            isPrimary: Boolean(l.is_primary),
+            branchScope: 'inherit',
+            isSpecialtyActive: specObj?.isActive !== false,
+            associatedAt: l.associated_at ? String(l.associated_at) : undefined,
+            updatedAt: l.updated_at ? String(l.updated_at) : undefined,
+            updatedBy: l.updated_by ? String(l.updated_by) : undefined,
+          };
+        });
+
+        const legacyPrimaryId = r.specialty_id ? String(r.specialty_id) : '';
+        const specialtyIds =
+          links.length > 0
+            ? Array.from(new Set(links.map((l) => l.specialtyId).filter(Boolean)))
+            : legacyPrimaryId
+            ? [legacyPrimaryId]
+            : [];
+        const primarySpecId = specialtyIds[0] || '';
+        const primarySpec = specById.get(primarySpecId);
+        const specialtyNames = specialtyIds
+          .map((id) => specById.get(id)?.name || '')
+          .filter(Boolean);
 
         return {
           id: profId,
@@ -1111,8 +1177,11 @@ export const TeamCloudService = {
           userProfileId: r.user_profile_id ? String(r.user_profile_id) : undefined,
           fullName: String(r.full_name || ''),
           councilNumber: String(r.council_number || ''),
-          specialtyId: String(r.specialty_id || specialties[0]?.id || ''),
-          specialtyName: spec?.name,
+          specialtyId: primarySpecId,
+          specialtyName: primarySpec?.name || specialtyNames[0],
+          specialtyIds,
+          specialtyNames,
+          professionalSpecialties: links,
           branchIds:
             linkedBranchIds.length > 0
               ? linkedBranchIds
@@ -1207,7 +1276,8 @@ export const TeamCloudService = {
     userProfileId?: string;
     fullName: string;
     councilNumber: string;
-    specialtyId: string;
+    specialtyId?: string;
+    specialtyIds?: string[];
     specialtyName?: string;
     branchIds: string[];
     phone: string;
@@ -1249,8 +1319,68 @@ export const TeamCloudService = {
       };
     }
 
-    const resolvedSpecId = isUuid(input.specialtyId) ? input.specialtyId : null;
+    const requestedSpecIds = Array.from(
+      new Set(
+        (Array.isArray(input.specialtyIds)
+          ? input.specialtyIds
+          : input.specialtyId
+          ? [input.specialtyId]
+          : []
+        ).filter(isUuid)
+      )
+    );
     const validBranchIds = input.branchIds.filter(isUuid);
+
+    let catalogSpecialties: Specialty[] = [];
+    if (requestedSpecIds.length > 0) {
+      const catalogRes = await SpecialtiesCloudService.fetchSpecialtiesFromCloud({
+        organizationId: orgId,
+        includeInactive: true,
+      });
+      catalogSpecialties = catalogRes.specialties;
+      const catalogMap = new Map(catalogSpecialties.map((s) => [s.id, s]));
+
+      let existingSpecSet = new Set<string>();
+      if (isUuid(input.id)) {
+        const { data: existingSpecRows } = await supabase
+          .from('professional_specialties')
+          .select('specialty_id')
+          .eq('organization_id', orgId)
+          .eq('professional_id', input.id);
+        existingSpecSet = new Set(
+          ((existingSpecRows || []) as Array<Record<string, unknown>>).map((r) =>
+            String(r.specialty_id)
+          )
+        );
+        if (existingSpecSet.size === 0 && isUuid(input.specialtyId)) {
+          const { data: legacyProfRow } = await supabase
+            .from('professionals')
+            .select('specialty_id')
+            .eq('id', input.id)
+            .maybeSingle();
+          if (legacyProfRow?.specialty_id) {
+            existingSpecSet.add(String(legacyProfRow.specialty_id));
+          }
+        }
+      }
+
+      for (const specId of requestedSpecIds) {
+        const spec = catalogMap.get(specId);
+        if (spec) {
+          const integrity = validateSpecialtyAssociationIntegrity({
+            specialty: spec,
+            organizationId: orgId,
+            targetBranchIds: validBranchIds,
+            isNewAssociation: !existingSpecSet.has(specId),
+          });
+          if (!integrity.valid) {
+            return { success: false, error: integrity.reason };
+          }
+        }
+      }
+    }
+
+    const resolvedSpecId = requestedSpecIds[0] || (isUuid(input.specialtyId) ? input.specialtyId : null);
 
     const dbPayload = {
       organization_id: orgId,
@@ -1323,14 +1453,43 @@ export const TeamCloudService = {
         }
       }
 
+      // Sincronizar múltiplas especialidades médicas (professional_specialties M:N)
+      let links: ProfessionalSpecialtyLink[] = [];
+      let primarySpecId = resolvedSpecId || '';
+      if (Array.isArray(input.specialtyIds) || requestedSpecIds.length > 0) {
+        const specSync = await SpecialtiesCloudService.syncProfessionalSpecialtiesInCloud({
+          organizationId: orgId,
+          professionalId: profId,
+          specialtyIds: requestedSpecIds,
+          professionalBranchIds: validBranchIds,
+          availableSpecialties: catalogSpecialties,
+        });
+        if (!specSync.success) {
+          return {
+            success: false,
+            error: specSync.error || 'Erro ao vincular especialidades do profissional.',
+          };
+        }
+        links = specSync.links;
+        primarySpecId = specSync.primarySpecialtyId || '';
+      }
+
+      const catalogMap = new Map(catalogSpecialties.map((s) => [s.id, s]));
+      const specialtyNames = requestedSpecIds
+        .map((id) => catalogMap.get(id)?.name || '')
+        .filter(Boolean);
+
       const professional: Professional = {
         id: profId,
         organizationId: orgId,
         userProfileId: savedRow.user_profile_id ? String(savedRow.user_profile_id) : undefined,
         fullName: String(savedRow.full_name),
         councilNumber: String(savedRow.council_number),
-        specialtyId: String(savedRow.specialty_id || input.specialtyId),
-        specialtyName: input.specialtyName,
+        specialtyId: primarySpecId,
+        specialtyName: catalogMap.get(primarySpecId)?.name || input.specialtyName,
+        specialtyIds: requestedSpecIds,
+        specialtyNames,
+        professionalSpecialties: links,
         branchIds: validBranchIds,
         phone: String(savedRow.phone || ''),
         email: String(savedRow.email || ''),

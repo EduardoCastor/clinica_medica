@@ -14,6 +14,7 @@ import {
   Clock,
   PanelLeftClose,
   PanelLeftOpen,
+  Stethoscope,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -26,6 +27,7 @@ export type ClinicTab =
   | 'dashboard'
   | 'appointments'
   | 'services'
+  | 'specialties'
   | 'call_panel'
   | 'patients'
   | 'medical_records'
@@ -96,6 +98,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Procedimentos e Serviços',
       icon: <ClipboardList className="w-4 h-4 shrink-0" />,
       visible: canViewMenu('services'),
+    },
+    {
+      id: 'specialties',
+      label: 'Especialidades Médicas',
+      icon: <Stethoscope className="w-4 h-4 shrink-0" />,
+      visible: canViewMenu('specialties'),
     },
     {
       id: 'call_panel',

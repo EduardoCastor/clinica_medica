@@ -21,6 +21,7 @@ import {
   ProfessionalAvailabilityRule,
   ProfessionalTimeBlock,
   Service,
+  Specialty,
 } from '../../types';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
@@ -34,6 +35,8 @@ import {
   formatDurationLabel,
   parseBrlPriceInput,
 } from '../../services/servicesCloudService';
+import { SpecialtiesCloudService } from '../../services/specialtiesCloudService';
+import { SpecialtyMultiSelector } from '../../components/SpecialtyMultiSelector';
 import { toLocalDateTimeInputValue } from '../../services/pepClinicalUtils';
 
 export const ServicesModule: React.FC = () => {
@@ -51,6 +54,9 @@ export const ServicesModule: React.FC = () => {
   );
   const [availabilityRules, setAvailabilityRules] = useState<ProfessionalAvailabilityRule[]>([]);
   const [timeBlocks, setTimeBlocks] = useState<ProfessionalTimeBlock[]>([]);
+  const [specialties, setSpecialties] = useState<Specialty[]>(() =>
+    StorageService.getSpecialties(organization.id)
+  );
 
   const [isLoading, setIsLoading] = useState(false);
   const [bannerError, setBannerError] = useState('');
@@ -60,6 +66,7 @@ export const ServicesModule: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [profFilter, setProfFilter] = useState<string>('all');
+  const [specialtyFilter, setSpecialtyFilter] = useState<string>('all');
 
   // Create / Edit Procedure Modal
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -69,6 +76,7 @@ export const ServicesModule: React.FC = () => {
   const [durationInput, setDurationInput] = useState<number>(30);
   const [priceInput, setPriceInput] = useState('350,00');
   const [selectedProfIds, setSelectedProfIds] = useState<string[]>([]);
+  const [selectedSpecialtyIds, setSelectedSpecialtyIds] = useState<string[]>([]);
   const [isActiveInput, setIsActiveInput] = useState(true);
   const [formError, setFormError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -107,7 +115,7 @@ export const ServicesModule: React.FC = () => {
         prev && latestProfs.some((p) => p.id === prev) ? prev : latestProfs[0]?.id || ''
       );
 
-      const [srvRes, schedRes] = await Promise.all([
+      const [srvRes, schedRes, specRes] = await Promise.all([
         ServicesCloudService.fetchServicesWithProfessionalsFromCloud({
           organizationId: organization.id,
           includeInactive: true,
@@ -115,8 +123,14 @@ export const ServicesModule: React.FC = () => {
         ServicesCloudService.fetchAvailabilityAndBlocksFromCloud({
           organizationId: organization.id,
         }),
+        SpecialtiesCloudService.fetchSpecialtiesFromCloud({
+          organizationId: organization.id,
+          branchId: activeBranchId,
+          includeInactive: true,
+        }),
       ]);
 
+      setSpecialties(specRes.specialties);
       if (srvRes.error) {
         setBannerError(srvRes.error);
       } else {
@@ -131,7 +145,7 @@ export const ServicesModule: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [organization.id]);
+  }, [organization.id, activeBranchId]);
 
   useEffect(() => {
     void loadData();
@@ -145,6 +159,14 @@ export const ServicesModule: React.FC = () => {
     return map;
   }, [professionals]);
 
+  const specNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const sp of specialties) {
+      map.set(sp.id, sp.name);
+    }
+    return map;
+  }, [specialties]);
+
   const filteredServices = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return services.filter((srv) => {
@@ -154,14 +176,22 @@ export const ServicesModule: React.FC = () => {
         const linked = srv.professionalIds || [];
         if (linked.length > 0 && !linked.includes(profFilter)) return false;
       }
+      if (specialtyFilter !== 'all') {
+        const linkedSpecs = srv.specialtyIds || (srv.specialtyId ? [srv.specialtyId] : []);
+        if (!linkedSpecs.includes(specialtyFilter)) return false;
+      }
       if (q) {
         const matchName = srv.name.toLowerCase().includes(q);
         const matchDesc = (srv.description || '').toLowerCase().includes(q);
-        if (!matchName && !matchDesc) return false;
+        const linkedSpecNames = (srv.specialtyIds || (srv.specialtyId ? [srv.specialtyId] : []))
+          .map((id) => specNameById.get(id) || '')
+          .filter(Boolean);
+        const matchSpec = linkedSpecNames.some((n) => n.toLowerCase().includes(q));
+        if (!matchName && !matchDesc && !matchSpec) return false;
       }
       return true;
     });
-  }, [services, searchTerm, statusFilter, profFilter]);
+  }, [services, searchTerm, statusFilter, profFilter, specialtyFilter, specNameById]);
 
   const stats = useMemo(() => {
     const activeCount = services.filter((s) => s.isActive !== false).length;
@@ -189,6 +219,7 @@ export const ServicesModule: React.FC = () => {
     setDurationInput(30);
     setPriceInput('350,00');
     setSelectedProfIds(professionals.length === 1 ? [professionals[0].id] : []);
+    setSelectedSpecialtyIds([]);
     setIsActiveInput(true);
     setFormError('');
     setIsFormOpen(true);
@@ -206,6 +237,9 @@ export const ServicesModule: React.FC = () => {
       })
     );
     setSelectedProfIds(srv.professionalIds || (srv.defaultProfessionalId ? [srv.defaultProfessionalId] : []));
+    setSelectedSpecialtyIds(
+      srv.specialtyIds || (srv.specialtyId ? [srv.specialtyId] : [])
+    );
     setIsActiveInput(srv.isActive !== false);
     setFormError('');
     setIsFormOpen(true);
@@ -243,6 +277,7 @@ export const ServicesModule: React.FC = () => {
         durationMinutes: durationInput,
         price: priceRes.value,
         professionalIds: selectedProfIds,
+        specialtyIds: selectedSpecialtyIds,
         isActive: isActiveInput,
       });
 
@@ -581,6 +616,22 @@ export const ServicesModule: React.FC = () => {
                 </option>
               ))}
             </select>
+
+            <select
+              value={specialtyFilter}
+              onChange={(e) => setSpecialtyFilter(e.target.value)}
+              aria-label="Filtrar por especialidade"
+              className="px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+            >
+              <option value="all">Todas as especialidades</option>
+              {specialties
+                .filter((s) => s.isActive !== false)
+                .map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    {sp.name}
+                  </option>
+                ))}
+            </select>
           </div>
 
           {/* Procedures Table */}
@@ -630,6 +681,18 @@ export const ServicesModule: React.FC = () => {
                                 {srv.description}
                               </span>
                             )}
+                            {(() => {
+                              const specNames = (
+                                srv.specialtyIds || (srv.specialtyId ? [srv.specialtyId] : [])
+                              )
+                                .map((id) => specNameById.get(id) || '')
+                                .filter(Boolean);
+                              return specNames.length > 0 ? (
+                                <span className="text-[10px] font-medium text-sky-700 mt-1 block">
+                                  Especialidade: {specNames.join(', ')}
+                                </span>
+                              ) : null;
+                            })()}
                           </td>
                           <td className="py-3 px-3 whitespace-nowrap font-semibold text-slate-700 tabular-nums">
                             <span className="inline-flex items-center gap-1">
@@ -1120,6 +1183,27 @@ export const ServicesModule: React.FC = () => {
                     Utilizado exclusivamente no catálogo e módulo financeiro (oculto na tela de agendamento).
                   </span>
                 </div>
+              </div>
+
+              {/* Especialidades Médicas Relacionadas (opcional) */}
+              <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+                <SpecialtyMultiSelector
+                  label="Especialidades Relacionadas (opcional)"
+                  helperText="Opcional para organização e filtros. Os profissionais habilitados abaixo continuam definindo quem pode executar o procedimento."
+                  specialties={specialties}
+                  selectedIds={selectedSpecialtyIds}
+                  onChange={setSelectedSpecialtyIds}
+                  organizationId={organization.id}
+                  targetBranchIds={activeBranchId !== 'all' ? [activeBranchId] : []}
+                  existingLinkedIds={
+                    editingService?.specialtyIds ||
+                    (editingService?.specialtyId ? [editingService.specialtyId] : [])
+                  }
+                  enforceBranchOverlap={false}
+                  showPrimaryBadge={false}
+                  allowEmpty={true}
+                  emptyPlaceholder="Opcional — nenhuma especialidade associada"
+                />
               </div>
 
               {/* Profissionais Habilitados (N:N) */}

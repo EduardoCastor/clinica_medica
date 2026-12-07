@@ -513,13 +513,26 @@ export const ServicesCloudService = {
       }
       let query = supabase
         .from('services')
-        .select('*, service_professionals (professional_id)')
+        .select('*, service_professionals (professional_id), service_specialties (specialty_id)')
         .eq('organization_id', orgId)
         .order('name', { ascending: true });
 
       if (!params?.includeInactive) query = query.eq('is_active', true);
 
       let { data, error } = await query;
+
+      if (error) {
+        // Fallback caso service_specialties ainda não exista no ambiente
+        let fallbackQuery = supabase
+          .from('services')
+          .select('*, service_professionals (professional_id)')
+          .eq('organization_id', orgId)
+          .order('name', { ascending: true });
+        if (!params?.includeInactive) fallbackQuery = fallbackQuery.eq('is_active', true);
+        const fallbackRes = await fallbackQuery;
+        data = fallbackRes.data;
+        error = fallbackRes.error;
+      }
 
       if (error) {
         // Fallback caso a tabela relacional service_professionals ainda não exista no ambiente
@@ -541,6 +554,10 @@ export const ServicesCloudService = {
         };
       }
 
+      const cachedSpecMap = new Map(
+        StorageService.getSpecialties(orgId).map((sp) => [sp.id, sp.name])
+      );
+
       const mapped: Service[] = ((data || []) as Array<Record<string, unknown>>).map((row) => {
         const rawLinks = Array.isArray(row.service_professionals)
           ? (row.service_professionals as Array<Record<string, unknown>>)
@@ -559,6 +576,21 @@ export const ServicesCloudService = {
           linkedIds.push(defaultProfId);
         }
 
+        const rawSpecLinks = Array.isArray(row.service_specialties)
+          ? (row.service_specialties as Array<Record<string, unknown>>)
+          : [];
+        const linkedSpecIds = Array.from(
+          new Set(
+            rawSpecLinks
+              .map((l) => (l.specialty_id ? String(l.specialty_id) : ''))
+              .filter(Boolean)
+          )
+        );
+        const legacySpecId = row.specialty_id ? String(row.specialty_id) : undefined;
+        if (legacySpecId && linkedSpecIds.length === 0) {
+          linkedSpecIds.push(legacySpecId);
+        }
+
         return {
           id: String(row.id),
           organizationId: String(row.organization_id || orgId || ''),
@@ -566,7 +598,9 @@ export const ServicesCloudService = {
           durationMinutes: Number(row.duration_minutes || 30),
           price: Number(row.price || 0),
           description: row.description ? String(row.description) : undefined,
-          specialtyId: row.specialty_id ? String(row.specialty_id) : undefined,
+          specialtyId: linkedSpecIds[0] || legacySpecId,
+          specialtyIds: linkedSpecIds,
+          specialtyNames: linkedSpecIds.map((id) => cachedSpecMap.get(id) || '').filter(Boolean),
           defaultProfessionalId: defaultProfId,
           professionalIds: linkedIds,
           isActive: row.is_active !== false,
@@ -593,6 +627,7 @@ export const ServicesCloudService = {
     durationMinutes: number;
     price: number;
     professionalIds: string[];
+    specialtyIds?: string[];
     isActive: boolean;
   }): Promise<{ success: boolean; service?: Service; error?: string }> => {
     const supabase = getSupabase();
@@ -620,6 +655,10 @@ export const ServicesCloudService = {
     }
 
     const validProfIds = Array.from(new Set((input.professionalIds || []).filter(isServiceUuid)));
+    const hasExplicitSpecialties = Array.isArray(input.specialtyIds);
+    const validSpecIds = hasExplicitSpecialties
+      ? Array.from(new Set((input.specialtyIds || []).filter(isServiceUuid)))
+      : [];
 
     try {
       const orgId = await resolveOrgUuid(input.organizationId);
@@ -637,6 +676,9 @@ export const ServicesCloudService = {
         is_active: Boolean(input.isActive),
         updated_at: new Date().toISOString(),
       };
+      if (hasExplicitSpecialties) {
+        payload.specialty_id = validSpecIds[0] || null;
+      }
 
       const isUpdate = isServiceUuid(input.id);
       let savedRow: Record<string, unknown> | null = null;
@@ -706,6 +748,47 @@ export const ServicesCloudService = {
         }
       }
 
+      // Sincroniza especialidades opcionais relacionadas ao procedimento (service_specialties)
+      if (hasExplicitSpecialties) {
+        const { error: delSpecErr } = await supabase
+          .from('service_specialties')
+          .delete()
+          .eq('service_id', serviceId)
+          .eq('organization_id', orgId);
+
+        if (delSpecErr && !delSpecErr.message?.includes('does not exist')) {
+          return {
+            success: false,
+            error: translateSchedulingErrorMessage(delSpecErr.message, delSpecErr.code),
+          };
+        }
+
+        if (validSpecIds.length > 0 && !delSpecErr?.message?.includes('does not exist')) {
+          const { error: insSpecErr } = await supabase.from('service_specialties').insert(
+            validSpecIds.map((spId) => ({
+              organization_id: orgId,
+              service_id: serviceId,
+              specialty_id: spId,
+            }))
+          );
+          if (insSpecErr && !insSpecErr.message?.includes('does not exist')) {
+            return {
+              success: false,
+              error: translateSchedulingErrorMessage(insSpecErr.message, insSpecErr.code),
+            };
+          }
+        }
+      }
+
+      const cachedSpecMap = new Map(
+        StorageService.getSpecialties(orgId).map((sp) => [sp.id, sp.name])
+      );
+      const finalSpecIds = hasExplicitSpecialties
+        ? validSpecIds
+        : savedRow.specialty_id
+        ? [String(savedRow.specialty_id)]
+        : [];
+
       const mapped: Service = {
         id: serviceId,
         organizationId: orgId,
@@ -713,7 +796,9 @@ export const ServicesCloudService = {
         description: savedRow.description ? String(savedRow.description) : undefined,
         durationMinutes: Number(savedRow.duration_minutes || safeDuration),
         price: Number(savedRow.price ?? safePrice),
-        specialtyId: savedRow.specialty_id ? String(savedRow.specialty_id) : undefined,
+        specialtyId: finalSpecIds[0] || undefined,
+        specialtyIds: finalSpecIds,
+        specialtyNames: finalSpecIds.map((id) => cachedSpecMap.get(id) || '').filter(Boolean),
         defaultProfessionalId: validProfIds[0] || undefined,
         professionalIds: validProfIds,
         isActive: savedRow.is_active !== false,

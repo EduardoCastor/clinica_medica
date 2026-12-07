@@ -339,6 +339,7 @@ export type MenuKey =
   | 'dashboard'
   | 'appointments'
   | 'services'
+  | 'specialties'
   | 'call_panel'
   | 'patients'
   | 'medical_records'
@@ -383,13 +384,39 @@ export interface UserProfile {
   emailConfirmedAt?: string;
 }
 
+export type SpecialtyClassification = 'specialty' | 'practice_area' | 'custom';
+export type SpecialtyBranchScope = 'all_branches' | 'specific_branches';
+
 export interface Specialty {
   id: string;
-  organizationId: string;
+  organizationId: string | null;
+  code?: string;
   name: string;
+  category?: string;
+  classification?: SpecialtyClassification;
   councilType: 'CRM' | 'CREFITO' | 'CRN' | 'CRP';
   description?: string;
+  isGlobalCatalog?: boolean;
+  branchScope?: SpecialtyBranchScope;
+  branchIds?: string[];
   isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ProfessionalSpecialtyLink {
+  id?: string;
+  organizationId: string;
+  professionalId: string;
+  specialtyId: string;
+  specialtyName?: string;
+  isPrimary: boolean;
+  branchScope?: 'inherit' | 'specific_branches';
+  branchIds?: string[];
+  isSpecialtyActive?: boolean;
+  associatedAt?: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface Professional {
@@ -400,6 +427,9 @@ export interface Professional {
   councilNumber: string; // ex: CRM 82.910/SP
   specialtyId: string;
   specialtyName?: string;
+  specialtyIds?: string[];
+  specialtyNames?: string[];
+  professionalSpecialties?: ProfessionalSpecialtyLink[];
   branchIds: string[];
   phone: string;
   email: string;
@@ -420,6 +450,8 @@ export interface Service {
   price: number;
   description?: string;
   specialtyId?: string;
+  specialtyIds?: string[];
+  specialtyNames?: string[];
   defaultProfessionalId?: string;
   professionalIds?: string[];
   isActive: boolean;

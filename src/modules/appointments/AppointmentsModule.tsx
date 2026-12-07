@@ -30,10 +30,16 @@ import {
   Patient,
   Professional,
   Service,
+  Specialty,
 } from '../../types';
 import { StorageService } from '../../services/storage';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { FinancialCloudService } from '../../services/financialCloudService';
+import {
+  SpecialtiesCloudService,
+  getProfessionalSpecialtyIds,
+  isSpecialtyVisibleToOrgAndBranch,
+} from '../../services/specialtiesCloudService';
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { getSupabase } from '../../services/supabaseClient';
@@ -213,6 +219,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
   const [referenceDate, setReferenceDate] = useState<string>(todayYmd);
   const [viewMode, setViewMode] = useState<ViewPeriodMode>('all');
   const [selectedProfessional, setSelectedProfessional] = useState<string>('all');
+  const [selectedSpecialty, setSelectedSpecialty] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -249,6 +256,9 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
   const [billedAppointmentIds, setBilledAppointmentIds] = useState<Set<string>>(new Set());
   const [financialCategories, setFinancialCategories] = useState<FinancialCategory[]>([]);
   const [clinicServices, setClinicServices] = useState<Service[]>([]);
+  const [specialties, setSpecialties] = useState<Specialty[]>(() =>
+    isUuid(organization.id) ? StorageService.getSpecialties(organization.id) : []
+  );
   const [clinicPatients, setClinicPatients] = useState<Patient[]>([]);
   const [inactivePatientIds, setInactivePatientIds] = useState<Set<string>>(new Set());
 
@@ -281,30 +291,61 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
     );
   }, [professionals, organization.id, shouldFilterByBranch, effectiveBranchId]);
 
+  const visibleSpecialties = useMemo(() => {
+    if (!isUuid(organization.id)) return [];
+    return specialties.filter(
+      (s) =>
+        s.isActive !== false &&
+        isSpecialtyVisibleToOrgAndBranch(
+          s,
+          organization.id,
+          shouldFilterByBranch ? effectiveBranchId : undefined
+        )
+    );
+  }, [specialties, organization.id, shouldFilterByBranch, effectiveBranchId]);
+
+  const specialtyScopedProfessionals = useMemo(() => {
+    if (selectedSpecialty === 'all') return scopedProfessionals;
+    return scopedProfessionals.filter((p) =>
+      getProfessionalSpecialtyIds(p).includes(selectedSpecialty)
+    );
+  }, [scopedProfessionals, selectedSpecialty]);
+
   // Reset imediato de estado em memória quando a clínica ativa muda
   useEffect(() => {
     setAppointments([]);
     setClinicPatients([]);
     setClinicServices([]);
+    setSpecialties(isUuid(organization.id) ? StorageService.getSpecialties(organization.id) : []);
     setInactivePatientIds(new Set());
     setBilledAppointmentIds(new Set());
     setFinancialCategories([]);
     setSyncError(null);
     setSelectedProfessional('all');
+    setSelectedSpecialty('all');
     setSelectedStatus('all');
     setSearchQuery('');
     setProfessionals(isUuid(organization.id) ? StorageService.getProfessionals(organization.id) : []);
   }, [organization.id]);
 
-  // Garante que o filtro de profissional permaneça válido para a clínica/filial atual
+  // Garante que os filtros de profissional e especialidade permaneçam válidos para a clínica/filial atual
+  useEffect(() => {
+    if (
+      selectedSpecialty !== 'all' &&
+      !visibleSpecialties.some((s) => s.id === selectedSpecialty)
+    ) {
+      setSelectedSpecialty('all');
+    }
+  }, [selectedSpecialty, visibleSpecialties]);
+
   useEffect(() => {
     if (
       selectedProfessional !== 'all' &&
-      !scopedProfessionals.some((p) => p.id === selectedProfessional)
+      !specialtyScopedProfessionals.some((p) => p.id === selectedProfessional)
     ) {
       setSelectedProfessional('all');
     }
-  }, [selectedProfessional, scopedProfessionals]);
+  }, [selectedProfessional, specialtyScopedProfessionals]);
 
   const loadBillingMetadata = useCallback(async () => {
     if (!canSeeFinancialStatus || !isUuid(organization.id)) return;
@@ -333,7 +374,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
       }
 
       if (!silent) setIsSyncing(true);
-      const [res, patRes] = await Promise.all([
+      const [res, patRes, specRes] = await Promise.all([
         StorageService.fetchAppointmentsFromCloudDetailed(undefined, {
           organizationId: organization.id,
           branchId: shouldFilterByBranch ? effectiveBranchId : undefined,
@@ -342,7 +383,12 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
           includeInactive: true,
           organizationId: organization.id,
         }).catch(() => ({ patients: [] as Patient[] })),
+        SpecialtiesCloudService.fetchSpecialtiesFromCloud({
+          organizationId: organization.id,
+          includeInactive: false,
+        }).catch(() => ({ specialties: StorageService.getSpecialties(organization.id) })),
       ]);
+      setSpecialties(specRes.specialties);
       setSyncError(res.error || null);
 
       const inactiveSet = new Set<string>();
@@ -620,6 +666,24 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
         if (aptLocalDate.slice(0, 7) !== referenceDate.slice(0, 7)) return false;
       }
 
+      if (selectedSpecialty !== 'all') {
+        const prof = professionals.find((p) => p.id === apt.professionalId);
+        const srv =
+          clinicServices.find((s) => s.id === apt.serviceId) ||
+          StorageService.getServices(organization.id).find((s) => s.id === apt.serviceId);
+        const matchesProfSpec = prof
+          ? getProfessionalSpecialtyIds(prof).includes(selectedSpecialty)
+          : false;
+        const matchesSrvSpec = srv
+          ? (srv.specialtyIds || (srv.specialtyId ? [srv.specialtyId] : [])).includes(
+              selectedSpecialty
+            )
+          : false;
+        if (!matchesProfSpec && !matchesSrvSpec) {
+          return false;
+        }
+      }
+
       if (selectedProfessional !== 'all' && apt.professionalId !== selectedProfessional) {
         return false;
       }
@@ -864,6 +928,22 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
             </select>
           )}
 
+          {visibleSpecialties.length > 0 && (
+            <select
+              aria-label="Filtrar por Especialidade"
+              value={selectedSpecialty}
+              onChange={(e) => setSelectedSpecialty(e.target.value)}
+              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-xl bg-white text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
+            >
+              <option value="all">Todas as Especialidades</option>
+              {visibleSpecialties.map((sp) => (
+                <option key={sp.id} value={sp.id}>
+                  {sp.name}
+                </option>
+              ))}
+            </select>
+          )}
+
           <select
             aria-label="Filtrar por Profissional"
             value={selectedProfessional}
@@ -871,11 +951,11 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
             className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-xl bg-white text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
           >
             <option value="all">
-              {scopedProfessionals.length > 1
-                ? `Todos os Profissionais (${scopedProfessionals.length})`
+              {specialtyScopedProfessionals.length > 1
+                ? `Todos os Profissionais (${specialtyScopedProfessionals.length})`
                 : 'Todos os Profissionais'}
             </option>
-            {scopedProfessionals.map((p) => (
+            {specialtyScopedProfessionals.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.fullName}
               </option>

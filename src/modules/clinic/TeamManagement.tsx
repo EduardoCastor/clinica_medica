@@ -57,6 +57,11 @@ import {
   sanitizePermissionsForActor,
 } from '../../services/rbacConfig';
 import { TeamCloudService, isUuid } from '../../services/teamCloudService';
+import { SpecialtyMultiSelector } from '../../components/SpecialtyMultiSelector';
+import {
+  getProfessionalSpecialtyIds,
+  getProfessionalSpecialtyNames,
+} from '../../services/specialtiesCloudService';
 
 type TeamTab =
   | 'overview'
@@ -121,7 +126,8 @@ export const TeamManagement: React.FC = () => {
   const [editingProfId, setEditingProfId] = useState<string | null>(null);
   const [profName, setProfName] = useState('');
   const [profCouncil, setProfCouncil] = useState('');
-  const [profSpecialtyId, setProfSpecialtyId] = useState('');
+  const [profSpecialtyIds, setProfSpecialtyIds] = useState<string[]>([]);
+  const [editingProfInitialSpecIds, setEditingProfInitialSpecIds] = useState<string[]>([]);
   const [profPhone, setProfPhone] = useState('');
   const [profEmail, setProfEmail] = useState('');
   const [profBio, setProfBio] = useState('');
@@ -258,11 +264,13 @@ export const TeamManagement: React.FC = () => {
   const filteredProfessionals = useMemo(() => {
     return professionals.filter((p) => {
       const q = profSearch.trim().toLowerCase();
+      const specNames = getProfessionalSpecialtyNames(p, specialties);
       const matchesQ =
         !q ||
         p.fullName.toLowerCase().includes(q) ||
         p.councilNumber.toLowerCase().includes(q) ||
         (p.specialtyName || '').toLowerCase().includes(q) ||
+        specNames.some((n) => n.toLowerCase().includes(q)) ||
         p.email.toLowerCase().includes(q);
       const matchesBranch =
         profBranchFilter === 'all' || p.branchIds.includes(profBranchFilter);
@@ -271,7 +279,7 @@ export const TeamManagement: React.FC = () => {
         (profStatusFilter === 'active' ? p.isActive !== false : p.isActive === false);
       return matchesQ && matchesBranch && matchesStatus;
     });
-  }, [professionals, profSearch, profBranchFilter, profStatusFilter]);
+  }, [professionals, profSearch, profBranchFilter, profStatusFilter, specialties]);
 
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
@@ -311,7 +319,8 @@ export const TeamManagement: React.FC = () => {
     setEditingProfId(null);
     setProfName('');
     setProfCouncil('');
-    setProfSpecialtyId(specialties[0]?.id || '');
+    setProfSpecialtyIds([]);
+    setEditingProfInitialSpecIds([]);
     setProfPhone('');
     setProfEmail('');
     setProfBio('');
@@ -393,10 +402,12 @@ export const TeamManagement: React.FC = () => {
 
   const openEditProfessionalModal = (prof: Professional) => {
     clearFeedback();
+    const initialSpecIds = getProfessionalSpecialtyIds(prof);
     setEditingProfId(prof.id);
     setProfName(prof.fullName);
     setProfCouncil(prof.councilNumber);
-    setProfSpecialtyId(prof.specialtyId || specialties[0]?.id || '');
+    setProfSpecialtyIds(initialSpecIds);
+    setEditingProfInitialSpecIds(initialSpecIds);
     setProfPhone(prof.phone);
     setProfEmail(prof.email);
     setProfBio(prof.bio);
@@ -421,7 +432,11 @@ export const TeamManagement: React.FC = () => {
       return;
     }
 
-    const spec = specialties.find((s) => s.id === profSpecialtyId);
+    const primarySpecId = profSpecialtyIds[0] || '';
+    const primarySpec = specialties.find((s) => s.id === primarySpecId);
+    const specNames = profSpecialtyIds
+      .map((id) => specialties.find((s) => s.id === id)?.name || '')
+      .filter(Boolean);
 
     // Prevenção local de duplicidade imediata
     const duplicateLocal = professionals.find(
@@ -445,8 +460,9 @@ export const TeamManagement: React.FC = () => {
           userProfileId: profLinkedUserId || undefined,
           fullName: profName.trim(),
           councilNumber: profCouncil.trim(),
-          specialtyId: profSpecialtyId,
-          specialtyName: spec?.name,
+          specialtyId: primarySpecId,
+          specialtyIds: profSpecialtyIds,
+          specialtyName: primarySpec?.name,
           branchIds: profBranchIds,
           phone: profPhone.trim(),
           email: profEmail.trim(),
@@ -483,8 +499,10 @@ export const TeamManagement: React.FC = () => {
           userProfileId: profLinkedUserId || undefined,
           fullName: profName.trim(),
           councilNumber: profCouncil.trim(),
-          specialtyId: profSpecialtyId,
-          specialtyName: spec?.name,
+          specialtyId: primarySpecId,
+          specialtyName: primarySpec?.name,
+          specialtyIds: profSpecialtyIds,
+          specialtyNames: specNames,
           branchIds: profBranchIds,
           phone: profPhone.trim(),
           email: profEmail.trim().toLowerCase(),
@@ -1294,7 +1312,7 @@ export const TeamManagement: React.FC = () => {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredProfessionals.map((p) => {
-              const spec = specialties.find((s) => s.id === p.specialtyId);
+              const profSpecNames = getProfessionalSpecialtyNames(p, specialties);
               const profBranches = branches.filter((b) => p.branchIds.includes(b.id));
               const linkedUser = users.find((u) => u.id === p.userProfileId);
               const isProfActive = p.isActive !== false;
@@ -1330,9 +1348,12 @@ export const TeamManagement: React.FC = () => {
                   </div>
 
                   <div className="text-xs text-slate-600 space-y-1">
-                    <p>
-                      <strong>Especialidade:</strong> {p.specialtyName || spec?.name || 'Não informada'}
-                    </p>
+                    <div>
+                      <strong>
+                        {profSpecNames.length > 1 ? 'Especialidades:' : 'Especialidade:'}
+                      </strong>{' '}
+                      {profSpecNames.length > 0 ? profSpecNames.join(', ') : 'Não informada'}
+                    </div>
                     {linkedUser && (
                       <p className="text-sky-800">
                         <strong>Usuário vinculado:</strong> {linkedUser.fullName} ({linkedUser.email})
@@ -2121,35 +2142,34 @@ export const TeamManagement: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Registro no Conselho *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ex: CRM/UF 000000"
-                    value={profCouncil}
-                    onChange={(e) => setProfCouncil(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Especialidade</label>
-                  <select
-                    value={profSpecialtyId}
-                    onChange={(e) => setProfSpecialtyId(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  >
-                    {specialties.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.councilType})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Registro no Conselho *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: CRM/UF 000000"
+                  value={profCouncil}
+                  onChange={(e) => setProfCouncil(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
               </div>
+
+              <SpecialtyMultiSelector
+                label="Especialidades Médicas"
+                helperText="Selecione uma ou mais especialidades ou áreas de atuação. A primeira definida como Principal mantém compatibilidade com o perfil público."
+                specialties={specialties}
+                selectedIds={profSpecialtyIds}
+                onChange={setProfSpecialtyIds}
+                organizationId={cloudOrgId}
+                targetBranchIds={profBranchIds}
+                existingLinkedIds={editingProfId ? editingProfInitialSpecIds : []}
+                enforceBranchOverlap={true}
+                showPrimaryBadge={true}
+                allowEmpty={true}
+                emptyPlaceholder="Opcional — selecione especialidades na lista abaixo"
+              />
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -2421,7 +2441,13 @@ export const TeamManagement: React.FC = () => {
             <div className="space-y-2 text-slate-700">
               <p><strong>Nome:</strong> {viewingProfessional.fullName}</p>
               <p><strong>Conselho:</strong> {viewingProfessional.councilNumber}</p>
-              <p><strong>Especialidade:</strong> {viewingProfessional.specialtyName || 'Não informada'}</p>
+              <p>
+                <strong>Especialidades Médicas:</strong>{' '}
+                {(() => {
+                  const names = getProfessionalSpecialtyNames(viewingProfessional, specialties);
+                  return names.length > 0 ? names.join(', ') : 'Não informada';
+                })()}
+              </p>
               <p><strong>E-mail:</strong> {viewingProfessional.email || '—'}</p>
               <p><strong>Telefone:</strong> {viewingProfessional.phone || '—'}</p>
               <p><strong>Status:</strong> {viewingProfessional.isActive !== false ? 'Ativo' : 'Inativo'}</p>
