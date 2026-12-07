@@ -108,7 +108,7 @@ export const ClinicDashboard: React.FC<ClinicDashboardProps> = ({
     currentRole === 'clinic_admin' ||
     currentRole === 'branch_admin';
 
-  const professionals = StorageService.getProfessionals();
+  const professionals = StorageService.getProfessionals(organization.id);
 
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>('today');
   const [professionalFilter, setProfessionalFilter] = useState<string>('all');
@@ -128,15 +128,32 @@ export const ClinicDashboard: React.FC<ClinicDashboardProps> = ({
   const [openingRecordAptId, setOpeningRecordAptId] = useState<string | null>(null);
   const [settlingTx, setSettlingTx] = useState<FinancialTransaction | null>(null);
 
+  useEffect(() => {
+    setAppointments([]);
+    setWaitlist([]);
+    setAttendanceCalls([]);
+    setFinancial([]);
+    setAuditLogs([]);
+    setProfessionalFilter('all');
+  }, [organization.id]);
+
   const loadDashboardData = useCallback(async () => {
+    if (!organization.id) {
+      setAppointments([]);
+      setWaitlist([]);
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     setLoadError('');
     setFinancialError('');
     setAttendanceError('');
     try {
       const [aptRes, waitRes, attRes, finRes, auditRes] = await Promise.all([
-        StorageService.fetchAppointmentsFromCloudDetailed(),
-        StorageService.fetchWaitlistFromCloudDetailed(activeBranchId),
+        StorageService.fetchAppointmentsFromCloudDetailed(undefined, {
+          organizationId: organization.id,
+        }),
+        StorageService.fetchWaitlistFromCloudDetailed(activeBranchId, organization.id),
         AttendanceCloudService.fetchAttendanceCallsForDashboard(
           organization.id,
           activeBranchId

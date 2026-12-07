@@ -93,12 +93,12 @@ export const CallPanelModule: React.FC = () => {
   const lastAnnouncedEventKeyRef = useRef<string | null>(null);
 
   const professionals = useMemo(
-    () => StorageService.getProfessionals().filter((p) => p.isActive !== false),
-    []
+    () => StorageService.getProfessionals(organization.id).filter((p) => p.isActive !== false),
+    [organization.id]
   );
   const allRooms = useMemo(
-    () => StorageService.getRooms().filter((r) => r.isActive !== false),
-    []
+    () => StorageService.getRooms(organization.id).filter((r) => r.isActive !== false),
+    [organization.id]
   );
 
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -141,14 +141,22 @@ export const CallPanelModule: React.FC = () => {
   }, [allRooms, activeBranchId]);
 
   const loadAllPanelData = useCallback(async () => {
+    if (!organization.id) {
+      setAppointments([]);
+      setIsLoading(false);
+      return;
+    }
     setLoadError('');
     try {
       const [aptRes, cloudRes, patRes] = await Promise.all([
-        StorageService.fetchAppointmentsFromCloudDetailed(),
+        StorageService.fetchAppointmentsFromCloudDetailed(undefined, {
+          organizationId: organization.id,
+        }),
         AttendanceCloudService.fetchCallPanelSnapshot(organization.id, activeBranchId),
-        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, { includeInactive: true }).catch(
-          () => ({ patients: [] })
-        ),
+        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, {
+          includeInactive: true,
+          organizationId: organization.id,
+        }).catch(() => ({ patients: [] })),
       ]);
 
       setAppointments(aptRes.appointments);

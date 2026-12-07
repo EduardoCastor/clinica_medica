@@ -180,6 +180,58 @@ function hasCloudBackend(): boolean {
   return Boolean(getSupabase());
 }
 
+const isUuidString = (val?: string | null): val is string =>
+  Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim()));
+
+function getCachedOrganizationId(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.ORGANIZATION);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { id?: string } | null;
+    return parsed?.id ? String(parsed.id) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function purgeCrossTenantCachedData(preserveKeys: string[] = []): void {
+  if (typeof window === 'undefined') return;
+  const preserveSet = new Set(preserveKeys);
+  OPERATIONAL_STORAGE_KEYS.forEach((key) => {
+    if (!preserveSet.has(key)) {
+      localStorage.removeItem(key);
+    }
+  });
+  TENANT_STRUCTURAL_KEYS.forEach((key) => {
+    if (!preserveSet.has(key)) {
+      localStorage.removeItem(key);
+    }
+  });
+  localStorage.removeItem(STORAGE_KEYS.ACTIVE_BRANCH_ID);
+  localStorage.removeItem(STORAGE_KEYS.ACTIVE_USER_ID);
+}
+
+function filterByOrganizationScope<T extends { organizationId?: string }>(
+  items: T[],
+  explicitOrgId?: string
+): T[] {
+  if (explicitOrgId !== undefined) {
+    const trimmed = explicitOrgId.trim();
+    if (!trimmed) return [];
+    if (trimmed === 'all') return items;
+    return items.filter((item) => item.organizationId === trimmed);
+  }
+  if (hasCloudBackend()) {
+    const cachedOrgId = getCachedOrganizationId()?.trim();
+    if (isUuidString(cachedOrgId)) {
+      return items.filter((item) => item.organizationId === cachedOrgId);
+    }
+    return [];
+  }
+  return items;
+}
+
 const TENANT_STRUCTURAL_KEYS: string[] = [
   STORAGE_KEYS.ORGANIZATION,
   STORAGE_KEYS.CLINIC,
@@ -481,6 +533,13 @@ let lastPlanSyncError: string | null = null;
 
 export function getLastPlanSyncError(): string | null {
   return lastPlanSyncError;
+}
+
+export interface FetchAppointmentsCloudOptions {
+  organizationId?: string;
+  branchId?: string;
+  professionalId?: string;
+  limit?: number;
 }
 
 export interface CloudAppointmentsSyncResult {
@@ -1316,6 +1375,10 @@ export const StorageService = {
 
   // Organization & Core Catalog Hydration
   updateOrganizationCache: (org: Organization): void => {
+    const prevOrgId = getCachedOrganizationId()?.trim();
+    if (prevOrgId && org.id && prevOrgId !== org.id) {
+      purgeCrossTenantCachedData([STORAGE_KEYS.ORGANIZATION]);
+    }
     setStored(STORAGE_KEYS.ORGANIZATION, org);
   },
 
@@ -1344,8 +1407,13 @@ export const StorageService = {
 
   hydrateClinicCoreCatalogFromCloud: async (organizationId: string): Promise<void> => {
     const supabase = getSupabase();
-    if (!supabase || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(organizationId)) {
+    if (!supabase || !isUuidString(organizationId)) {
       return;
+    }
+
+    const prevOrgId = getCachedOrganizationId()?.trim();
+    if (isUuidString(prevOrgId) && prevOrgId !== organizationId.trim()) {
+      purgeCrossTenantCachedData([STORAGE_KEYS.ORGANIZATION]);
     }
 
     try {
@@ -1620,8 +1688,11 @@ export const StorageService = {
   },
 
   // Branches (localStorage + Supabase public.branches)
-  getBranches: (): Branch[] =>
-    getStored<Branch[]>(STORAGE_KEYS.BRANCHES, hasCloudBackend() ? [] : INITIAL_BRANCHES),
+  getBranches: (organizationId?: string): Branch[] =>
+    filterByOrganizationScope(
+      getStored<Branch[]>(STORAGE_KEYS.BRANCHES, hasCloudBackend() ? [] : INITIAL_BRANCHES),
+      organizationId
+    ),
   saveBranch: (branch: Branch): void => {
     const list = StorageService.getBranches();
     const index = list.findIndex(b => b.id === branch.id);
@@ -1826,8 +1897,11 @@ export const StorageService = {
   },
 
   // Rooms
-  getRooms: (): Room[] =>
-    getStored<Room[]>(STORAGE_KEYS.ROOMS, hasCloudBackend() ? [] : INITIAL_ROOMS),
+  getRooms: (organizationId?: string): Room[] =>
+    filterByOrganizationScope(
+      getStored<Room[]>(STORAGE_KEYS.ROOMS, hasCloudBackend() ? [] : INITIAL_ROOMS),
+      organizationId
+    ),
   saveRoom: (room: Room): void => {
     const list = StorageService.getRooms();
     const index = list.findIndex(r => r.id === room.id);
@@ -1957,8 +2031,14 @@ export const StorageService = {
   },
 
   // Specialties
-  getSpecialties: (): Specialty[] =>
-    getStored<Specialty[]>(STORAGE_KEYS.SPECIALTIES, hasCloudBackend() ? [] : INITIAL_SPECIALTIES),
+  getSpecialties: (organizationId?: string): Specialty[] =>
+    filterByOrganizationScope(
+      getStored<Specialty[]>(
+        STORAGE_KEYS.SPECIALTIES,
+        hasCloudBackend() ? [] : INITIAL_SPECIALTIES
+      ),
+      organizationId
+    ),
   saveSpecialty: (specialty: Specialty): void => {
     const list = StorageService.getSpecialties();
     const index = list.findIndex(s => s.id === specialty.id);
@@ -1974,8 +2054,14 @@ export const StorageService = {
   },
 
   // Professionals
-  getProfessionals: (): Professional[] =>
-    getStored<Professional[]>(STORAGE_KEYS.PROFESSIONALS, hasCloudBackend() ? [] : INITIAL_PROFESSIONALS),
+  getProfessionals: (organizationId?: string): Professional[] =>
+    filterByOrganizationScope(
+      getStored<Professional[]>(
+        STORAGE_KEYS.PROFESSIONALS,
+        hasCloudBackend() ? [] : INITIAL_PROFESSIONALS
+      ),
+      organizationId
+    ),
   saveProfessional: (professional: Professional): void => {
     const list = StorageService.getProfessionals();
     const index = list.findIndex(p => p.id === professional.id);
@@ -1991,8 +2077,11 @@ export const StorageService = {
   },
 
   // Services
-  getServices: (): Service[] =>
-    getStored<Service[]>(STORAGE_KEYS.SERVICES, hasCloudBackend() ? [] : INITIAL_SERVICES),
+  getServices: (organizationId?: string): Service[] =>
+    filterByOrganizationScope(
+      getStored<Service[]>(STORAGE_KEYS.SERVICES, hasCloudBackend() ? [] : INITIAL_SERVICES),
+      organizationId
+    ),
   replaceServicesCache: (services: Service[]): void => {
     setStored(STORAGE_KEYS.SERVICES, services);
   },
@@ -2014,12 +2103,13 @@ export const StorageService = {
   // Patients (with duplicate CPF prevention, active-only default, and Model A/B sharing logic)
   getPatients: (
     branchFilterId?: string,
-    options?: { includeInactive?: boolean }
+    options?: { includeInactive?: boolean; organizationId?: string }
   ): Patient[] => {
     const includeInactive = options?.includeInactive === true;
-    const list = getStored<Patient[]>(STORAGE_KEYS.PATIENTS, []).filter((p) =>
-      includeInactive ? true : p.isActive !== false
-    );
+    const list = filterByOrganizationScope(
+      getStored<Patient[]>(STORAGE_KEYS.PATIENTS, []),
+      options?.organizationId
+    ).filter((p) => (includeInactive ? true : p.isActive !== false));
     if (!branchFilterId || branchFilterId === 'all') return list;
 
     return list.filter(p => {
@@ -2109,8 +2199,11 @@ export const StorageService = {
   },
 
   // Appointments
-  getAppointments: (branchFilterId?: string): Appointment[] => {
-    const list = getStored<Appointment[]>(STORAGE_KEYS.APPOINTMENTS, []);
+  getAppointments: (branchFilterId?: string, organizationId?: string): Appointment[] => {
+    const list = filterByOrganizationScope(
+      getStored<Appointment[]>(STORAGE_KEYS.APPOINTMENTS, []),
+      organizationId
+    );
     if (!branchFilterId || branchFilterId === 'all') return list;
     return list.filter(a => a.branchId === branchFilterId);
   },
@@ -2173,8 +2266,11 @@ export const StorageService = {
   },
 
   // Waitlist
-  getWaitlist: (branchFilterId?: string): WaitlistEntry[] => {
-    const list = getStored<WaitlistEntry[]>(STORAGE_KEYS.WAITLIST, []);
+  getWaitlist: (branchFilterId?: string, organizationId?: string): WaitlistEntry[] => {
+    const list = filterByOrganizationScope(
+      getStored<WaitlistEntry[]>(STORAGE_KEYS.WAITLIST, []),
+      organizationId
+    );
     if (!branchFilterId || branchFilterId === 'all') return list;
     return list.filter(w => w.branchId === branchFilterId);
   },
@@ -2832,11 +2928,14 @@ export const StorageService = {
       );
 
     try {
-      let supaOrgId = isUuid(msg.organizationId) ? msg.organizationId : undefined;
-      if (!supaOrgId) {
-        const orgSlug = (StorageService.getOrganization().slug || 'dr-newton-mureb')
-          .trim()
-          .toLowerCase();
+      const localOrg = StorageService.getOrganization();
+      let supaOrgId = isUuid(msg.organizationId)
+        ? msg.organizationId
+        : isUuid(localOrg.id)
+          ? localOrg.id
+          : undefined;
+      if (!supaOrgId && localOrg.slug) {
+        const orgSlug = localOrg.slug.trim().toLowerCase();
         const { data: orgRow } = await supabase
           .from('organizations')
           .select('id')
@@ -2845,13 +2944,6 @@ export const StorageService = {
           .maybeSingle();
         if (orgRow?.id) {
           supaOrgId = String(orgRow.id);
-        } else {
-          const { data: firstOrg } = await supabase
-            .from('organizations')
-            .select('id')
-            .limit(1)
-            .maybeSingle();
-          if (firstOrg?.id) supaOrgId = String(firstOrg.id);
         }
       }
 
@@ -2932,8 +3024,8 @@ export const StorageService = {
       return { message: localMsg, syncedCloud: false, error: errMsg };
     }
   },
-  fetchMessagesFromCloud: async (): Promise<MessageLog[]> => {
-    const localList = StorageService.getMessages();
+  fetchMessagesFromCloud: async (organizationId?: string): Promise<MessageLog[]> => {
+    const localList = filterByOrganizationScope(StorageService.getMessages(), organizationId);
     const supabase = getSupabase();
     if (!supabase) return localList;
 
@@ -2942,10 +3034,21 @@ export const StorageService = {
         val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
       );
 
+    const targetOrgId = isUuid(organizationId)
+      ? String(organizationId).trim()
+      : isUuid(StorageService.getOrganization().id)
+        ? StorageService.getOrganization().id
+        : undefined;
+
+    if (!targetOrgId) {
+      return [];
+    }
+
     try {
       const { data, error } = await supabase
         .from('messages')
         .select('*, patients(full_name)')
+        .eq('organization_id', targetOrgId)
         .order('sent_at', { ascending: false })
         .limit(100);
 
@@ -2953,7 +3056,7 @@ export const StorageService = {
         return localList;
       }
 
-      const localPatients = StorageService.getPatients();
+      const localPatients = StorageService.getPatients(undefined, { organizationId: targetOrgId });
       const cloudMapped: MessageLog[] = (data as Array<Record<string, unknown>>).map((row) => {
         const joinedPat = row.patients as { full_name?: string } | null | undefined;
         const patientId = row.patient_id ? String(row.patient_id) : undefined;
@@ -3147,33 +3250,25 @@ export const StorageService = {
       );
 
     try {
+      const localOrg = StorageService.getOrganization();
       let supaOrgId = isUuid(tenantHints?.organizationId)
         ? tenantHints?.organizationId
-        : undefined;
+        : isUuid(localOrg.id)
+          ? localOrg.id
+          : undefined;
 
       if (!supaOrgId) {
-        const orgSlug = (
-          tenantHints?.slug ||
-          StorageService.getOrganization().slug ||
-          'dr-newton-mureb'
-        )
-          .trim()
-          .toLowerCase();
-        const { data: orgRow } = await supabase
-          .from('organizations')
-          .select('id')
-          .eq('slug', orgSlug)
-          .limit(1)
-          .maybeSingle();
-        if (orgRow?.id) {
-          supaOrgId = String(orgRow.id);
-        } else {
-          const { data: firstOrg } = await supabase
+        const orgSlug = (tenantHints?.slug || localOrg.slug || '').trim().toLowerCase();
+        if (orgSlug) {
+          const { data: orgRow } = await supabase
             .from('organizations')
             .select('id')
+            .eq('slug', orgSlug)
             .limit(1)
             .maybeSingle();
-          if (firstOrg?.id) supaOrgId = String(firstOrg.id);
+          if (orgRow?.id) {
+            supaOrgId = String(orgRow.id);
+          }
         }
       }
 
@@ -3374,35 +3469,27 @@ export const StorageService = {
     };
 
     try {
+      const localOrg = StorageService.getOrganization();
       let supaOrgId = isUuid(tenantHints?.organizationId)
         ? tenantHints?.organizationId
         : isUuid(savedLocal.organizationId)
           ? savedLocal.organizationId
-          : undefined;
+          : isUuid(localOrg.id)
+            ? localOrg.id
+            : undefined;
 
       if (!supaOrgId) {
-        const orgSlug = (
-          tenantHints?.slug ||
-          StorageService.getOrganization().slug ||
-          'dr-newton-mureb'
-        )
-          .trim()
-          .toLowerCase();
-        const { data: orgRow } = await supabase
-          .from('organizations')
-          .select('id')
-          .eq('slug', orgSlug)
-          .limit(1)
-          .maybeSingle();
-        if (orgRow?.id) {
-          supaOrgId = String(orgRow.id);
-        } else {
-          const { data: firstOrg } = await supabase
+        const orgSlug = (tenantHints?.slug || localOrg.slug || '').trim().toLowerCase();
+        if (orgSlug) {
+          const { data: orgRow } = await supabase
             .from('organizations')
             .select('id')
+            .eq('slug', orgSlug)
             .limit(1)
             .maybeSingle();
-          if (firstOrg?.id) supaOrgId = String(firstOrg.id);
+          if (orgRow?.id) {
+            supaOrgId = String(orgRow.id);
+          }
         }
       }
 
@@ -3618,32 +3705,24 @@ export const StorageService = {
       );
 
     try {
+      const localOrg = StorageService.getOrganization();
       let supaOrgId = isUuid(tenantHints?.organizationId)
         ? tenantHints?.organizationId
-        : undefined;
+        : isUuid(localOrg.id)
+          ? localOrg.id
+          : undefined;
       if (!supaOrgId) {
-        const orgSlug = (
-          tenantHints?.slug ||
-          StorageService.getOrganization().slug ||
-          'dr-newton-mureb'
-        )
-          .trim()
-          .toLowerCase();
-        const { data: orgRow } = await supabase
-          .from('organizations')
-          .select('id')
-          .eq('slug', orgSlug)
-          .limit(1)
-          .maybeSingle();
-        if (orgRow?.id) {
-          supaOrgId = String(orgRow.id);
-        } else {
-          const { data: firstOrg } = await supabase
+        const orgSlug = (tenantHints?.slug || localOrg.slug || '').trim().toLowerCase();
+        if (orgSlug) {
+          const { data: orgRow } = await supabase
             .from('organizations')
             .select('id')
+            .eq('slug', orgSlug)
             .limit(1)
             .maybeSingle();
-          if (firstOrg?.id) supaOrgId = String(firstOrg.id);
+          if (orgRow?.id) {
+            supaOrgId = String(orgRow.id);
+          }
         }
       }
 
@@ -4695,7 +4774,8 @@ export const StorageService = {
   // =========================================================================
 
   fetchAppointmentsFromCloudDetailed: async (
-    dateFilter?: string
+    dateFilter?: string,
+    options?: FetchAppointmentsCloudOptions
   ): Promise<CloudAppointmentsSyncResult> => {
     const supabase = getSupabase();
     if (!supabase) {
@@ -4706,6 +4786,28 @@ export const StorageService = {
         count: 0,
       };
     }
+
+    const candidateOrgId = options?.organizationId ?? StorageService.getOrganization().id;
+    if (!isUuidString(candidateOrgId)) {
+      return {
+        appointments: [],
+        source: 'supabase',
+        error: 'Organização ativa não identificada para carregar agendamentos.',
+        count: 0,
+      };
+    }
+
+    const orgId = candidateOrgId.trim();
+    const scopedBranchId =
+      options?.branchId && options.branchId !== 'all' && isUuidString(options.branchId)
+        ? options.branchId.trim()
+        : undefined;
+    const scopedProfessionalId =
+      options?.professionalId &&
+      options.professionalId !== 'all' &&
+      isUuidString(options.professionalId)
+        ? options.professionalId.trim()
+        : undefined;
 
     const extractJoin = (val: unknown): Record<string, unknown> | null => {
       if (!val) return null;
@@ -4726,12 +4828,18 @@ export const StorageService = {
           service:services (id, name)
         `
         )
+        .eq('organization_id', orgId)
         .order('start_time', { ascending: true });
 
+      if (scopedBranchId) primaryQuery = primaryQuery.eq('branch_id', scopedBranchId);
+      if (scopedProfessionalId) primaryQuery = primaryQuery.eq('professional_id', scopedProfessionalId);
       if (dateFilter) {
         primaryQuery = primaryQuery
           .gte('start_time', `${dateFilter}T00:00:00`)
           .lte('start_time', `${dateFilter}T23:59:59.999`);
+      }
+      if (options?.limit && options.limit > 0) {
+        primaryQuery = primaryQuery.limit(options.limit);
       }
 
       let { data: appointmentsData, error: appError } = await primaryQuery;
@@ -4741,12 +4849,20 @@ export const StorageService = {
         let fallbackPatientQuery = supabase
           .from('appointments')
           .select('*, patient:patients (*)')
+          .eq('organization_id', orgId)
           .order('start_time', { ascending: true });
 
+        if (scopedBranchId) fallbackPatientQuery = fallbackPatientQuery.eq('branch_id', scopedBranchId);
+        if (scopedProfessionalId) {
+          fallbackPatientQuery = fallbackPatientQuery.eq('professional_id', scopedProfessionalId);
+        }
         if (dateFilter) {
           fallbackPatientQuery = fallbackPatientQuery
             .gte('start_time', `${dateFilter}T00:00:00`)
             .lte('start_time', `${dateFilter}T23:59:59.999`);
+        }
+        if (options?.limit && options.limit > 0) {
+          fallbackPatientQuery = fallbackPatientQuery.limit(options.limit);
         }
 
         const res1 = await fallbackPatientQuery;
@@ -4760,12 +4876,18 @@ export const StorageService = {
         let flatQuery = supabase
           .from('appointments')
           .select('*')
+          .eq('organization_id', orgId)
           .order('start_time', { ascending: true });
 
+        if (scopedBranchId) flatQuery = flatQuery.eq('branch_id', scopedBranchId);
+        if (scopedProfessionalId) flatQuery = flatQuery.eq('professional_id', scopedProfessionalId);
         if (dateFilter) {
           flatQuery = flatQuery
             .gte('start_time', `${dateFilter}T00:00:00`)
             .lte('start_time', `${dateFilter}T23:59:59.999`);
+        }
+        if (options?.limit && options.limit > 0) {
+          flatQuery = flatQuery.limit(options.limit);
         }
 
         const res2 = await flatQuery;
@@ -4775,10 +4897,11 @@ export const StorageService = {
         if (!appError && appointmentsData && appointmentsData.length > 0) {
           const { data: patientsRows } = await supabase
             .from('patients')
-            .select('id, full_name, phone, whatsapp, document_cpf, email, health_plan_type');
+            .select('id, organization_id, full_name, phone, whatsapp, document_cpf, email, health_plan_type')
+            .eq('organization_id', orgId);
           if (Array.isArray(patientsRows)) {
             for (const patRow of patientsRows as Array<Record<string, unknown>>) {
-              if (patRow.id) {
+              if (patRow.id && String(patRow.organization_id || orgId) === orgId) {
                 patientsById.set(String(patRow.id), patRow);
               }
             }
@@ -4796,16 +4919,20 @@ export const StorageService = {
         };
       }
 
-      const branches = StorageService.getBranches();
+      const branches = StorageService.getBranches(orgId);
       const defaultBranchId = branches[0]?.id || '';
       const defaultBranchName = branches[0]?.name || 'Unidade';
 
-      const cachedPatients = getStored<Patient[]>(STORAGE_KEYS.PATIENTS, []);
+      const cachedPatients = getStored<Patient[]>(STORAGE_KEYS.PATIENTS, []).filter(
+        (p) => p.organizationId === orgId
+      );
       let patientsCacheDirty = false;
 
-      const cloudAppointments: Appointment[] = (
-        appointmentsData as Array<Record<string, unknown>>
-      ).map((row) => {
+      const scopedRows = (appointmentsData as Array<Record<string, unknown>>).filter(
+        (row) => String(row.organization_id || '') === orgId
+      );
+
+      const cloudAppointments: Appointment[] = scopedRows.map((row) => {
         const patientJoin =
           extractJoin(row.patient) ||
           extractJoin(row.patients) ||
@@ -4843,7 +4970,7 @@ export const StorageService = {
           if (!alreadyExists) {
             cachedPatients.unshift({
               id: String(patientJoin.id),
-              organizationId: String(row.organization_id || ''),
+              organizationId: orgId,
               originBranchId: String(row.branch_id || defaultBranchId),
               fullName: String(patientJoin.full_name),
               documentCpf: String(patientJoin.document_cpf || ''),
@@ -4873,7 +5000,7 @@ export const StorageService = {
 
         return {
           id: String(row.id),
-          organizationId: String(row.organization_id || ''),
+          organizationId: orgId,
           branchId: String(row.branch_id || defaultBranchId),
           branchName: String(
             branchJoin?.name || row.branch_name || row.unidade || defaultBranchName
@@ -4941,7 +5068,7 @@ export const StorageService = {
         setStored(STORAGE_KEYS.PATIENTS, cachedPatients);
       }
 
-      if (!dateFilter) {
+      if (!dateFilter && !scopedBranchId && !scopedProfessionalId) {
         setStored(STORAGE_KEYS.APPOINTMENTS, cloudAppointments);
       }
 
@@ -4961,8 +5088,11 @@ export const StorageService = {
     }
   },
 
-  fetchAppointmentsFromCloud: async (dateFilter?: string): Promise<Appointment[]> => {
-    const res = await StorageService.fetchAppointmentsFromCloudDetailed(dateFilter);
+  fetchAppointmentsFromCloud: async (
+    dateFilter?: string,
+    options?: FetchAppointmentsCloudOptions
+  ): Promise<Appointment[]> => {
+    const res = await StorageService.fetchAppointmentsFromCloudDetailed(dateFilter, options);
     return res.appointments;
   },
 
@@ -5056,6 +5186,7 @@ export const StorageService = {
   },
 
   createAppointmentInCloud: async (input: {
+    organizationId?: string;
     existingAppointmentId?: string;
     existingPatientId?: string;
     newPatient?: {
@@ -5092,11 +5223,19 @@ export const StorageService = {
         val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
       );
 
+    const org = StorageService.getOrganization();
+    const resolvedInputOrgId = isUuid(input.organizationId)
+      ? input.organizationId
+      : isUuid(org.id)
+        ? org.id
+        : undefined;
+
     if (!isUuid(input.existingAppointmentId)) {
       const localInactiveMatch = input.existingPatientId
-        ? StorageService.getPatients(undefined, { includeInactive: true }).find(
-            (p) => p.id === input.existingPatientId && p.isActive === false
-          )
+        ? StorageService.getPatients(undefined, {
+            includeInactive: true,
+            organizationId: resolvedInputOrgId,
+          }).find((p) => p.id === input.existingPatientId && p.isActive === false)
         : input.newPatient?.documentCpf
           ? StorageService.findPatientByCpf(input.newPatient.documentCpf, { includeInactive: true })
           : undefined;
@@ -5117,12 +5256,18 @@ export const StorageService = {
       };
     }
 
+    if (!resolvedInputOrgId) {
+      return {
+        success: false,
+        message: 'Organização ativa não identificada para gravar o agendamento.',
+      };
+    }
+
     const clinic = StorageService.getClinic();
-    const org = StorageService.getOrganization();
-    const branches = StorageService.getBranches();
-    const professionals = StorageService.getProfessionals();
-    const services = StorageService.getServices();
-    const rooms = StorageService.getRooms();
+    const branches = StorageService.getBranches(resolvedInputOrgId);
+    const professionals = StorageService.getProfessionals(resolvedInputOrgId);
+    const services = StorageService.getServices(resolvedInputOrgId);
+    const rooms = StorageService.getRooms(resolvedInputOrgId);
 
     const targetBranch = branches.find((b) => b.id === input.branchId) || branches[0];
     const targetProf = professionals.find((p) => p.id === input.professionalId) || professionals[0];
@@ -5134,7 +5279,7 @@ export const StorageService = {
       const nowIso = new Date().toISOString();
       resolvedPatient = {
         id: `pat_${Date.now()}`,
-        organizationId: org.id || '',
+        organizationId: resolvedInputOrgId,
         originBranchId: targetBranch?.id || '',
         authorizedBranchIds: targetBranch?.id ? [targetBranch.id] : [],
         sharingMode: 'model_b_shared',
@@ -5152,19 +5297,21 @@ export const StorageService = {
         createdAt: nowIso,
       };
     } else if (input.existingPatientId) {
-      resolvedPatient = StorageService.getPatients(undefined, { includeInactive: true }).find(
-        (p) => p.id === input.existingPatientId
-      );
+      resolvedPatient = StorageService.getPatients(undefined, {
+        includeInactive: true,
+        organizationId: resolvedInputOrgId,
+      }).find((p) => p.id === input.existingPatientId);
       if (isUuid(input.existingPatientId)) {
         const { data: dbPat } = await supabase
           .from('patients')
           .select('*')
+          .eq('organization_id', resolvedInputOrgId)
           .eq('id', input.existingPatientId)
           .maybeSingle();
         if (dbPat) {
           resolvedPatient = {
             id: String(dbPat.id),
-            organizationId: String(dbPat.organization_id || ''),
+            organizationId: String(dbPat.organization_id || resolvedInputOrgId),
             originBranchId: String(dbPat.origin_branch_id || ''),
             fullName: String(dbPat.full_name || ''),
             documentCpf: String(dbPat.document_cpf || ''),
@@ -5195,22 +5342,7 @@ export const StorageService = {
     const nowIso = new Date().toISOString();
 
     try {
-      let supaOrgId = isUuid(org.id) ? org.id : undefined;
-      if (!supaOrgId) {
-        const { data: orgRow } = await supabase
-          .from('organizations')
-          .select('id')
-          .limit(1)
-          .maybeSingle();
-        supaOrgId = orgRow?.id ? String(orgRow.id) : undefined;
-      }
-
-      if (!supaOrgId) {
-        return {
-          success: false,
-          message: 'Organização não encontrada no Supabase para gravar o agendamento.',
-        };
-      }
+      const supaOrgId = resolvedInputOrgId;
 
       // Resolver filial real no Supabase respeitando a escolha do formulário
       let supaBranchId = isUuid(input.branchId) ? input.branchId : undefined;
@@ -5676,7 +5808,8 @@ export const StorageService = {
   },
 
   fetchWaitlistFromCloudDetailed: async (
-    branchFilterId?: string
+    branchFilterId?: string,
+    organizationId?: string
   ): Promise<{ waitlist: WaitlistEntry[]; error?: string }> => {
     const supabase = getSupabase();
     if (!supabase) {
@@ -5686,10 +5819,15 @@ export const StorageService = {
       };
     }
 
-    const isUuid = (val?: string) =>
-      Boolean(
-        val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)
-      );
+    const candidateOrgId = organizationId ?? StorageService.getOrganization().id;
+    if (!isUuidString(candidateOrgId)) {
+      return {
+        waitlist: [],
+        error: 'Organização ativa não identificada para carregar a lista de espera.',
+      };
+    }
+
+    const orgId = candidateOrgId.trim();
 
     try {
       let query = supabase
@@ -5714,10 +5852,11 @@ export const StorageService = {
           )
         `
         )
+        .eq('organization_id', orgId)
         .eq('status', 'waiting')
         .order('created_at', { ascending: false });
 
-      if (branchFilterId && branchFilterId !== 'all' && isUuid(branchFilterId)) {
+      if (branchFilterId && branchFilterId !== 'all' && isUuidString(branchFilterId)) {
         query = query.eq('branch_id', branchFilterId);
       }
 
@@ -5733,29 +5872,31 @@ export const StorageService = {
         };
       }
 
-      const cloudWaitlist: WaitlistEntry[] = (data as Array<Record<string, unknown>>).map((row) => {
-        const pat = Array.isArray(row.patients)
-          ? (row.patients[0] as Record<string, unknown> | undefined)
-          : (row.patients as Record<string, unknown> | null);
-        return {
-          id: String(row.id),
-          organizationId: String(row.organization_id),
-          branchId: String(row.branch_id),
-          patientId: String(row.patient_id),
-          patientName: String(pat?.full_name || 'Paciente'),
-          patientPhone: String(pat?.whatsapp || pat?.phone || ''),
-          professionalId: row.professional_id ? String(row.professional_id) : undefined,
-          specialtyId: row.specialty_id ? String(row.specialty_id) : undefined,
-          preferredDays: Array.isArray(row.preferred_days)
-            ? (row.preferred_days as string[])
-            : [],
-          preferredPeriod:
-            (row.preferred_period as WaitlistEntry['preferredPeriod']) || 'qualquer',
-          notes: row.notes ? String(row.notes) : undefined,
-          status: (row.status as WaitlistEntry['status']) || 'waiting',
-          createdAt: String(row.created_at || new Date().toISOString()),
-        };
-      });
+      const cloudWaitlist: WaitlistEntry[] = (data as Array<Record<string, unknown>>)
+        .filter((row) => String(row.organization_id || '') === orgId)
+        .map((row) => {
+          const pat = Array.isArray(row.patients)
+            ? (row.patients[0] as Record<string, unknown> | undefined)
+            : (row.patients as Record<string, unknown> | null);
+          return {
+            id: String(row.id),
+            organizationId: orgId,
+            branchId: String(row.branch_id),
+            patientId: String(row.patient_id),
+            patientName: String(pat?.full_name || 'Paciente'),
+            patientPhone: String(pat?.whatsapp || pat?.phone || ''),
+            professionalId: row.professional_id ? String(row.professional_id) : undefined,
+            specialtyId: row.specialty_id ? String(row.specialty_id) : undefined,
+            preferredDays: Array.isArray(row.preferred_days)
+              ? (row.preferred_days as string[])
+              : [],
+            preferredPeriod:
+              (row.preferred_period as WaitlistEntry['preferredPeriod']) || 'qualquer',
+            notes: row.notes ? String(row.notes) : undefined,
+            status: (row.status as WaitlistEntry['status']) || 'waiting',
+            createdAt: String(row.created_at || new Date().toISOString()),
+          };
+        });
 
       if (!branchFilterId || branchFilterId === 'all') {
         setStored(STORAGE_KEYS.WAITLIST, cloudWaitlist);
@@ -5770,8 +5911,11 @@ export const StorageService = {
     }
   },
 
-  fetchWaitlistFromCloud: async (branchFilterId?: string): Promise<WaitlistEntry[]> => {
-    const res = await StorageService.fetchWaitlistFromCloudDetailed(branchFilterId);
+  fetchWaitlistFromCloud: async (
+    branchFilterId?: string,
+    organizationId?: string
+  ): Promise<WaitlistEntry[]> => {
+    const res = await StorageService.fetchWaitlistFromCloudDetailed(branchFilterId, organizationId);
     return res.waitlist;
   },
 
@@ -5789,18 +5933,15 @@ export const StorageService = {
       );
 
     try {
-      let orgId = isUuid(entry.organizationId) ? entry.organizationId : undefined;
-      if (!orgId) {
-        const { data: orgRow } = await supabase
-          .from('organizations')
-          .select('id')
-          .limit(1)
-          .maybeSingle();
-        orgId = orgRow?.id ? String(orgRow.id) : undefined;
-      }
+      const localOrg = StorageService.getOrganization();
+      const orgId = isUuid(entry.organizationId)
+        ? entry.organizationId
+        : isUuid(localOrg.id)
+          ? localOrg.id
+          : undefined;
 
       if (!orgId) {
-        return { success: false, error: 'Organização não encontrada no Supabase.' };
+        return { success: false, error: 'Organização ativa não identificada no Supabase.' };
       }
 
       let branchId = isUuid(entry.branchId) ? entry.branchId : undefined;

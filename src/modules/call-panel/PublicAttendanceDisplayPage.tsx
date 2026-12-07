@@ -181,13 +181,13 @@ export const PublicAttendanceDisplayPage: React.FC = () => {
   const resolvedRoomId = queryParams.roomId || 'all';
 
   const professionals = useMemo(
-    () => StorageService.getProfessionals().filter((p) => p.isActive !== false),
-    [catalogVersion]
+    () => StorageService.getProfessionals(resolvedOrgId).filter((p) => p.isActive !== false),
+    [catalogVersion, resolvedOrgId]
   );
 
   const rooms = useMemo(
-    () => StorageService.getRooms().filter((r) => r.isActive !== false),
-    [catalogVersion]
+    () => StorageService.getRooms(resolvedOrgId).filter((r) => r.isActive !== false),
+    [catalogVersion, resolvedOrgId]
   );
 
   const effectiveProfessionalId = useMemo(() => {
@@ -226,7 +226,9 @@ export const PublicAttendanceDisplayPage: React.FC = () => {
       setLoadError('');
       try {
         const [aptRes, cloudRes] = await Promise.all([
-          StorageService.fetchAppointmentsFromCloudDetailed(),
+          StorageService.fetchAppointmentsFromCloudDetailed(undefined, {
+            organizationId: resolvedOrgId,
+          }),
           AttendanceCloudService.fetchCallPanelSnapshot(resolvedOrgId, resolvedBranchId),
         ]);
 

@@ -480,12 +480,14 @@ async function resolveOrgUuid(organizationId?: string): Promise<string | null> {
   if (isServiceUuid(organizationId)) return organizationId.trim();
   const localOrg = StorageService.getOrganization();
   if (isServiceUuid(localOrg.id)) return localOrg.id.trim();
+  const slug = (localOrg.slug || '').trim().toLowerCase();
+  if (!slug) return null;
   const supabase = getSupabase();
   if (!supabase) return null;
   const { data } = await supabase
     .from('organizations')
     .select('id')
-    .eq('slug', (localOrg.slug || 'dr-newton-mureb').trim().toLowerCase())
+    .eq('slug', slug)
     .limit(1)
     .maybeSingle();
   return data?.id ? String(data.id) : null;
@@ -498,7 +500,7 @@ export const ServicesCloudService = {
   }): Promise<{ services: Service[]; error?: string }> => {
     const supabase = getSupabase();
     if (!supabase) {
-      const local = StorageService.getServices();
+      const local = StorageService.getServices(params?.organizationId);
       return {
         services: params?.includeInactive ? local : local.filter((s) => s.isActive !== false),
       };
@@ -506,12 +508,15 @@ export const ServicesCloudService = {
 
     try {
       const orgId = await resolveOrgUuid(params?.organizationId);
+      if (!orgId) {
+        return { services: [], error: 'Organização ativa não identificada.' };
+      }
       let query = supabase
         .from('services')
         .select('*, service_professionals (professional_id)')
+        .eq('organization_id', orgId)
         .order('name', { ascending: true });
 
-      if (orgId) query = query.eq('organization_id', orgId);
       if (!params?.includeInactive) query = query.eq('is_active', true);
 
       let { data, error } = await query;

@@ -33,12 +33,7 @@ async function resolveOrgId(hintOrgId?: string): Promise<string | undefined> {
   if (isUuid(hintOrgId)) return hintOrgId;
   const cachedOrg = StorageService.getOrganization();
   if (isUuid(cachedOrg.id)) return cachedOrg.id;
-
-  const supabase = getSupabase();
-  if (!supabase) return undefined;
-
-  const { data } = await supabase.from('organizations').select('id').limit(1).maybeSingle();
-  return data?.id ? String(data.id) : undefined;
+  return undefined;
 }
 
 async function resolveCurrentAuthUserId(): Promise<string | null> {
@@ -1092,6 +1087,9 @@ export const FinancialCloudService = {
 
     try {
       const orgId = await resolveOrgId(organizationId);
+      if (!orgId) {
+        return { items: [], error: 'Organização ativa não identificada para listar consultas.' };
+      }
       let aptQuery = supabase
         .from('appointments')
         .select(
@@ -1103,11 +1101,11 @@ export const FinancialCloudService = {
           service:services (id, name, price)
         `
         )
+        .eq('organization_id', orgId)
         .neq('status', 'cancelled')
         .order('start_time', { ascending: false })
         .limit(80);
 
-      if (orgId) aptQuery = aptQuery.eq('organization_id', orgId);
       if (branchFilterId && branchFilterId !== 'all' && isUuid(branchFilterId)) {
         aptQuery = aptQuery.eq('branch_id', branchFilterId);
       }
@@ -1117,10 +1115,10 @@ export const FinancialCloudService = {
         let flatAptQuery = supabase
           .from('appointments')
           .select('*')
+          .eq('organization_id', orgId)
           .neq('status', 'cancelled')
           .order('start_time', { ascending: false })
           .limit(80);
-        if (orgId) flatAptQuery = flatAptQuery.eq('organization_id', orgId);
         if (branchFilterId && branchFilterId !== 'all' && isUuid(branchFilterId)) {
           flatAptQuery = flatAptQuery.eq('branch_id', branchFilterId);
         }
@@ -1139,13 +1137,12 @@ export const FinancialCloudService = {
         };
       }
 
-      let finQuery = supabase
+      const finQuery = supabase
         .from('financial_transactions')
         .select('id, appointment_id, status, amount, receipt_number')
+        .eq('organization_id', orgId)
         .not('appointment_id', 'is', null)
         .neq('status', 'cancelled');
-
-      if (orgId) finQuery = finQuery.eq('organization_id', orgId);
 
       const { data: linkedFinRows } = await finQuery;
       const finByAptId = new Map<

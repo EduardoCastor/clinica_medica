@@ -157,18 +157,28 @@ export async function fetchAvailableSlots(
     DEFAULT_N8N_WEBHOOK_DISPONIBILIDADE
   ).trim();
 
-  const tenantSlug = tenantConfig?.tenantSlug || org.slug || 'dr-newton-mureb';
+  const tenantSlug = (tenantConfig?.tenantSlug || org.slug || '').trim();
   const orgId = isUuid(tenantConfig?.organizationId)
     ? tenantConfig?.organizationId
     : isUuid(org.id)
       ? org.id
       : '';
 
+  if (!orgId && !tenantSlug) {
+    return {
+      slots: [],
+      mensagem: 'Clínica não identificada para consultar horários disponíveis.',
+      error: 'Tenant ou organização não informada.',
+    };
+  }
+
   try {
     const urlObj = new URL(webhookUrl);
     urlObj.searchParams.set('data', dataSelecionada);
-    urlObj.searchParams.set('tenant', tenantSlug);
-    urlObj.searchParams.set('tenant_slug', tenantSlug);
+    if (tenantSlug) {
+      urlObj.searchParams.set('tenant', tenantSlug);
+      urlObj.searchParams.set('tenant_slug', tenantSlug);
+    }
     if (orgId) urlObj.searchParams.set('organization_id', orgId);
     if (isUuid(tenantConfig?.branchId)) urlObj.searchParams.set('branch_id', tenantConfig.branchId);
     if (isUuid(tenantConfig?.professionalId)) {
@@ -272,9 +282,13 @@ export async function submitBookingToN8nAndSupabase(
 ): Promise<SubmitBookingResult> {
   const clinic = StorageService.getClinic();
   const org = StorageService.getOrganization();
-  const services = StorageService.getServices();
-  const branches = StorageService.getBranches();
-  const professionals = StorageService.getProfessionals();
+  const scopedOrgHint =
+    (isUuid(input.tenantConfig?.organizationId) && input.tenantConfig?.organizationId) ||
+    (isUuid(org.id) && org.id) ||
+    undefined;
+  const services = StorageService.getServices(scopedOrgHint);
+  const branches = StorageService.getBranches(scopedOrgHint);
+  const professionals = StorageService.getProfessionals(scopedOrgHint);
 
   const targetBranch = branches.find((b) => b.id === input.branchId) || branches[0];
   const targetProfessional =
@@ -403,10 +417,11 @@ export async function submitBookingToN8nAndSupabase(
       if (sessionData?.session) {
         const supaOrgId = isUuid(organizationId) ? organizationId : undefined;
         let checkOrgId = supaOrgId;
-        if (!checkOrgId) {
+        if (!checkOrgId && tenantSlug) {
           const { data: orgRow } = await supabase
             .from('organizations')
             .select('id')
+            .eq('slug', tenantSlug.trim().toLowerCase())
             .limit(1)
             .maybeSingle();
           checkOrgId = orgRow?.id ? String(orgRow.id) : undefined;
@@ -437,8 +452,8 @@ export async function submitBookingToN8nAndSupabase(
   const newPatientRecord: Patient = {
     id: `pat_agenda_${Date.now()}`,
     organizationId,
-    originBranchId: targetBranch?.id || 'branch_cf_centro',
-    authorizedBranchIds: [targetBranch?.id || 'branch_cf_centro'],
+    originBranchId: targetBranch?.id || input.branchId || '',
+    authorizedBranchIds: targetBranch?.id || input.branchId ? [targetBranch?.id || input.branchId] : [],
     sharingMode: 'model_b_shared',
     fullName: input.nome.trim(),
     documentCpf: formattedCpf,
@@ -512,7 +527,7 @@ export async function submitBookingToN8nAndSupabase(
   const newAppointment: Appointment = {
     id: resolvedApptId,
     organizationId,
-    branchId: targetBranch?.id || 'branch_cf_centro',
+    branchId: targetBranch?.id || input.branchId || '',
     patientId: savedPatient.id,
     patientName: savedPatient.fullName,
     patientPhone: input.celularFormatted,
@@ -540,7 +555,7 @@ export async function submitBookingToN8nAndSupabase(
   if (megaapiCreds.isConfigured && megaapiCreds.hasInstanceKey) {
     await sendWhatsAppMessage(input.celularFormatted, confirmationMessage, clinic, {
       organizationId,
-      branchId: targetBranch?.id || 'branch_cf_centro',
+      branchId: targetBranch?.id || input.branchId || '',
       patientId: savedPatient.id,
       patientName: savedPatient.fullName,
       recordAttemptOnFailure: true,
@@ -548,7 +563,7 @@ export async function submitBookingToN8nAndSupabase(
   } else {
     await StorageService.sendMessageToCloud({
       organizationId,
-      branchId: targetBranch?.id || 'branch_cf_centro',
+      branchId: targetBranch?.id || input.branchId || '',
       patientId: savedPatient.id,
       patientName: savedPatient.fullName,
       recipientPhone: input.celularFormatted,
@@ -565,10 +580,11 @@ export async function submitBookingToN8nAndSupabase(
       const { data: sessionData } = await supabase.auth.getSession();
       if (sessionData?.session) {
         let supaOrgId = isUuid(organizationId) ? organizationId : undefined;
-        if (!supaOrgId) {
+        if (!supaOrgId && tenantSlug) {
           const { data: orgRow } = await supabase
             .from('organizations')
             .select('id')
+            .eq('slug', tenantSlug.trim().toLowerCase())
             .limit(1)
             .maybeSingle();
           supaOrgId = orgRow?.id ? String(orgRow.id) : undefined;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Calendar,
   Plus,
@@ -20,12 +20,15 @@ import {
   ExternalLink,
   DollarSign,
   CheckCircle2,
+  Building2,
+  Clock,
 } from 'lucide-react';
 import {
   Appointment,
   AppointmentStatus,
   FinancialCategory,
   Patient,
+  Professional,
   Service,
 } from '../../types';
 import { StorageService } from '../../services/storage';
@@ -92,8 +95,50 @@ function isUuid(value?: string): boolean {
   );
 }
 
+const PROFESSIONAL_BADGE_THEMES = [
+  { border: 'border-l-4 border-l-sky-500', dot: 'bg-sky-500', badge: 'bg-sky-50 text-sky-800 border-sky-200' },
+  { border: 'border-l-4 border-l-emerald-500', dot: 'bg-emerald-500', badge: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  { border: 'border-l-4 border-l-violet-500', dot: 'bg-violet-500', badge: 'bg-violet-50 text-violet-800 border-violet-200' },
+  { border: 'border-l-4 border-l-amber-500', dot: 'bg-amber-500', badge: 'bg-amber-50 text-amber-800 border-amber-200' },
+  { border: 'border-l-4 border-l-rose-500', dot: 'bg-rose-500', badge: 'bg-rose-50 text-rose-800 border-rose-200' },
+  { border: 'border-l-4 border-l-teal-500', dot: 'bg-teal-500', badge: 'bg-teal-50 text-teal-800 border-teal-200' },
+  { border: 'border-l-4 border-l-indigo-500', dot: 'bg-indigo-500', badge: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
+  { border: 'border-l-4 border-l-fuchsia-500', dot: 'bg-fuchsia-500', badge: 'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-200' },
+];
+
+function getProfessionalTheme(profId?: string, profColor?: string) {
+  const normalizedColor = (profColor || '').trim().toLowerCase();
+  if (normalizedColor.includes('059669') || normalizedColor.includes('10b981')) {
+    return PROFESSIONAL_BADGE_THEMES[1];
+  }
+  if (normalizedColor.includes('7c3aed') || normalizedColor.includes('8b5cf6')) {
+    return PROFESSIONAL_BADGE_THEMES[2];
+  }
+  if (normalizedColor.includes('d97706') || normalizedColor.includes('f59e0b')) {
+    return PROFESSIONAL_BADGE_THEMES[3];
+  }
+  if (normalizedColor.includes('e11d48') || normalizedColor.includes('f43f5e')) {
+    return PROFESSIONAL_BADGE_THEMES[4];
+  }
+  if (normalizedColor.includes('0d9488') || normalizedColor.includes('14b8a6')) {
+    return PROFESSIONAL_BADGE_THEMES[5];
+  }
+  if (normalizedColor.includes('4f46e5') || normalizedColor.includes('6366f1')) {
+    return PROFESSIONAL_BADGE_THEMES[6];
+  }
+  if (normalizedColor.includes('c026d3') || normalizedColor.includes('db2777')) {
+    return PROFESSIONAL_BADGE_THEMES[7];
+  }
+  const key = profId || 'default';
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return PROFESSIONAL_BADGE_THEMES[hash % PROFESSIONAL_BADGE_THEMES.length];
+}
+
 export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNavigateToRecord }) => {
-  const { activeBranchId, branches, clinic, organization } = useTenant();
+  const { activeBranchId, setActiveBranchId, branches, clinic, organization } = useTenant();
   const {
     currentUser,
     currentRole,
@@ -111,14 +156,57 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
   const canSeeFinancialStatus = canViewMenu('financial') || canConsultMenu('financial');
   const canBillAppointment = canSeeFinancialStatus && canCreateInMenu('financial');
 
+  const authorizedBranches = useMemo(() => {
+    const orgBranches = isUuid(organization.id)
+      ? branches.filter((b) => b.organizationId === organization.id)
+      : branches;
+    if (
+      currentRole !== 'super_admin' &&
+      currentRole !== 'clinic_admin' &&
+      currentUser.authorizedBranchIds &&
+      currentUser.authorizedBranchIds.length > 0
+    ) {
+      return orgBranches.filter((b) => currentUser.authorizedBranchIds?.includes(b.id));
+    }
+    return orgBranches;
+  }, [branches, organization.id, currentRole, currentUser.authorizedBranchIds]);
+
+  const canSelectAllBranches = useMemo(
+    () =>
+      authorizedBranches.length > 1 &&
+      (currentRole === 'super_admin' ||
+        currentRole === 'clinic_admin' ||
+        (currentUser.authorizedBranchIds?.length || 0) > 1),
+    [authorizedBranches.length, currentRole, currentUser.authorizedBranchIds]
+  );
+
+  const effectiveBranchId = useMemo(() => {
+    if (activeBranchId === 'all') {
+      if (canSelectAllBranches || authorizedBranches.length === 0) return 'all';
+      return authorizedBranches[0].id;
+    }
+    if (authorizedBranches.some((b) => b.id === activeBranchId)) {
+      return activeBranchId;
+    }
+    if (canSelectAllBranches) return 'all';
+    return authorizedBranches[0]?.id || 'all';
+  }, [activeBranchId, authorizedBranches, canSelectAllBranches]);
+
   const shouldFilterByBranch = Boolean(
-    activeBranchId && activeBranchId !== 'all' && isUuid(activeBranchId)
+    effectiveBranchId && effectiveBranchId !== 'all' && isUuid(effectiveBranchId)
   );
 
   const [appointments, setAppointments] = useState<Appointment[]>(() =>
-    StorageService.getAppointments(shouldFilterByBranch ? activeBranchId : undefined)
+    isUuid(organization.id)
+      ? StorageService.getAppointments(
+          shouldFilterByBranch ? effectiveBranchId : undefined,
+          organization.id
+        )
+      : []
   );
-  const professionals = StorageService.getProfessionals();
+  const [professionals, setProfessionals] = useState<Professional[]>(() =>
+    isUuid(organization.id) ? StorageService.getProfessionals(organization.id) : []
+  );
 
   // Interactive Date & View Filters
   const todayYmd = getLocalYmd();
@@ -183,10 +271,45 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
       : getClinicWebsitePublicUrl(StorageService.getWebsite(), clinicDomains);
   const bookingDomain = bookingUrl.replace(/^https?:\/\//, '');
 
+  const scopedProfessionals = useMemo(() => {
+    const activeProfs = professionals.filter(
+      (p) => p.isActive !== false && (!isUuid(organization.id) || p.organizationId === organization.id)
+    );
+    if (!shouldFilterByBranch) return activeProfs;
+    return activeProfs.filter(
+      (p) => !p.branchIds || p.branchIds.length === 0 || p.branchIds.includes(effectiveBranchId)
+    );
+  }, [professionals, organization.id, shouldFilterByBranch, effectiveBranchId]);
+
+  // Reset imediato de estado em memória quando a clínica ativa muda
+  useEffect(() => {
+    setAppointments([]);
+    setClinicPatients([]);
+    setClinicServices([]);
+    setInactivePatientIds(new Set());
+    setBilledAppointmentIds(new Set());
+    setFinancialCategories([]);
+    setSyncError(null);
+    setSelectedProfessional('all');
+    setSelectedStatus('all');
+    setSearchQuery('');
+    setProfessionals(isUuid(organization.id) ? StorageService.getProfessionals(organization.id) : []);
+  }, [organization.id]);
+
+  // Garante que o filtro de profissional permaneça válido para a clínica/filial atual
+  useEffect(() => {
+    if (
+      selectedProfessional !== 'all' &&
+      !scopedProfessionals.some((p) => p.id === selectedProfessional)
+    ) {
+      setSelectedProfessional('all');
+    }
+  }, [selectedProfessional, scopedProfessionals]);
+
   const loadBillingMetadata = useCallback(async () => {
-    if (!canSeeFinancialStatus) return;
+    if (!canSeeFinancialStatus || !isUuid(organization.id)) return;
     const [finRes, catRes, srvRes] = await Promise.all([
-      FinancialCloudService.fetchFinancialFromCloud(activeBranchId, organization.id),
+      FinancialCloudService.fetchFinancialFromCloud(effectiveBranchId, organization.id),
       FinancialCloudService.fetchFinancialCategoriesFromCloud(organization.id),
       FinancialCloudService.fetchServicesFromCloud(organization.id),
     ]);
@@ -199,16 +322,26 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
     setBilledAppointmentIds(billedSet);
     setFinancialCategories(catRes.categories);
     setClinicServices(srvRes.services);
-  }, [canSeeFinancialStatus, activeBranchId, organization.id]);
+  }, [canSeeFinancialStatus, effectiveBranchId, organization.id]);
 
   const loadAppointments = useCallback(
     async (silent = false) => {
+      if (!isUuid(organization.id)) {
+        setAppointments([]);
+        setIsSyncing(false);
+        return;
+      }
+
       if (!silent) setIsSyncing(true);
       const [res, patRes] = await Promise.all([
-        StorageService.fetchAppointmentsFromCloudDetailed(),
-        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, { includeInactive: true }).catch(
-          () => ({ patients: [] as Patient[] })
-        ),
+        StorageService.fetchAppointmentsFromCloudDetailed(undefined, {
+          organizationId: organization.id,
+          branchId: shouldFilterByBranch ? effectiveBranchId : undefined,
+        }),
+        ClinicalCloudService.fetchPatientsFromCloud(effectiveBranchId, {
+          includeInactive: true,
+          organizationId: organization.id,
+        }).catch(() => ({ patients: [] as Patient[] })),
       ]);
       setSyncError(res.error || null);
 
@@ -224,35 +357,42 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
       setInactivePatientIds(inactiveSet);
       setClinicPatients(activeList);
 
+      const orgFiltered = res.appointments.filter((a) => a.organizationId === organization.id);
       const filteredByBranch = shouldFilterByBranch
-        ? res.appointments.filter((a) => a.branchId === activeBranchId)
-        : res.appointments;
+        ? orgFiltered.filter((a) => a.branchId === effectiveBranchId)
+        : orgFiltered;
 
       setAppointments(filteredByBranch);
+      setProfessionals(StorageService.getProfessionals(organization.id));
       void loadBillingMetadata();
       setLastSyncedAt(
         new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
       );
       if (!silent) setIsSyncing(false);
     },
-    [activeBranchId, shouldFilterByBranch, loadBillingMetadata]
+    [organization.id, effectiveBranchId, shouldFilterByBranch, loadBillingMetadata]
   );
 
   useEffect(() => {
     void loadAppointments(false);
   }, [loadAppointments]);
 
-  // Supabase Realtime subscription + localStorage listener + 30s fallback polling
+  // Supabase Realtime subscription (isolado por organization_id) + listener local + polling 30s
   useEffect(() => {
     const supabase = getSupabase();
     let channel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
 
-    if (supabase) {
+    if (supabase && isUuid(organization.id)) {
       channel = supabase
-        .channel('appointments-realtime')
+        .channel(`appointments-realtime-${organization.id}`)
         .on(
           'postgres_changes',
-          { event: '*', schema: 'public', table: 'appointments' },
+          {
+            event: '*',
+            schema: 'public',
+            table: 'appointments',
+            filter: `organization_id=eq.${organization.id}`,
+          },
           () => {
             void loadAppointments(true);
           }
@@ -261,14 +401,23 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
     }
 
     const handleStorageUpdate = () => {
+      if (!isUuid(organization.id)) {
+        setAppointments([]);
+        setProfessionals([]);
+        return;
+      }
+      setProfessionals(StorageService.getProfessionals(organization.id));
       setAppointments(
-        StorageService.getAppointments(shouldFilterByBranch ? activeBranchId : undefined)
+        StorageService.getAppointments(
+          shouldFilterByBranch ? effectiveBranchId : undefined,
+          organization.id
+        )
       );
     };
     window.addEventListener('medsync_storage_update', handleStorageUpdate);
 
     const pollInterval = window.setInterval(() => {
-      if (getSupabase()) {
+      if (getSupabase() && isUuid(organization.id)) {
         void loadAppointments(true);
       }
     }, 30000);
@@ -280,7 +429,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
         void supabase.removeChannel(channel);
       }
     };
-  }, [activeBranchId, shouldFilterByBranch, loadAppointments]);
+  }, [organization.id, effectiveBranchId, shouldFilterByBranch, loadAppointments]);
 
   const handleUpdateStatus = async (
     id: string,
@@ -295,7 +444,10 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
       setGoogleFeedback({ type: 'warning', text: res.googleWarning });
     }
     setAppointments(
-      StorageService.getAppointments(shouldFilterByBranch ? activeBranchId : undefined)
+      StorageService.getAppointments(
+        shouldFilterByBranch ? effectiveBranchId : undefined,
+        organization.id
+      )
     );
     setUpdatingId(null);
   };
@@ -393,6 +545,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
 
       const cloudPatients = await ClinicalCloudService.fetchPatientsFromCloud(apt.branchId, {
         includeInactive: true,
+        organizationId: organization.id,
       });
       if (cloudPatients.error) {
         setSyncError(cloudPatients.error);
@@ -429,9 +582,15 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
     setTimeout(() => setCopiedAgendaLink(false), 2500);
   };
 
-  // Period + Search + Status + Professional Filtering
+  // Organization + Branch + Period + Search + Status + Strict Professional ID Filtering
   const filteredAppointments = appointments
     .filter((apt) => {
+      if (isUuid(organization.id) && apt.organizationId && apt.organizationId !== organization.id) {
+        return false;
+      }
+      if (shouldFilterByBranch && apt.branchId !== effectiveBranchId) {
+        return false;
+      }
       if (
         currentRole !== 'super_admin' &&
         currentRole !== 'clinic_admin' &&
@@ -461,16 +620,8 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
         if (aptLocalDate.slice(0, 7) !== referenceDate.slice(0, 7)) return false;
       }
 
-      if (selectedProfessional !== 'all') {
-        const selectedProfObj = professionals.find((p) => p.id === selectedProfessional);
-        const matchesId = apt.professionalId === selectedProfessional;
-        const matchesName = Boolean(
-          selectedProfObj &&
-            apt.professionalName.toLowerCase().includes(selectedProfObj.fullName.toLowerCase())
-        );
-        if (!matchesId && !matchesName) {
-          return false;
-        }
+      if (selectedProfessional !== 'all' && apt.professionalId !== selectedProfessional) {
+        return false;
       }
       if (selectedStatus !== 'all' && apt.status !== selectedStatus) {
         return false;
@@ -540,11 +691,20 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
       {/* Top Header */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-3 border-b border-slate-200">
         <div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-            Agenda Visual de Consultas
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
+              Agenda Visual de Consultas
+            </h1>
+            {organization.name && (
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-800 bg-sky-50 border border-sky-200 px-2.5 py-0.5 rounded-lg">
+                <Building2 className="w-3 h-3 text-sky-600" />
+                <span>{clinic.tradeName || organization.name}</span>
+              </span>
+            )}
+          </div>
           <p className="text-xs text-slate-500 mt-1">
-            Gestão de atendimentos em tempo real integrada ao portal <code className="font-mono text-slate-700">{bookingDomain}</code>.
+            Gestão isolada por clínica e profissional em tempo real integrada ao portal{' '}
+            <code className="font-mono text-slate-700">{bookingDomain}</code>.
           </p>
         </div>
 
@@ -634,7 +794,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
       )}
 
       {/* Filter & Period Controls */}
-      <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         {/* Left: View Mode Segmented Control */}
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl w-fit">
           <button
@@ -675,7 +835,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
           </button>
         </div>
 
-        {/* Right: Search & Dropdowns */}
+        {/* Right: Search, Branch, Professional & Status Dropdowns */}
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
@@ -684,17 +844,38 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
               placeholder="Buscar paciente ou procedimento..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500 w-56"
+              className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500 w-52"
             />
           </div>
 
+          {authorizedBranches.length > 0 && (
+            <select
+              aria-label="Filtrar por Filial"
+              value={effectiveBranchId}
+              onChange={(e) => setActiveBranchId(e.target.value)}
+              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-xl bg-white text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
+            >
+              {canSelectAllBranches && <option value="all">Todas as Filiais</option>}
+              {authorizedBranches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          )}
+
           <select
+            aria-label="Filtrar por Profissional"
             value={selectedProfessional}
             onChange={(e) => setSelectedProfessional(e.target.value)}
-            className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+            className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-xl bg-white text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-sky-500"
           >
-            <option value="all">Todos os Profissionais</option>
-            {professionals.map((p) => (
+            <option value="all">
+              {scopedProfessionals.length > 1
+                ? `Todos os Profissionais (${scopedProfessionals.length})`
+                : 'Todos os Profissionais'}
+            </option>
+            {scopedProfessionals.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.fullName}
               </option>
@@ -702,6 +883,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
           </select>
 
           <select
+            aria-label="Filtrar por Status"
             value={selectedStatus}
             onChange={(e) => setSelectedStatus(e.target.value)}
             className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
@@ -878,7 +1060,12 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                     hour: '2-digit',
                     minute: '2-digit',
                   });
+                  const durationMinutes =
+                    apt.serviceDurationMinutesSnapshot ??
+                    Math.max(5, Math.round((endDt.getTime() - startDt.getTime()) / 60000));
                   const dateStr = startDt.toLocaleDateString('pt-BR');
+                  const profObj = professionals.find((p) => p.id === apt.professionalId);
+                  const profTheme = getProfessionalTheme(apt.professionalId, profObj?.color);
                   const branchObj = branches.find((b) => b.id === apt.branchId);
                   const branchAddr = branchObj
                     ? `${branchObj.name} (${branchObj.street}, ${branchObj.number} - ${branchObj.city}/${branchObj.state})`
@@ -892,20 +1079,26 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                   return (
                     <tr
                       key={apt.id}
-                      className={
+                      className={`${profTheme.border} ${
                         isPatientInactive
                           ? 'bg-slate-50/90 hover:bg-slate-100/80 transition'
                           : 'hover:bg-slate-50/70 transition'
-                      }
+                      }`}
                     >
-                      {/* Time */}
+                      {/* Time & Duration */}
                       <td className="py-3 px-3.5 whitespace-nowrap">
                         <div className="font-bold text-slate-900 tabular-nums font-mono">
                           {startTimeStr} - {endTimeStr}
                         </div>
-                        <span className="text-[11px] text-slate-500 tabular-nums font-mono block">
-                          {dateStr}
-                        </span>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span className="text-[11px] text-slate-500 tabular-nums font-mono">
+                            {dateStr}
+                          </span>
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.2 rounded border border-slate-200">
+                            <Clock className="w-2.5 h-2.5 text-slate-500" />
+                            {durationMinutes} min
+                          </span>
+                        </div>
                         {apt.isOverbook && (
                           <span className="inline-block mt-0.5 text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
                             Encaixe
@@ -939,23 +1132,26 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                       </td>
 
                       {/* Professional & Room */}
-                      <td className="py-3 px-3.5 max-w-[210px]">
-                        <div className="font-semibold text-slate-800 flex items-center gap-1.5">
-                          <Stethoscope className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                      <td className="py-3 px-3.5 max-w-[220px]">
+                        <div
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold max-w-full ${profTheme.badge}`}
+                        >
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${profTheme.dot}`} />
+                          <Stethoscope className="w-3 h-3 shrink-0" />
                           <span className="truncate">{apt.professionalName}</span>
                         </div>
-                        <span className="text-[11px] text-slate-500 block truncate">
+                        <span className="text-[11px] text-slate-500 block truncate mt-0.5 pl-0.5">
                           {apt.roomName || 'Consultório 01'}
                         </span>
                       </td>
 
-                      {/* Service */}
+                      {/* Service & Branch */}
                       <td className="py-3 px-3.5 max-w-[190px]">
                         <span className="font-medium text-slate-800 block truncate">
                           {apt.serviceName || 'Consulta Médica'}
                         </span>
-                        <span className="text-[10px] text-slate-400 block truncate">
-                          {apt.branchName || branchObj?.name || 'Unidade Matriz'}
+                        <span className="text-[10px] text-slate-500 block truncate mt-0.5">
+                          {apt.branchName || branchObj?.name || 'Unidade'}
                         </span>
                       </td>
 
@@ -1241,8 +1437,8 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                                   onClick={async () => {
                                     if (clinicPatients.length === 0) {
                                       const patRes = await ClinicalCloudService.fetchPatientsFromCloud(
-                                        activeBranchId,
-                                        { includeInactive: false }
+                                        effectiveBranchId,
+                                        { includeInactive: false, organizationId: organization.id }
                                       ).catch(() => ({ patients: [] as Patient[] }));
                                       setClinicPatients(patRes.patients);
                                     }
@@ -1369,8 +1565,8 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
           isOpen={Boolean(billingAppointment)}
           onClose={() => setBillingAppointment(null)}
           organizationId={organization.id}
-          activeBranchId={activeBranchId}
-          branches={branches}
+          activeBranchId={effectiveBranchId}
+          branches={authorizedBranches}
           categories={financialCategories}
           patients={clinicPatients}
           professionals={professionals}

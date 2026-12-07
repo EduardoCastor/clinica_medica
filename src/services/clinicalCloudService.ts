@@ -113,8 +113,8 @@ async function resolveCloudOrganizationId(
     const localOrg = StorageService.getOrganization();
     if (isUuid(localOrg.id)) {
       orgId = localOrg.id;
-    } else {
-      const slug = (localOrg.slug || 'dr-newton-mureb').trim().toLowerCase();
+    } else if (localOrg.slug && localOrg.slug.trim()) {
+      const slug = localOrg.slug.trim().toLowerCase();
       const { data: orgBySlug, error: slugErr } = await supabase
         .from('organizations')
         .select('id')
@@ -127,22 +127,12 @@ async function resolveCloudOrganizationId(
       }
       if (orgBySlug?.id) {
         orgId = String(orgBySlug.id);
-      } else {
-        const { data: firstOrg, error: firstOrgErr } = await supabase
-          .from('organizations')
-          .select('id')
-          .limit(1)
-          .maybeSingle();
-        if (firstOrgErr) {
-          return { error: formatPgError(firstOrgErr, 'Não foi possível consultar organizations no Supabase.') };
-        }
-        if (firstOrg?.id) orgId = String(firstOrg.id);
       }
     }
   }
 
   if (!orgId) {
-    return { error: 'Nenhuma organização encontrada no Supabase. Execute as migrações e a carga inicial (seed).' };
+    return { error: 'Organização ativa não identificada no Supabase.' };
   }
   return { organizationId: orgId };
 }
@@ -610,7 +600,7 @@ export const ClinicalCloudService = {
 
   fetchPatientsFromCloud: async (
     branchFilterId?: string,
-    options?: { includeInactive?: boolean }
+    options?: { includeInactive?: boolean; organizationId?: string }
   ): Promise<{ patients: Patient[]; source: 'supabase' | 'local'; error?: string }> => {
     const includeInactive = options?.includeInactive === true;
     const supabase = getSupabase();
@@ -623,7 +613,10 @@ export const ClinicalCloudService = {
     }
 
     try {
-      const ctxRes = await resolveCloudContext(supabase, { branchId: branchFilterId });
+      const ctxRes = await resolveCloudContext(supabase, {
+        organizationId: options?.organizationId,
+        branchId: branchFilterId,
+      });
       if (!ctxRes.context) {
         return { patients: [], source: 'supabase', error: ctxRes.error };
       }

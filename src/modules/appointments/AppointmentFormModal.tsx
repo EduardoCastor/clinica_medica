@@ -63,18 +63,20 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
 }) => {
   const { branches, activeBranchId, clinic, organization } = useTenant();
   const [patients, setPatients] = useState<Patient[]>(() =>
-    StorageService.getPatients(undefined, { includeInactive: false })
+    StorageService.getPatients(undefined, { includeInactive: false, organizationId: organization.id })
   );
   const [professionals, setProfessionals] = useState<Professional[]>(() =>
-    StorageService.getProfessionals().filter((p) => p.isActive !== false)
+    StorageService.getProfessionals(organization.id).filter((p) => p.isActive !== false)
   );
-  const [allServices, setAllServices] = useState<Service[]>(() => StorageService.getServices());
+  const [allServices, setAllServices] = useState<Service[]>(() =>
+    StorageService.getServices(organization.id)
+  );
   const [cloudAppointments, setCloudAppointments] = useState<Appointment[]>(() =>
-    StorageService.getAppointments()
+    StorageService.getAppointments(undefined, organization.id)
   );
   const [availabilityRules, setAvailabilityRules] = useState<ProfessionalAvailabilityRule[]>([]);
   const [timeBlocks, setTimeBlocks] = useState<ProfessionalTimeBlock[]>([]);
-  const rooms = StorageService.getRooms();
+  const rooms = StorageService.getRooms(organization.id);
 
   const defaultBranch = activeBranchId !== 'all' ? activeBranchId : branches[0]?.id || '';
 
@@ -113,14 +115,20 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     if (!isOpen) return;
     let cancelled = false;
 
-    const latestPatients = StorageService.getPatients(undefined, { includeInactive: false });
-    const latestProfs = StorageService.getProfessionals().filter((p) => p.isActive !== false);
-    const latestServices = StorageService.getServices();
+    const latestPatients = StorageService.getPatients(undefined, {
+      includeInactive: false,
+      organizationId: organization.id,
+    });
+    const latestProfs = StorageService.getProfessionals(organization.id).filter(
+      (p) => p.isActive !== false
+    );
+    const latestServices = StorageService.getServices(organization.id);
     const activeServicesInit = latestServices.filter((s) => s.isActive !== false);
 
     setPatients(latestPatients);
     setProfessionals(latestProfs);
     setAllServices(latestServices);
+    setCloudAppointments(StorageService.getAppointments(undefined, organization.id));
     setErrorMessage('');
 
     if (existingAppointment) {
@@ -184,7 +192,10 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     setSelectedN8nInicio('');
 
     Promise.all([
-      ClinicalCloudService.fetchPatientsFromCloud(defaultBranch, { includeInactive: false }),
+      ClinicalCloudService.fetchPatientsFromCloud(defaultBranch, {
+        includeInactive: false,
+        organizationId: organization.id,
+      }),
       ServicesCloudService.fetchServicesWithProfessionalsFromCloud({
         organizationId: organization.id,
         includeInactive: true,
@@ -192,7 +203,9 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       ServicesCloudService.fetchAvailabilityAndBlocksFromCloud({
         organizationId: organization.id,
       }),
-      StorageService.fetchAppointmentsFromCloudDetailed(),
+      StorageService.fetchAppointmentsFromCloudDetailed(undefined, {
+        organizationId: organization.id,
+      }),
     ]).then(([patRes, srvRes, schedRes, aptRes]) => {
       if (cancelled) return;
 
@@ -372,14 +385,14 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     setSlotsInfo('');
     try {
       const [aptRes, schedRes] = await Promise.all([
-        StorageService.fetchAppointmentsFromCloudDetailed(),
+        StorageService.fetchAppointmentsFromCloudDetailed(undefined, {
+          organizationId: organization.id,
+        }),
         ServicesCloudService.fetchAvailabilityAndBlocksFromCloud({
           organizationId: organization.id,
         }),
       ]);
-      if (aptRes.appointments.length > 0) {
-        setCloudAppointments(aptRes.appointments);
-      }
+      setCloudAppointments(aptRes.appointments);
       setAvailabilityRules(schedRes.rules);
       setTimeBlocks(schedRes.blocks);
 
@@ -460,6 +473,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     setIsSubmitting(true);
 
     const res = await StorageService.createAppointmentInCloud({
+      organizationId: organization.id,
       existingAppointmentId: existingAppointment?.id,
       existingPatientId: patientMode === 'existing' ? patientId : undefined,
       newPatient:

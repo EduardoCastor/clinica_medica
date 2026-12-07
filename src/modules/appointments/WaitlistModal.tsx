@@ -15,7 +15,7 @@ export const WaitlistModal: React.FC<WaitlistModalProps> = ({ isOpen, onClose, o
   const { activeBranchId, branches, organization } = useTenant();
   const [waitlist, setWaitlist] = useState<WaitlistEntry[]>([]);
   const [patients, setPatients] = useState<Patient[]>([]);
-  const professionals = StorageService.getProfessionals();
+  const professionals = StorageService.getProfessionals(organization.id);
 
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -27,26 +27,42 @@ export const WaitlistModal: React.FC<WaitlistModalProps> = ({ isOpen, onClose, o
   const [notes, setNotes] = useState('');
   const [selectedDays, setSelectedDays] = useState<string[]>(['Segunda', 'Quarta', 'Sexta']);
 
+  useEffect(() => {
+    setWaitlist([]);
+    setPatients([]);
+    setProfessionalId('');
+  }, [organization.id]);
+
   const refreshWaitlist = useCallback(async () => {
+    if (!organization.id) {
+      setWaitlist([]);
+      return;
+    }
     setIsLoading(true);
     setErrorMessage('');
-    const res = await StorageService.fetchWaitlistFromCloudDetailed(activeBranchId);
+    const res = await StorageService.fetchWaitlistFromCloudDetailed(activeBranchId, organization.id);
     setWaitlist(res.waitlist);
     if (res.error) {
       setErrorMessage(res.error);
     }
     setIsLoading(false);
-  }, [activeBranchId]);
+  }, [activeBranchId, organization.id]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !organization.id) return;
     let cancelled = false;
 
     const loadInitial = async () => {
       setErrorMessage('');
-      setProfessionalId((prev) => prev || professionals[0]?.id || '');
+      const orgProfs = StorageService.getProfessionals(organization.id);
+      setProfessionalId((prev) =>
+        prev && orgProfs.some((p) => p.id === prev) ? prev : orgProfs[0]?.id || ''
+      );
       const [patRes] = await Promise.all([
-        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, { includeInactive: false }),
+        ClinicalCloudService.fetchPatientsFromCloud(activeBranchId, {
+          includeInactive: false,
+          organizationId: organization.id,
+        }),
         refreshWaitlist(),
       ]);
       if (cancelled) return;
@@ -62,7 +78,7 @@ export const WaitlistModal: React.FC<WaitlistModalProps> = ({ isOpen, onClose, o
     return () => {
       cancelled = true;
     };
-  }, [isOpen, activeBranchId, refreshWaitlist]);
+  }, [isOpen, activeBranchId, organization.id, refreshWaitlist]);
 
   if (!isOpen) return null;
 
