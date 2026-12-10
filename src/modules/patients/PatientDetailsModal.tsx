@@ -1084,12 +1084,18 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
                           <div className="absolute -left-[31px] top-1 w-4 h-4 rounded-full bg-sky-600 border-2 border-white ring-2 ring-sky-200" />
                           <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-1">
                             <div className="flex items-center justify-between font-bold text-slate-900">
-                              <span>Consulta / Evolução &bull; {rec.professionalName}</span>
+                              <span>
+                                {rec.consultationType === 'free_text' ? 'Evolução Livre' : 'Consulta / Evolução SOAP'} &bull; {rec.professionalName}
+                              </span>
                               <span className="text-slate-400 font-normal">
                                 {new Date(rec.recordDate).toLocaleDateString('pt-BR')}
                               </span>
                             </div>
-                            <p className="text-slate-600">{rec.chiefComplaint}</p>
+                            <p className="text-slate-600 line-clamp-3">
+                              {rec.consultationType === 'free_text'
+                                ? rec.evolutionNotes || rec.chiefComplaint || rec.therapeuticPlan
+                                : rec.chiefComplaint}
+                            </p>
                           </div>
                         </div>
                       ))}
@@ -1176,12 +1182,26 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
                             </button>
                           </div>
                         </div>
-                        <p>
-                          <strong>Queixa Principal:</strong> {rec.chiefComplaint}
-                        </p>
-                        <p>
-                          <strong>Plano Terapêutico:</strong> {rec.therapeuticPlan}
-                        </p>
+                        {rec.consultationType === 'free_text' ? (
+                          <p className="whitespace-pre-line">
+                            <strong>Evolução Livre:</strong>{' '}
+                            {rec.evolutionNotes || rec.chiefComplaint || rec.therapeuticPlan}
+                          </p>
+                        ) : (
+                          <>
+                            <p>
+                              <strong>Queixa Principal:</strong> {rec.chiefComplaint}
+                            </p>
+                            <p>
+                              <strong>Plano Terapêutico:</strong> {rec.therapeuticPlan}
+                            </p>
+                          </>
+                        )}
+                        {rec.fieldAttachments && rec.fieldAttachments.length > 0 && (
+                          <p className="text-[11px] text-slate-500">
+                            <strong>Anexos:</strong> {rec.fieldAttachments.length} arquivo(s) vinculado(s) no PEP
+                          </p>
+                        )}
                       </div>
                     ))
                   )}

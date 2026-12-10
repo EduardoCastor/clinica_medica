@@ -845,59 +845,150 @@ const MedicalRecordCanvas: React.FC<{
         </div>
       )}
 
-      {/* SOAP Sections */}
+      {/* Evolution Body: SOAP vs Evolução Livre */}
       <div className="space-y-4 flex-1 print:flex-none text-xs">
-        <div className="medsync-break-avoid p-3.5 rounded-lg border border-slate-200 space-y-1">
-          <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
-            S — Subjetivo / Queixa Principal e Anamnese
-          </span>
-          <p className="text-slate-800 whitespace-pre-line leading-relaxed">{record.chiefComplaint}</p>
-          {record.clinicalHistory && (
-            <p className="text-slate-600 whitespace-pre-line leading-relaxed pt-1 border-t border-slate-100">
-              {record.clinicalHistory}
-            </p>
-          )}
-        </div>
-
-        {record.physicalExam && (
-          <div className="medsync-break-avoid p-3.5 rounded-lg border border-slate-200 space-y-1">
-            <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
-              O — Exame Físico e Achados Objetivos
-            </span>
-            <p className="text-slate-700 whitespace-pre-line leading-relaxed">{record.physicalExam}</p>
-          </div>
-        )}
-
-        <div className="medsync-break-avoid p-3.5 rounded-lg border border-slate-200 space-y-1.5">
-          <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
-            A — Avaliação Clínica e Hipóteses Diagnósticas
-          </span>
-          <p className="text-slate-800 leading-relaxed">
-            {record.diagnosticHypothesis || 'Avaliação médica ambulatorial.'}
-          </p>
-          {record.cid10Codes && record.cid10Codes.length > 0 && (
-            <div className="flex flex-wrap gap-2 pt-1">
-              {record.cid10Codes.map((cid) => (
-                <span
-                  key={cid.code}
-                  className="px-2 py-0.5 bg-slate-100 border border-slate-300 rounded text-[11px] font-mono"
-                >
-                  <strong>{cid.code}</strong> · {cid.description}
-                </span>
-              ))}
+        {record.consultationType === 'free_text' ? (
+          <>
+            <div className="medsync-break-avoid p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
+                Evolução Clínica Livre
+              </span>
+              <p className="text-slate-800 whitespace-pre-line leading-relaxed">
+                {record.evolutionNotes || record.chiefComplaint || record.therapeuticPlan || 'Evolução registrada.'}
+              </p>
+              {record.fieldAttachments &&
+                record.fieldAttachments.filter((a) => !a.addendumId).length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-600">
+                    <strong>Anexos vinculados à evolução:</strong>{' '}
+                    {record.fieldAttachments
+                      .filter((a) => !a.addendumId)
+                      .map((a) => a.fileName)
+                      .join(', ')}
+                  </div>
+                )}
             </div>
-          )}
-        </div>
 
-        <div className="medsync-break-avoid p-3.5 rounded-lg border border-slate-200 space-y-1.5">
-          <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
-            P — Plano Terapêutico e Condutas
-          </span>
-          <p className="text-slate-800 whitespace-pre-line leading-relaxed">{record.therapeuticPlan}</p>
-          {record.evolutionNotes && (
-            <p className="text-slate-600 italic pt-1 border-t border-slate-100">{record.evolutionNotes}</p>
-          )}
-        </div>
+            {record.cid10Codes && record.cid10Codes.length > 0 && (
+              <div className="medsync-break-avoid p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+                <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
+                  Codificação CID-10 Vinculada
+                </span>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {record.cid10Codes.map((cid) => (
+                    <span
+                      key={cid.code}
+                      className="px-2 py-0.5 bg-slate-100 border border-slate-300 rounded text-[11px] font-mono"
+                    >
+                      <strong>{cid.code}</strong> · {cid.description}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="medsync-break-avoid p-3.5 rounded-lg border border-slate-200 space-y-1">
+              <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
+                S — Subjetivo / Queixa Principal e Anamnese
+              </span>
+              <p className="text-slate-800 whitespace-pre-line leading-relaxed">{record.chiefComplaint}</p>
+              {record.clinicalHistory && (
+                <p className="text-slate-600 whitespace-pre-line leading-relaxed pt-1 border-t border-slate-100">
+                  {record.clinicalHistory}
+                </p>
+              )}
+              {record.fieldAttachments &&
+                record.fieldAttachments.filter((a) => !a.addendumId && a.fieldKey === 'subjective')
+                  .length > 0 && (
+                  <p className="text-[11px] text-slate-600 pt-1 border-t border-slate-100">
+                    <strong>Anexos (S):</strong>{' '}
+                    {record.fieldAttachments
+                      .filter((a) => !a.addendumId && a.fieldKey === 'subjective')
+                      .map((a) => a.fileName)
+                      .join(', ')}
+                  </p>
+                )}
+            </div>
+
+            {(record.physicalExam ||
+              (record.fieldAttachments &&
+                record.fieldAttachments.some((a) => !a.addendumId && a.fieldKey === 'objective'))) && (
+              <div className="medsync-break-avoid p-3.5 rounded-lg border border-slate-200 space-y-1">
+                <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
+                  O — Exame Físico e Achados Objetivos
+                </span>
+                {record.physicalExam && (
+                  <p className="text-slate-700 whitespace-pre-line leading-relaxed">{record.physicalExam}</p>
+                )}
+                {record.fieldAttachments &&
+                  record.fieldAttachments.filter((a) => !a.addendumId && a.fieldKey === 'objective')
+                    .length > 0 && (
+                    <p className="text-[11px] text-slate-600 pt-1 border-t border-slate-100">
+                      <strong>Anexos (O):</strong>{' '}
+                      {record.fieldAttachments
+                        .filter((a) => !a.addendumId && a.fieldKey === 'objective')
+                        .map((a) => a.fileName)
+                        .join(', ')}
+                    </p>
+                  )}
+              </div>
+            )}
+
+            <div className="medsync-break-avoid p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
+                A — Avaliação Clínica e Hipóteses Diagnósticas
+              </span>
+              <p className="text-slate-800 leading-relaxed">
+                {record.diagnosticHypothesis || 'Avaliação médica ambulatorial.'}
+              </p>
+              {record.cid10Codes && record.cid10Codes.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {record.cid10Codes.map((cid) => (
+                    <span
+                      key={cid.code}
+                      className="px-2 py-0.5 bg-slate-100 border border-slate-300 rounded text-[11px] font-mono"
+                    >
+                      <strong>{cid.code}</strong> · {cid.description}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {record.fieldAttachments &&
+                record.fieldAttachments.filter((a) => !a.addendumId && a.fieldKey === 'assessment')
+                  .length > 0 && (
+                  <p className="text-[11px] text-slate-600 pt-1 border-t border-slate-100">
+                    <strong>Anexos (A):</strong>{' '}
+                    {record.fieldAttachments
+                      .filter((a) => !a.addendumId && a.fieldKey === 'assessment')
+                      .map((a) => a.fileName)
+                      .join(', ')}
+                  </p>
+                )}
+            </div>
+
+            <div className="medsync-break-avoid p-3.5 rounded-lg border border-slate-200 space-y-1.5">
+              <span className="font-bold text-slate-900 uppercase text-[10px] tracking-wider block">
+                P — Plano Terapêutico e Condutas
+              </span>
+              <p className="text-slate-800 whitespace-pre-line leading-relaxed">{record.therapeuticPlan}</p>
+              {record.evolutionNotes && (
+                <p className="text-slate-600 italic pt-1 border-t border-slate-100">{record.evolutionNotes}</p>
+              )}
+              {record.fieldAttachments &&
+                record.fieldAttachments.filter((a) => !a.addendumId && a.fieldKey === 'plan')
+                  .length > 0 && (
+                  <p className="text-[11px] text-slate-600 pt-1 border-t border-slate-100">
+                    <strong>Anexos (P):</strong>{' '}
+                    {record.fieldAttachments
+                      .filter((a) => !a.addendumId && a.fieldKey === 'plan')
+                      .map((a) => a.fileName)
+                      .join(', ')}
+                  </p>
+                )}
+            </div>
+          </>
+        )}
 
         {record.addendums && record.addendums.length > 0 && (
           <div className="medsync-break-avoid p-3.5 rounded-lg border border-amber-300 bg-amber-50/40 space-y-2">
@@ -917,6 +1008,12 @@ const MedicalRecordCanvas: React.FC<{
                   · {new Date(ad.createdAt).toLocaleString('pt-BR')}
                 </p>
                 <p className="italic mt-0.5">{ad.note}</p>
+                {ad.attachments && ad.attachments.length > 0 && (
+                  <p className="text-[10px] text-slate-600 mt-0.5">
+                    <strong>Anexos do adendo:</strong>{' '}
+                    {ad.attachments.map((a) => a.fileName).join(', ')}
+                  </p>
+                )}
               </div>
             ))}
           </div>
@@ -1556,32 +1653,58 @@ const MedicalRecordsHistoryCanvas: React.FC<{
               )}
 
               <div className="space-y-1">
-                <p className="whitespace-pre-line">
-                  <strong>S (Queixa / Subjetivo):</strong> {rec.chiefComplaint}
-                </p>
-                {rec.clinicalHistory && (
-                  <p className="whitespace-pre-line text-slate-700">
-                    <strong>Histórico:</strong> {rec.clinicalHistory}
-                  </p>
+                {rec.consultationType === 'free_text' ? (
+                  <>
+                    <p className="whitespace-pre-line">
+                      <strong>Evolução Clínica Livre:</strong>{' '}
+                      {rec.evolutionNotes || rec.chiefComplaint || rec.therapeuticPlan}
+                    </p>
+                    {rec.cid10Codes && rec.cid10Codes.length > 0 && (
+                      <p>
+                        <strong>CID-10:</strong>{' '}
+                        {rec.cid10Codes.map((c) => `${c.code} - ${c.description}`).join('; ')}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className="whitespace-pre-line">
+                      <strong>S (Queixa / Subjetivo):</strong> {rec.chiefComplaint}
+                    </p>
+                    {rec.clinicalHistory && (
+                      <p className="whitespace-pre-line text-slate-700">
+                        <strong>Histórico:</strong> {rec.clinicalHistory}
+                      </p>
+                    )}
+                    {rec.physicalExam && (
+                      <p className="whitespace-pre-line text-slate-700">
+                        <strong>O (Exame Físico):</strong> {rec.physicalExam}
+                      </p>
+                    )}
+                    <p>
+                      <strong>A (Avaliação / Diagnóstico):</strong>{' '}
+                      {rec.diagnosticHypothesis || 'Avaliação ambulatorial.'}
+                      {rec.cid10Codes && rec.cid10Codes.length > 0
+                        ? ` [${rec.cid10Codes.map((c) => `${c.code} - ${c.description}`).join('; ')}]`
+                        : ''}
+                    </p>
+                    <p className="whitespace-pre-line">
+                      <strong>P (Plano Terapêutico):</strong> {rec.therapeuticPlan}
+                    </p>
+                    {rec.evolutionNotes && (
+                      <p className="italic text-slate-600">
+                        <strong>Notas de Evolução:</strong> {rec.evolutionNotes}
+                      </p>
+                    )}
+                  </>
                 )}
-                {rec.physicalExam && (
-                  <p className="whitespace-pre-line text-slate-700">
-                    <strong>O (Exame Físico):</strong> {rec.physicalExam}
-                  </p>
-                )}
-                <p>
-                  <strong>A (Avaliação / Diagnóstico):</strong>{' '}
-                  {rec.diagnosticHypothesis || 'Avaliação ambulatorial.'}
-                  {rec.cid10Codes && rec.cid10Codes.length > 0
-                    ? ` [${rec.cid10Codes.map((c) => `${c.code} - ${c.description}`).join('; ')}]`
-                    : ''}
-                </p>
-                <p className="whitespace-pre-line">
-                  <strong>P (Plano Terapêutico):</strong> {rec.therapeuticPlan}
-                </p>
-                {rec.evolutionNotes && (
-                  <p className="italic text-slate-600">
-                    <strong>Notas de Evolução:</strong> {rec.evolutionNotes}
+                {rec.fieldAttachments && rec.fieldAttachments.filter((a) => !a.addendumId).length > 0 && (
+                  <p className="text-[10px] text-slate-600">
+                    <strong>Anexos vinculados:</strong>{' '}
+                    {rec.fieldAttachments
+                      .filter((a) => !a.addendumId)
+                      .map((a) => a.fileName)
+                      .join(', ')}
                   </p>
                 )}
               </div>

@@ -31,7 +31,9 @@ import {
   UserX
 } from 'lucide-react';
 import { 
+  EvolutionFieldKey,
   MedicalRecordEntry, 
+  MedicalRecordFieldAttachment,
   Patient, 
   Prescription, 
   MedicalCertificate, 
@@ -50,6 +52,13 @@ import { useTenant } from '../../contexts/TenantContext';
 import { calculateBmi, calculateAge } from '../../services/brazilianFormatters';
 import { searchCid10, Cid10Item } from '../../services/cid10Data';
 import { formatMetricDisplay } from '../../services/pepClinicalUtils';
+import {
+  EVOLUTION_FIELD_LABELS,
+  groupAttachmentsByField,
+  isMethodFieldCompatible,
+  resolveEvolutionSummaryText,
+  validateEvolutionDraftBeforeSave,
+} from '../../services/pepAttachmentUtils';
 
 // Modals & Sub-tabs
 import { AddendumModal } from './AddendumModal';
@@ -59,6 +68,12 @@ import { LabOrderFormModal } from './LabOrderFormModal';
 import { ExamResultModal } from './ExamResultModal';
 import { StructuredAnamnesisTab } from './StructuredAnamnesisTab';
 import { AnthropometryBioimpedanceTab } from './AnthropometryBioimpedanceTab';
+import {
+  AttachmentPreviewModal,
+  EvolutionFieldAttachments,
+  PendingEvolutionAttachment,
+  PreviewAttachmentState,
+} from './EvolutionFieldAttachments';
 import { PatientFormModal } from '../patients/PatientFormModal';
 import { DocumentPrintModal, PrintableDocumentType } from '../../components/medical-documents/DocumentPrintModal';
 import { resolvePatientClinicalTabsPermissions } from '../../services/clinicalAccess';
@@ -173,8 +188,9 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [consultationType, setConsultationType] = useState<'soap' | 'free_text'>('soap');
+  const [showVitalsInFreeText, setShowVitalsInFreeText] = useState(false);
 
-  // SOAP Inputs
+  // SOAP & Evolução Livre Inputs
   const [chiefComplaint, setChiefComplaint] = useState('');
   const [clinicalHistory, setClinicalHistory] = useState('');
   const [physicalExam, setPhysicalExam] = useState('');
@@ -183,6 +199,12 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   const [prescriptionsText, setPrescriptionsText] = useState('');
   const [examRequestsText, setExamRequestsText] = useState('');
   const [evolutionNotes, setEvolutionNotes] = useState('');
+
+  // Per-field Attachments (Draft Queue + Saved Draft Attachments + Zoom Preview)
+  const [pendingFieldAttachments, setPendingFieldAttachments] = useState<PendingEvolutionAttachment[]>([]);
+  const [savedDraftAttachments, setSavedDraftAttachments] = useState<MedicalRecordFieldAttachment[]>([]);
+  const [removedDraftAttachmentIds, setRemovedDraftAttachmentIds] = useState<string[]>([]);
+  const [attachmentPreview, setAttachmentPreview] = useState<PreviewAttachmentState | null>(null);
 
   // Vital Signs
   const [bloodPressureSystolic, setBloodPressureSystolic] = useState<string>('120');
@@ -195,7 +217,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   const [vitalWeightKg, setVitalWeightKg] = useState<string>(selectedPatient?.weightKg?.toString() || '70');
   const [vitalHeightCm, setVitalHeightCm] = useState<string>(selectedPatient?.heightCm?.toString() || '170');
 
-  // CID-10 selector inside SOAP
+  // CID-10 selector inside SOAP / Free Text
   const [cidInput, setCidInput] = useState('');
   const [selectedCids, setSelectedCids] = useState<Array<{ code: string; description: string }>>([]);
   const [isCidSearchOpen, setIsCidSearchOpen] = useState(false);
@@ -322,8 +344,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   const handlePatientChange = (id: string) => {
     setSelectedPatientId(id);
     setIsFormOpen(false);
-    setEditingRecordId(null);
-    setFormError('');
+    resetEvolutionFormState();
     setDocActionError('');
   };
 
@@ -343,23 +364,73 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
     setSelectedCids(selectedCids.filter(c => c.code !== code));
   };
 
+  const resetEvolutionFormState = useCallback(() => {
+    setPendingFieldAttachments((prev) => {
+      prev.forEach((item) => URL.revokeObjectURL(item.objectUrl));
+      return [];
+    });
+    setSavedDraftAttachments([]);
+    setRemovedDraftAttachmentIds([]);
+    setEditingRecordId(null);
+    setFormError('');
+    setChiefComplaint('');
+    setClinicalHistory('');
+    setPhysicalExam('');
+    setDiagnosticHypothesis('');
+    setSelectedCids([]);
+    setTherapeuticPlan('');
+    setPrescriptionsText('');
+    setExamRequestsText('');
+    setEvolutionNotes('');
+    setShowVitalsInFreeText(false);
+  }, []);
+
+  const handleAddPendingFieldAttachments = useCallback((items: PendingEvolutionAttachment[]) => {
+    setPendingFieldAttachments((prev) => [...prev, ...items]);
+  }, []);
+
+  const handleRemovePendingFieldAttachment = useCallback((localId: string) => {
+    setPendingFieldAttachments((prev) => {
+      const target = prev.find((item) => item.localId === localId);
+      if (target) {
+        URL.revokeObjectURL(target.objectUrl);
+      }
+      return prev.filter((item) => item.localId !== localId);
+    });
+  }, []);
+
+  const handleMarkSavedAttachmentRemoved = useCallback((attachment: MedicalRecordFieldAttachment) => {
+    setRemovedDraftAttachmentIds((prev) =>
+      prev.includes(attachment.id) ? prev : [...prev, attachment.id]
+    );
+  }, []);
+
   // Open Edit Draft
   const handleEditDraft = (rec: MedicalRecordEntry) => {
     if (selectedPatient?.isActive === false) {
       setFormError('Paciente inativo: o prontuário está em modo de consulta histórica (somente leitura).');
       return;
     }
+    setPendingFieldAttachments((prev) => {
+      prev.forEach((item) => URL.revokeObjectURL(item.objectUrl));
+      return [];
+    });
+    setRemovedDraftAttachmentIds([]);
+    setSavedDraftAttachments((rec.fieldAttachments || []).filter((a) => !a.addendumId));
+    setFormError('');
     setEditingRecordId(rec.id);
-    setConsultationType(rec.consultationType || 'soap');
-    setChiefComplaint(rec.chiefComplaint);
-    setClinicalHistory(rec.clinicalHistory);
+    const recMethod = rec.consultationType === 'free_text' ? 'free_text' : 'soap';
+    setConsultationType(recMethod);
+    setChiefComplaint(rec.chiefComplaint || '');
+    setClinicalHistory(rec.clinicalHistory || '');
     setPhysicalExam(rec.physicalExam || '');
     setDiagnosticHypothesis(rec.diagnosticHypothesis || '');
-    setTherapeuticPlan(rec.therapeuticPlan);
+    setTherapeuticPlan(rec.therapeuticPlan || '');
     setPrescriptionsText(rec.prescriptions || '');
     setExamRequestsText(rec.examRequests || '');
     setEvolutionNotes(rec.evolutionNotes || '');
     setSelectedCids(rec.cid10Codes || []);
+    setShowVitalsInFreeText(Boolean(recMethod === 'free_text' && rec.vitalSigns));
 
     if (rec.vitalSigns) {
       setBloodPressureSystolic(rec.vitalSigns.bloodPressureSystolic?.toString() || '120');
@@ -383,23 +454,32 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
     }
     setFormError('');
 
-    if (!chiefComplaint.trim() || !therapeuticPlan.trim()) {
-      setFormError('Por favor, informe ao menos a Queixa Principal e o Plano Terapêutico.');
+    const draftCheck = validateEvolutionDraftBeforeSave({
+      consultationType,
+      chiefComplaint,
+      therapeuticPlan,
+      evolutionNotes,
+    });
+    if (!draftCheck.valid) {
+      setFormError(draftCheck.message);
       return;
     }
 
-    const vitalsData: VitalSigns = {
-      bloodPressureSystolic: bloodPressureSystolic ? Number(bloodPressureSystolic) : undefined,
-      bloodPressureDiastolic: bloodPressureDiastolic ? Number(bloodPressureDiastolic) : undefined,
-      heartRateBpm: heartRateBpm ? Number(heartRateBpm) : undefined,
-      respiratoryRateRpm: respiratoryRateRpm ? Number(respiratoryRateRpm) : undefined,
-      temperatureCelsius: temperatureCelsius ? Number(temperatureCelsius) : undefined,
-      oxygenSaturationPercent: oxygenSaturationPercent ? Number(oxygenSaturationPercent) : undefined,
-      capillaryBloodGlucoseMgDl: capillaryBloodGlucoseMgDl ? Number(capillaryBloodGlucoseMgDl) : undefined,
-      weightKg: vitalWeightKg ? Number(vitalWeightKg) : undefined,
-      heightCm: vitalHeightCm ? Number(vitalHeightCm) : undefined,
-      bmi: vitalsBmi?.bmi,
-    };
+    const includeVitals = consultationType === 'soap' || showVitalsInFreeText;
+    const vitalsData: VitalSigns | undefined = includeVitals
+      ? {
+          bloodPressureSystolic: bloodPressureSystolic ? Number(bloodPressureSystolic) : undefined,
+          bloodPressureDiastolic: bloodPressureDiastolic ? Number(bloodPressureDiastolic) : undefined,
+          heartRateBpm: heartRateBpm ? Number(heartRateBpm) : undefined,
+          respiratoryRateRpm: respiratoryRateRpm ? Number(respiratoryRateRpm) : undefined,
+          temperatureCelsius: temperatureCelsius ? Number(temperatureCelsius) : undefined,
+          oxygenSaturationPercent: oxygenSaturationPercent ? Number(oxygenSaturationPercent) : undefined,
+          capillaryBloodGlucoseMgDl: capillaryBloodGlucoseMgDl ? Number(capillaryBloodGlucoseMgDl) : undefined,
+          weightKg: vitalWeightKg ? Number(vitalWeightKg) : undefined,
+          heightCm: vitalHeightCm ? Number(vitalHeightCm) : undefined,
+          bmi: vitalsBmi?.bmi,
+        }
+      : undefined;
 
     const isSigned = statusToSave === 'signed';
     const resolvedBranchId =
@@ -418,44 +498,59 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
       recordDate: new Date().toISOString(),
       status: statusToSave,
       consultationType,
-      chiefComplaint: chiefComplaint.trim(),
-      clinicalHistory: clinicalHistory.trim(),
+      chiefComplaint: consultationType === 'soap' ? chiefComplaint.trim() : '',
+      clinicalHistory: consultationType === 'soap' ? clinicalHistory.trim() : '',
       vitalSigns: vitalsData,
-      physicalExam: physicalExam.trim(),
-      diagnosticHypothesis: diagnosticHypothesis.trim(),
+      physicalExam: consultationType === 'soap' ? physicalExam.trim() : '',
+      diagnosticHypothesis: consultationType === 'soap' ? diagnosticHypothesis.trim() : '',
       cid10Codes: selectedCids,
-      therapeuticPlan: therapeuticPlan.trim(),
+      therapeuticPlan: consultationType === 'soap' ? therapeuticPlan.trim() : '',
       prescriptions: prescriptionsText.trim(),
       examRequests: examRequestsText.trim(),
       evolutionNotes: evolutionNotes.trim(),
       isSigned,
       signedAt: isSigned ? new Date().toISOString() : undefined,
       signatureHash: isSigned ? `sha256_rec_${Math.random().toString(36).substring(2, 12)}` : undefined,
+      fieldAttachments: savedDraftAttachments,
       createdAt: new Date().toISOString(),
     };
 
+    const compatiblePendingUploads = pendingFieldAttachments
+      .filter((item) => isMethodFieldCompatible(consultationType, item.fieldKey))
+      .map((item) => ({
+        file: item.file,
+        fieldKey: item.fieldKey,
+        description: item.description,
+      }));
+
+    const attachmentsToDelete = savedDraftAttachments.filter(
+      (att) =>
+        removedDraftAttachmentIds.includes(att.id) ||
+        !isMethodFieldCompatible(consultationType, att.fieldKey)
+    );
+
     setIsSavingRecord(true);
     try {
-      const res = await ClinicalCloudService.saveMedicalRecordToCloud(entryToSave, selectedPatient);
+      const res = await ClinicalCloudService.saveEvolutionWithAttachmentsToCloud({
+        record: entryToSave,
+        patient: selectedPatient,
+        pendingUploads: compatiblePendingUploads,
+        attachmentsToDelete,
+        uploadedByName: currentUser.fullName,
+      });
+
       if (!res.success) {
+        if (res.partialDraftSaved && res.record) {
+          setEditingRecordId(res.record.id);
+          await loadPatientBundle(selectedPatient);
+        }
         setFormError(res.message || 'Erro ao gravar evolução clínica no banco de dados.');
         return;
       }
 
       await loadPatientBundle(selectedPatient);
       setIsFormOpen(false);
-      setEditingRecordId(null);
-
-      // Reset Form
-      setChiefComplaint('');
-      setClinicalHistory('');
-      setPhysicalExam('');
-      setDiagnosticHypothesis('');
-      setSelectedCids([]);
-      setTherapeuticPlan('');
-      setPrescriptionsText('');
-      setExamRequestsText('');
-      setEvolutionNotes('');
+      resetEvolutionFormState();
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : 'Erro inesperado ao salvar evolução clínica.'
@@ -635,14 +730,19 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               onClick={() => {
-                setEditingRecordId(null);
-                setActiveTab('evolutions');
-                setIsFormOpen(!isFormOpen);
+                if (isFormOpen) {
+                  resetEvolutionFormState();
+                  setIsFormOpen(false);
+                } else {
+                  resetEvolutionFormState();
+                  setActiveTab('evolutions');
+                  setIsFormOpen(true);
+                }
               }}
               className="px-3 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl shadow-xs transition flex items-center gap-1.5"
             >
               <Plus className="w-4 h-4" />
-              <span>{isFormOpen ? 'Fechar SOAP' : 'Nova Evolução (SOAP)'}</span>
+              <span>{isFormOpen ? 'Fechar Evolução' : 'Nova Evolução'}</span>
             </button>
             
             <button
@@ -1013,30 +1113,49 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
             </div>
           )}
           
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
             <div className="flex items-center gap-2">
               <Stethoscope className="w-5 h-5 text-sky-600" />
-              <h3 className="text-sm font-bold text-slate-900">
-                {editingRecordId ? 'Editando Rascunho de Atendimento' : 'Nova Evolução Clínica'} &bull; {selectedPatient?.fullName}
-              </h3>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  {editingRecordId ? 'Editando Rascunho de Atendimento' : 'Nova Evolução Clínica'} &bull; {selectedPatient?.fullName}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {consultationType === 'soap'
+                    ? 'Estrutura clínica em Subjetivo, Objetivo, Avaliação e Plano com anexos por bloco.'
+                    : 'Texto clínico contínuo com liberdade redacional e anexos diretamente na evolução.'}
+                </p>
+              </div>
             </div>
             
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-500 mr-2">Método:</span>
+            <div className="flex items-center gap-2" role="group" aria-label="Método da evolução clínica">
+              <span className="text-xs font-semibold text-slate-500 mr-1">Método:</span>
               <button
                 type="button"
-                onClick={() => setConsultationType('soap')}
-                className={`px-2.5 py-1 text-xs font-bold rounded-lg border transition ${
-                  consultationType === 'soap' ? 'bg-sky-600 text-white border-sky-600' : 'bg-slate-50 text-slate-600 border-slate-200'
+                aria-pressed={consultationType === 'soap'}
+                onClick={() => {
+                  setFormError('');
+                  setConsultationType('soap');
+                }}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition ${
+                  consultationType === 'soap'
+                    ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >
                 SOAP Estruturado
               </button>
               <button
                 type="button"
-                onClick={() => setConsultationType('free_text')}
-                className={`px-2.5 py-1 text-xs font-bold rounded-lg border transition ${
-                  consultationType === 'free_text' ? 'bg-sky-600 text-white border-sky-600' : 'bg-slate-50 text-slate-600 border-slate-200'
+                aria-pressed={consultationType === 'free_text'}
+                onClick={() => {
+                  setFormError('');
+                  setConsultationType('free_text');
+                }}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition ${
+                  consultationType === 'free_text'
+                    ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >
                 Evolução Livre
@@ -1044,255 +1163,385 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
             </div>
           </div>
 
-          {/* SINAIS VITAIS (O - Objetivo) */}
-          <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
-                <Activity className="w-4 h-4 text-sky-600" />
-                <span>Registro de Sinais Vitais da Consulta</span>
+          {(() => {
+            const visibleSavedDraft = savedDraftAttachments.filter(
+              (a) => !removedDraftAttachmentIds.includes(a.id)
+            );
+            const savedByField = (fk: EvolutionFieldKey) =>
+              visibleSavedDraft.filter((a) => a.fieldKey === fk);
+            const pendingByField = (fk: EvolutionFieldKey) =>
+              pendingFieldAttachments.filter((a) => a.fieldKey === fk);
+
+            const vitalsBlock = (
+              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                    <Activity className="w-4 h-4 text-sky-600" />
+                    <span>Registro de Sinais Vitais da Consulta</span>
+                  </div>
+                  {vitalsBmi && (
+                    <span className="text-xs font-bold text-sky-800 bg-sky-100 px-2.5 py-0.5 rounded-md border border-sky-200 tabular-nums">
+                      IMC Calculado: {vitalsBmi.bmi} kg/m² ({vitalsBmi.classification})
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">PA Sistólica</label>
+                    <input
+                      type="number"
+                      placeholder="120"
+                      value={bloodPressureSystolic}
+                      onChange={(e) => setBloodPressureSystolic(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center font-bold tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">PA Diastólica</label>
+                    <input
+                      type="number"
+                      placeholder="80"
+                      value={bloodPressureDiastolic}
+                      onChange={(e) => setBloodPressureDiastolic(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center font-bold tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">FC (bpm)</label>
+                    <input
+                      type="number"
+                      placeholder="72"
+                      value={heartRateBpm}
+                      onChange={(e) => setHeartRateBpm(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Temp (°C)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      placeholder="36.5"
+                      value={temperatureCelsius}
+                      onChange={(e) => setTemperatureCelsius(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">SpO2 (%)</label>
+                    <input
+                      type="number"
+                      placeholder="98"
+                      value={oxygenSaturationPercent}
+                      onChange={(e) => setOxygenSaturationPercent(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Glicemia (mg/dL)</label>
+                    <input
+                      type="number"
+                      placeholder="95"
+                      value={capillaryBloodGlucoseMgDl}
+                      onChange={(e) => setCapillaryBloodGlucoseMgDl(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Peso (kg)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      placeholder="70"
+                      value={vitalWeightKg}
+                      onChange={(e) => setVitalWeightKg(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center font-bold tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Altura (cm)</label>
+                    <input
+                      type="number"
+                      placeholder="170"
+                      value={vitalHeightCm}
+                      onChange={(e) => setVitalHeightCm(e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center font-bold tabular-nums"
+                    />
+                  </div>
+                </div>
               </div>
-              {vitalsBmi && (
-                <span className="text-xs font-bold text-sky-800 bg-sky-100 px-2.5 py-0.5 rounded-full">
-                  IMC Calculado: {vitalsBmi.bmi} kg/m² ({vitalsBmi.classification})
+            );
+
+            const cidSelectorBlock = (
+              <div className="space-y-2">
+                <span className="text-[11px] font-semibold text-slate-700 block">
+                  Vincular Códigos CID-10 a esta Consulta:
                 </span>
-              )}
-            </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs">
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">PA Sistólica</label>
-                <input
-                  type="number"
-                  placeholder="120"
-                  value={bloodPressureSystolic}
-                  onChange={(e) => setBloodPressureSystolic(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center font-bold"
-                />
+                <div className="flex flex-wrap gap-2">
+                  {selectedCids.map((cid) => (
+                    <span
+                      key={cid.code}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-50 text-indigo-900 border border-indigo-200 rounded-lg text-xs font-medium"
+                    >
+                      <strong className="font-mono">{cid.code}</strong> &bull; {cid.description}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveCid(cid.code)}
+                        className="text-indigo-400 hover:text-indigo-700 font-bold ml-1"
+                      >
+                        &times;
+                      </button>
+                    </span>
+                  ))}
+                </div>
+
+                <div className="relative">
+                  <input
+                    type="text"
+                    placeholder="Pesquisar CID-10 para adicionar (ex: E88.2, E11, I10)..."
+                    value={cidInput}
+                    onChange={(e) => {
+                      setCidInput(e.target.value);
+                      setIsCidSearchOpen(true);
+                    }}
+                    onFocus={() => setIsCidSearchOpen(true)}
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                  />
+
+                  {isCidSearchOpen && (
+                    <div className="absolute left-0 right-0 top-9 bg-white rounded-xl shadow-xl border border-slate-200 z-30 max-h-40 overflow-y-auto p-1">
+                      {searchCid10(cidInput, 6).map((item) => (
+                        <button
+                          key={item.code}
+                          type="button"
+                          onClick={() => handleAddCid(item)}
+                          className="w-full text-left p-2 hover:bg-indigo-50 rounded-lg text-xs flex items-center justify-between"
+                        >
+                          <div>
+                            <strong className="font-mono text-indigo-900 mr-2">{item.code}</strong>
+                            <span className="text-slate-700">{item.description}</span>
+                          </div>
+                          <span className="text-[10px] text-slate-400">{item.category}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
+            );
 
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">PA Diastólica</label>
-                <input
-                  type="number"
-                  placeholder="80"
-                  value={bloodPressureDiastolic}
-                  onChange={(e) => setBloodPressureDiastolic(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">FC (bpm)</label>
-                <input
-                  type="number"
-                  placeholder="72"
-                  value={heartRateBpm}
-                  onChange={(e) => setHeartRateBpm(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Temp (°C)</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  placeholder="36.5"
-                  value={temperatureCelsius}
-                  onChange={(e) => setTemperatureCelsius(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">SpO2 (%)</label>
-                <input
-                  type="number"
-                  placeholder="98"
-                  value={oxygenSaturationPercent}
-                  onChange={(e) => setOxygenSaturationPercent(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Glicemia (mg/dL)</label>
-                <input
-                  type="number"
-                  placeholder="95"
-                  value={capillaryBloodGlucoseMgDl}
-                  onChange={(e) => setCapillaryBloodGlucoseMgDl(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Peso (kg)</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  placeholder="70"
-                  value={vitalWeightKg}
-                  onChange={(e) => setVitalWeightKg(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Altura (cm)</label>
-                <input
-                  type="number"
-                  placeholder="170"
-                  value={vitalHeightCm}
-                  onChange={(e) => setVitalHeightCm(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded bg-white text-center font-bold"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* S - SUBJETIVO */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-bold text-sky-950 mb-1">
-                S - Subjetivo: Queixa Principal & HDA *
-              </label>
-              <textarea
-                required
-                rows={3}
-                value={chiefComplaint}
-                onChange={(e) => setChiefComplaint(e.target.value)}
-                placeholder="Motivo da consulta, sintomas referidos pelo paciente, início e evolução da queixa..."
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-sky-950 mb-1">
-                S - Histórico Clínico & Hábitos de Vida
-              </label>
-              <textarea
-                rows={3}
-                value={clinicalHistory}
-                onChange={(e) => setClinicalHistory(e.target.value)}
-                placeholder="Histórico familiar, antecedentes patológicos, sono, digestão, rotina nutricional..."
-                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
-              />
-            </div>
-          </div>
-
-          {/* O - OBJETIVO */}
-          <div>
-            <label className="block text-xs font-bold text-teal-950 mb-1">
-              O - Objetivo: Exame Físico & Avaliação Funcional
-            </label>
-            <textarea
-              rows={2}
-              value={physicalExam}
-              onChange={(e) => setPhysicalExam(e.target.value)}
-              placeholder="Inspeção, palpação, edema com sinal de cacifo, sinal do manguito, perimetria, amplitude de movimento..."
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
-            />
-          </div>
-
-          {/* A - AVALIAÇÃO & CID-10 */}
-          <div className="space-y-3 p-4 bg-slate-50 rounded-xl border border-slate-200">
-            <label className="block text-xs font-bold text-indigo-950">
-              A - Avaliação: Hipótese Diagnóstica & Codificação CID-10
-            </label>
-
-            <textarea
-              rows={2}
-              value={diagnosticHypothesis}
-              onChange={(e) => setDiagnosticHypothesis(e.target.value)}
-              placeholder="Raciocínio clínico, diagnósticos diferenciais, estado metabólico e funcional..."
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-
-            {/* CID-10 Tag Selector */}
-            <div className="space-y-2">
-              <span className="text-[11px] font-semibold text-slate-700 block">
-                Vincular Códigos CID-10 a esta Consulta:
-              </span>
-
-              <div className="flex flex-wrap gap-2">
-                {selectedCids.map(cid => (
-                  <span key={cid.code} className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-50 text-indigo-900 border border-indigo-200 rounded-lg text-xs font-medium">
-                    <strong className="font-mono">{cid.code}</strong> &bull; {cid.description}
+            if (consultationType === 'free_text') {
+              return (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-sky-50/70 border border-sky-200 rounded-xl text-xs">
+                    <span className="text-sky-950 font-medium">
+                      Modo <strong>Evolução Livre</strong> ativo: descreva o atendimento em texto contínuo e anexe imagens ou PDFs diretamente à evolução.
+                    </span>
                     <button
                       type="button"
-                      onClick={() => handleRemoveCid(cid.code)}
-                      className="text-indigo-400 hover:text-indigo-700 font-bold ml-1"
+                      onClick={() => setShowVitalsInFreeText((v) => !v)}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-sky-800 bg-white hover:bg-sky-100 border border-sky-200 rounded-lg transition shrink-0"
                     >
-                      &times;
+                      {showVitalsInFreeText ? 'Ocultar Sinais Vitais' : '+ Sinais Vitais (Opcional)'}
                     </button>
-                  </span>
-                ))}
-              </div>
-
-              <div className="relative">
-                <input
-                  type="text"
-                  placeholder="Pesquisar CID-10 para adicionar (ex: E88.2, E11, I10)..."
-                  value={cidInput}
-                  onChange={(e) => {
-                    setCidInput(e.target.value);
-                    setIsCidSearchOpen(true);
-                  }}
-                  onFocus={() => setIsCidSearchOpen(true)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                />
-
-                {isCidSearchOpen && (
-                  <div className="absolute left-0 right-0 top-9 bg-white rounded-xl shadow-xl border border-slate-200 z-30 max-h-40 overflow-y-auto p-1">
-                    {searchCid10(cidInput, 6).map(item => (
-                      <button
-                        key={item.code}
-                        type="button"
-                        onClick={() => handleAddCid(item)}
-                        className="w-full text-left p-2 hover:bg-indigo-50 rounded-lg text-xs flex items-center justify-between"
-                      >
-                        <div>
-                          <strong className="font-mono text-indigo-900 mr-2">{item.code}</strong>
-                          <span className="text-slate-700">{item.description}</span>
-                        </div>
-                        <span className="text-[10px] text-slate-400">{item.category}</span>
-                      </button>
-                    ))}
                   </div>
-                )}
-              </div>
-            </div>
-          </div>
 
-          {/* P - PLANO & CONDUTAS */}
-          <div>
-            <label className="block text-xs font-bold text-amber-950 mb-1">
-              P - Plano: Condutas Terapêuticas, Prescrições e Orientações *
-            </label>
-            <textarea
-              required
-              rows={3}
-              value={therapeuticPlan}
-              onChange={(e) => setTherapeuticPlan(e.target.value)}
-              placeholder="1. Prescrição medicamentosa e suplementação. 2. Orientações nutricionais. 3. Encaminhamentos interdisciplinares. 4. Previsão de retorno."
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
-            />
-          </div>
+                  {showVitalsInFreeText && vitalsBlock}
+
+                  <div className="p-4 bg-white rounded-xl border border-slate-200 space-y-3">
+                    <label className="block text-xs font-bold text-slate-900">
+                      Evolução Clínica Livre *
+                    </label>
+                    <textarea
+                      required
+                      rows={10}
+                      value={evolutionNotes}
+                      onChange={(e) => setEvolutionNotes(e.target.value)}
+                      placeholder="Descreva livremente a anamnese, achados clínicos, raciocínio diagnóstico, condutas terapêuticas, orientações ao paciente e plano de seguimento..."
+                      className="w-full px-3.5 py-2.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 leading-relaxed"
+                    />
+                    <EvolutionFieldAttachments
+                      fieldKey="free_evolution"
+                      fieldLabel={EVOLUTION_FIELD_LABELS.free_evolution}
+                      savedAttachments={savedByField('free_evolution')}
+                      pendingAttachments={pendingByField('free_evolution')}
+                      onAddPendingFiles={handleAddPendingFieldAttachments}
+                      onRemovePendingFile={handleRemovePendingFieldAttachment}
+                      onRemoveSavedAttachment={handleMarkSavedAttachmentRemoved}
+                      onPreviewAttachment={setAttachmentPreview}
+                    />
+                  </div>
+
+                  <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
+                    {cidSelectorBlock}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div className="space-y-4">
+                {/* S - SUBJETIVO */}
+                <div className="p-4 bg-white rounded-xl border border-slate-200 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-sky-950 mb-1">
+                        S - Subjetivo: Queixa Principal &amp; HDA *
+                      </label>
+                      <textarea
+                        required
+                        rows={3}
+                        value={chiefComplaint}
+                        onChange={(e) => setChiefComplaint(e.target.value)}
+                        placeholder="Motivo da consulta, sintomas referidos pelo paciente, início e evolução da queixa..."
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-sky-950 mb-1">
+                        S - Histórico Clínico &amp; Hábitos de Vida
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={clinicalHistory}
+                        onChange={(e) => setClinicalHistory(e.target.value)}
+                        placeholder="Histórico familiar, antecedentes patológicos, sono, digestão, rotina nutricional..."
+                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      />
+                    </div>
+                  </div>
+                  <EvolutionFieldAttachments
+                    fieldKey="subjective"
+                    fieldLabel={EVOLUTION_FIELD_LABELS.subjective}
+                    savedAttachments={savedByField('subjective')}
+                    pendingAttachments={pendingByField('subjective')}
+                    onAddPendingFiles={handleAddPendingFieldAttachments}
+                    onRemovePendingFile={handleRemovePendingFieldAttachment}
+                    onRemoveSavedAttachment={handleMarkSavedAttachmentRemoved}
+                    onPreviewAttachment={setAttachmentPreview}
+                  />
+                </div>
+
+                {/* O - OBJETIVO (Sinais Vitais + Exame Físico) */}
+                <div className="p-4 bg-white rounded-xl border border-slate-200 space-y-3">
+                  {vitalsBlock}
+                  <div>
+                    <label className="block text-xs font-bold text-teal-950 mb-1">
+                      O - Objetivo: Exame Físico &amp; Avaliação Funcional
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={physicalExam}
+                      onChange={(e) => setPhysicalExam(e.target.value)}
+                      placeholder="Inspeção, palpação, edema com sinal de cacifo, sinal do manguito, perimetria, amplitude de movimento..."
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                  </div>
+                  <EvolutionFieldAttachments
+                    fieldKey="objective"
+                    fieldLabel={EVOLUTION_FIELD_LABELS.objective}
+                    savedAttachments={savedByField('objective')}
+                    pendingAttachments={pendingByField('objective')}
+                    onAddPendingFiles={handleAddPendingFieldAttachments}
+                    onRemovePendingFile={handleRemovePendingFieldAttachment}
+                    onRemoveSavedAttachment={handleMarkSavedAttachmentRemoved}
+                    onPreviewAttachment={setAttachmentPreview}
+                  />
+                </div>
+
+                {/* A - AVALIAÇÃO & CID-10 */}
+                <div className="space-y-3 p-4 bg-slate-50 rounded-xl border border-slate-200">
+                  <label className="block text-xs font-bold text-indigo-950">
+                    A - Avaliação: Hipótese Diagnóstica &amp; Codificação CID-10
+                  </label>
+
+                  <textarea
+                    rows={2}
+                    value={diagnosticHypothesis}
+                    onChange={(e) => setDiagnosticHypothesis(e.target.value)}
+                    placeholder="Raciocínio clínico, diagnósticos diferenciais, estado metabólico e funcional..."
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+
+                  {cidSelectorBlock}
+
+                  <EvolutionFieldAttachments
+                    fieldKey="assessment"
+                    fieldLabel={EVOLUTION_FIELD_LABELS.assessment}
+                    savedAttachments={savedByField('assessment')}
+                    pendingAttachments={pendingByField('assessment')}
+                    onAddPendingFiles={handleAddPendingFieldAttachments}
+                    onRemovePendingFile={handleRemovePendingFieldAttachment}
+                    onRemoveSavedAttachment={handleMarkSavedAttachmentRemoved}
+                    onPreviewAttachment={setAttachmentPreview}
+                  />
+                </div>
+
+                {/* P - PLANO & CONDUTAS */}
+                <div className="p-4 bg-white rounded-xl border border-slate-200 space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-amber-950 mb-1">
+                      P - Plano: Condutas Terapêuticas, Prescrições e Orientações *
+                    </label>
+                    <textarea
+                      required
+                      rows={3}
+                      value={therapeuticPlan}
+                      onChange={(e) => setTherapeuticPlan(e.target.value)}
+                      placeholder="1. Prescrição medicamentosa e suplementação. 2. Orientações nutricionais. 3. Encaminhamentos interdisciplinares. 4. Previsão de retorno."
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                  <EvolutionFieldAttachments
+                    fieldKey="plan"
+                    fieldLabel={EVOLUTION_FIELD_LABELS.plan}
+                    savedAttachments={savedByField('plan')}
+                    pendingAttachments={pendingByField('plan')}
+                    onAddPendingFiles={handleAddPendingFieldAttachments}
+                    onRemovePendingFile={handleRemovePendingFieldAttachment}
+                    onRemoveSavedAttachment={handleMarkSavedAttachmentRemoved}
+                    onPreviewAttachment={setAttachmentPreview}
+                  />
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Digital Signature & CFM Gold Rule Compliance Notice */}
           <div className="p-4 bg-emerald-50 rounded-xl border border-emerald-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-xs text-emerald-950">
               <span className="font-bold flex items-center gap-1.5 text-sm">
                 <Lock className="w-4 h-4 text-emerald-700" />
-                <span>Assinatura Digital & Imutabilidade (CFM nº 1.821/2007)</span>
+                <span>Assinatura Digital &amp; Imutabilidade (CFM nº 1.821/2007)</span>
               </span>
               <p className="text-[11px] text-emerald-800 mt-0.5">
-                Ao clicar em <strong>"Finalizar e Assinar"</strong>, a evolução será selada irreversivelmente com seu CRM ({currentUser.fullName}). Para retificações posteriores, será obrigatório o uso de Adendo / Errata.
+                Ao clicar em <strong>&quot;Finalizar e Assinar&quot;</strong>, a evolução e seus anexos serão selados irreversivelmente com seu CRM ({currentUser.fullName}). Para retificações ou novos anexos posteriores, será obrigatório o uso de Adendo / Errata.
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isSavingRecord}
+                onClick={() => {
+                  resetEvolutionFormState();
+                  setIsFormOpen(false);
+                }}
+                className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl transition disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+
               <button
                 type="button"
                 disabled={isSavingRecord}
@@ -1409,30 +1658,47 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
               Nenhuma evolução médica registrada para este paciente até o momento.
             </div>
           ) : (
-            records.map((rec) => (
+            records.map((rec) => {
+              const isFreeText = rec.consultationType === 'free_text';
+              const isSignedRec = rec.status === 'signed';
+              const groupedAtts = groupAttachmentsByField(rec.fieldAttachments || []);
+              const totalAttCount = (rec.fieldAttachments || []).filter((a) => !a.addendumId).length;
+
+              return (
               <div key={rec.id} className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
                 
                 {/* Record Header */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
                   <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center font-bold text-xs">
+                    <div className="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center font-bold text-xs shrink-0">
                       <Stethoscope className="w-4 h-4" />
                     </div>
                     <div>
-                      <h4 className="text-sm font-bold text-slate-900">
-                        {rec.professionalName} &bull; {rec.professionalCouncilNumber || 'CRM'}
-                      </h4>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-sm font-bold text-slate-900">
+                          {rec.professionalName} &bull; {rec.professionalCouncilNumber || 'CRM'}
+                        </h4>
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-700">
+                          {isFreeText ? 'Evolução Livre' : 'SOAP Estruturado'}
+                        </span>
+                        {totalAttCount > 0 && (
+                          <span className="text-[10px] font-medium px-2 py-0.5 rounded border border-sky-200 bg-sky-50 text-sky-800 inline-flex items-center gap-1 tabular-nums">
+                            <Paperclip className="w-3 h-3" />
+                            {totalAttCount} anexo{totalAttCount > 1 ? 's' : ''}
+                          </span>
+                        )}
+                      </div>
                       <span className="text-[11px] text-slate-400">
                         Atendimento em {new Date(rec.recordDate).toLocaleDateString('pt-BR')} às {new Date(rec.recordDate).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    {rec.status === 'signed' ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isSignedRec ? (
                       <div className="flex items-center gap-1 text-[11px] text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 font-semibold">
                         <Lock className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Assinado & Imutável ({rec.signatureHash?.substring(0, 14)}...)</span>
+                        <span>Assinado &amp; Imutável ({rec.signatureHash?.substring(0, 14)}...)</span>
                       </div>
                     ) : (
                       <div className="flex items-center gap-1 text-[11px] text-amber-800 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200 font-semibold">
@@ -1450,14 +1716,14 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                       </button>
                     )}
 
-                    {rec.status === 'signed' && (canEditClinicalDoc || canCreateClinicalDoc) && canWriteClinicalForSelected && (
+                    {isSignedRec && (canEditClinicalDoc || canCreateClinicalDoc) && canWriteClinicalForSelected && (
                       <button
                         onClick={() => {
                           setSelectedRecordForAddendum(rec);
                           setIsAddendumOpen(true);
                         }}
                         className="px-3 py-1 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg border border-indigo-200 transition flex items-center gap-1"
-                        title="Adicionar adendo ou errata sem alterar o texto original (CFM 1.821/2007)"
+                        title="Adicionar adendo ou errata com anexos sem alterar o texto original (CFM 1.821/2007)"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>Adicionar Adendo / Errata</span>
@@ -1515,48 +1781,129 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                   </div>
                 )}
 
-                {/* SOAP DETAILS */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-slate-700">
-                  <div className="p-3.5 bg-slate-50 rounded-xl space-y-1">
-                    <span className="font-bold text-slate-900 block">S - Queixa Principal & Subjetivo:</span>
-                    <p className="text-slate-600 leading-relaxed whitespace-pre-line">{rec.chiefComplaint}</p>
-                  </div>
-
-                  {rec.clinicalHistory && (
-                    <div className="p-3.5 bg-slate-50 rounded-xl space-y-1">
-                      <span className="font-bold text-slate-900 block">S - Histórico Clínico & Anamnese:</span>
-                      <p className="text-slate-600 leading-relaxed whitespace-pre-line">{rec.clinicalHistory}</p>
+                {isFreeText ? (
+                  <div className="space-y-3">
+                    <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-3">
+                      <span className="font-bold text-slate-900 block">
+                        Evolução Clínica Livre:
+                      </span>
+                      <p className="text-slate-700 leading-relaxed whitespace-pre-line">
+                        {rec.evolutionNotes || rec.chiefComplaint || rec.therapeuticPlan || 'Sem texto registrado.'}
+                      </p>
+                      <EvolutionFieldAttachments
+                        fieldKey="free_evolution"
+                        fieldLabel={EVOLUTION_FIELD_LABELS.free_evolution}
+                        readOnly
+                        isSignedRecord={isSignedRec}
+                        savedAttachments={groupedAtts.byField.free_evolution}
+                        onPreviewAttachment={setAttachmentPreview}
+                        compact
+                      />
                     </div>
-                  )}
-                </div>
 
-                {rec.physicalExam && (
-                  <div className="p-3 bg-slate-50 rounded-xl text-xs space-y-1">
-                    <span className="font-bold text-slate-900 block">O - Exame Físico & Avaliação Funcional:</span>
-                    <p className="text-slate-700 leading-relaxed whitespace-pre-line">{rec.physicalExam}</p>
+                    {rec.cid10Codes && rec.cid10Codes.length > 0 && (
+                      <div className="p-3 bg-indigo-50/50 rounded-xl border border-indigo-100 text-xs flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-indigo-950">CID-10:</span>
+                        {rec.cid10Codes.map((cid) => (
+                          <span
+                            key={cid.code}
+                            className="px-2.5 py-0.5 bg-white text-indigo-900 font-semibold rounded-md border border-indigo-200 text-[11px]"
+                          >
+                            <strong>{cid.code}</strong> &bull; {cid.description}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
+                ) : (
+                  <>
+                    {/* SOAP DETAILS */}
+                    <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 space-y-3 text-xs text-slate-700">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-1">
+                          <span className="font-bold text-slate-900 block">S - Queixa Principal &amp; Subjetivo:</span>
+                          <p className="text-slate-600 leading-relaxed whitespace-pre-line">{rec.chiefComplaint}</p>
+                        </div>
+
+                        {rec.clinicalHistory && (
+                          <div className="space-y-1">
+                            <span className="font-bold text-slate-900 block">S - Histórico Clínico &amp; Anamnese:</span>
+                            <p className="text-slate-600 leading-relaxed whitespace-pre-line">{rec.clinicalHistory}</p>
+                          </div>
+                        )}
+                      </div>
+
+                      <EvolutionFieldAttachments
+                        fieldKey="subjective"
+                        fieldLabel={EVOLUTION_FIELD_LABELS.subjective}
+                        readOnly
+                        isSignedRecord={isSignedRec}
+                        savedAttachments={groupedAtts.byField.subjective}
+                        onPreviewAttachment={setAttachmentPreview}
+                        compact
+                      />
+                    </div>
+
+                    {(rec.physicalExam || groupedAtts.byField.objective.length > 0) && (
+                      <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 text-xs space-y-2.5">
+                        <span className="font-bold text-slate-900 block">O - Exame Físico &amp; Avaliação Funcional:</span>
+                        {rec.physicalExam && (
+                          <p className="text-slate-700 leading-relaxed whitespace-pre-line">{rec.physicalExam}</p>
+                        )}
+                        <EvolutionFieldAttachments
+                          fieldKey="objective"
+                          fieldLabel={EVOLUTION_FIELD_LABELS.objective}
+                          readOnly
+                          isSignedRecord={isSignedRec}
+                          savedAttachments={groupedAtts.byField.objective}
+                          onPreviewAttachment={setAttachmentPreview}
+                          compact
+                        />
+                      </div>
+                    )}
+
+                    {/* Diagnóstico e CIDs */}
+                    <div className="p-3.5 bg-indigo-50/50 rounded-xl border border-indigo-100 text-xs space-y-2.5">
+                      <span className="font-bold text-indigo-950 block">A - Hipóteses Diagnósticas &amp; Avaliação:</span>
+                      <p className="text-slate-800 leading-relaxed">{rec.diagnosticHypothesis || 'Avaliação clínica ambulatorial.'}</p>
+                      
+                      {rec.cid10Codes && rec.cid10Codes.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {rec.cid10Codes.map((cid) => (
+                            <span key={cid.code} className="px-2.5 py-0.5 bg-white text-indigo-900 font-semibold rounded-md border border-indigo-200 text-[11px]">
+                              <strong>{cid.code}</strong> &bull; {cid.description}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <EvolutionFieldAttachments
+                        fieldKey="assessment"
+                        fieldLabel={EVOLUTION_FIELD_LABELS.assessment}
+                        readOnly
+                        isSignedRecord={isSignedRec}
+                        savedAttachments={groupedAtts.byField.assessment}
+                        onPreviewAttachment={setAttachmentPreview}
+                        compact
+                      />
+                    </div>
+
+                    <div className="p-3.5 bg-amber-50/50 rounded-xl border border-amber-100 text-xs space-y-2.5">
+                      <span className="font-bold text-amber-950 block">P - Plano Terapêutico &amp; Condutas Adotadas:</span>
+                      <p className="text-slate-800 leading-relaxed whitespace-pre-line">{rec.therapeuticPlan}</p>
+
+                      <EvolutionFieldAttachments
+                        fieldKey="plan"
+                        fieldLabel={EVOLUTION_FIELD_LABELS.plan}
+                        readOnly
+                        isSignedRecord={isSignedRec}
+                        savedAttachments={groupedAtts.byField.plan}
+                        onPreviewAttachment={setAttachmentPreview}
+                        compact
+                      />
+                    </div>
+                  </>
                 )}
-
-                {/* Diagnóstico e CIDs */}
-                <div className="p-3.5 bg-indigo-50/50 rounded-xl border border-indigo-100 text-xs space-y-2">
-                  <span className="font-bold text-indigo-950 block">A - Hipóteses Diagnósticas & Avaliação:</span>
-                  <p className="text-slate-800 leading-relaxed">{rec.diagnosticHypothesis || 'Avaliação clínica ambulatorial.'}</p>
-                  
-                  {rec.cid10Codes && rec.cid10Codes.length > 0 && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {rec.cid10Codes.map(cid => (
-                        <span key={cid.code} className="px-2.5 py-0.5 bg-white text-indigo-900 font-semibold rounded-md border border-indigo-200 text-[11px]">
-                          <strong>{cid.code}</strong> &bull; {cid.description}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="p-3.5 bg-amber-50/50 rounded-xl border border-amber-100 text-xs space-y-1.5">
-                  <span className="font-bold text-amber-950 block">P - Plano Terapêutico & Condutas Adotadas:</span>
-                  <p className="text-slate-800 leading-relaxed whitespace-pre-line">{rec.therapeuticPlan}</p>
-                </div>
 
                 {/* ADENDOS E ERRATAS (CFM 1.821/2007) */}
                 {rec.addendums && rec.addendums.length > 0 && (
@@ -1567,8 +1914,13 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                     </span>
 
                     <div className="space-y-2 pl-4 border-l-2 border-amber-400">
-                      {rec.addendums.map(ad => (
-                        <div key={ad.id} className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs space-y-1">
+                      {rec.addendums.map((ad) => {
+                        const adAttachments =
+                          ad.attachments && ad.attachments.length > 0
+                            ? ad.attachments
+                            : groupedAtts.byAddendum.get(ad.id) || [];
+                        return (
+                        <div key={ad.id} className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-xs space-y-2">
                           <div className="flex items-center justify-between text-[11px]">
                             <span className="font-bold text-amber-950">
                               Adendo por {ad.authorName} ({ad.authorCouncilNumber})
@@ -1578,17 +1930,30 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                             </span>
                           </div>
                           <p className="text-slate-800 italic leading-relaxed whitespace-pre-line">{ad.note}</p>
+                          {adAttachments.length > 0 && (
+                            <EvolutionFieldAttachments
+                              fieldKey={adAttachments[0].fieldKey}
+                              fieldLabel={`Anexo de Adendo · ${EVOLUTION_FIELD_LABELS[adAttachments[0].fieldKey]}`}
+                              readOnly
+                              isSignedRecord
+                              savedAttachments={adAttachments}
+                              onPreviewAttachment={setAttachmentPreview}
+                              compact
+                            />
+                          )}
                           <span className="text-[10px] font-mono text-amber-700 block mt-1">
                             Carimbo ICP-Brasil: {ad.signatureHash}
                           </span>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
 
               </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -2184,15 +2549,18 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                   body: metricsSummary || 'Medidas corporais registradas.',
                 };
               }),
-              ...records.map((rec) => ({
-                id: `rec-${rec.id}`,
-                timestamp: new Date(rec.recordDate).getTime() || 0,
-                dateLabel: new Date(rec.recordDate).toLocaleDateString('pt-BR'),
-                dotClass: 'bg-sky-600 ring-sky-200',
-                title: `Evolução Clínica • ${rec.professionalName}`,
-                body: rec.chiefComplaint,
-                badge: rec.diagnosticHypothesis ? `Hipótese: ${rec.diagnosticHypothesis}` : undefined,
-              })),
+              ...records.map((rec) => {
+                const attCount = (rec.fieldAttachments || []).length;
+                return {
+                  id: `rec-${rec.id}`,
+                  timestamp: new Date(rec.recordDate).getTime() || 0,
+                  dateLabel: new Date(rec.recordDate).toLocaleDateString('pt-BR'),
+                  dotClass: 'bg-sky-600 ring-sky-200',
+                  title: `${rec.consultationType === 'free_text' ? 'Evolução Livre' : 'Evolução SOAP'} • ${rec.professionalName}${attCount > 0 ? ` (${attCount} anexo${attCount > 1 ? 's' : ''})` : ''}`,
+                  body: resolveEvolutionSummaryText(rec),
+                  badge: rec.diagnosticHypothesis ? `Hipótese: ${rec.diagnosticHypothesis}` : undefined,
+                };
+              }),
               ...prescriptions.map((rx) => ({
                 id: `rx-${rx.id}`,
                 timestamp: new Date(`${rx.prescriptionDate}T00:00:00`).getTime() || 0,
@@ -2399,6 +2767,12 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
         isOpen={Boolean(printableDoc)}
         onClose={() => setPrintableDoc(null)}
         document={printableDoc}
+      />
+
+      {/* Field Attachment Zoom / PDF Preview Modal */}
+      <AttachmentPreviewModal
+        preview={attachmentPreview}
+        onClose={() => setAttachmentPreview(null)}
       />
 
     </div>

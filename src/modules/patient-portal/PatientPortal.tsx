@@ -896,11 +896,15 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({ isStandaloneBookin
                     </div>
                   )}
 
-                  {rec.therapeuticPlan && (
+                  {(rec.therapeuticPlan || (rec.consultationType === 'free_text' && rec.evolutionNotes)) && (
                     <div>
-                      <span className="font-bold text-slate-800 block mb-1">Orientações do Plano Terapêutico:</span>
+                      <span className="font-bold text-slate-800 block mb-1">
+                        {rec.consultationType === 'free_text'
+                          ? 'Orientações e Evolução do Atendimento:'
+                          : 'Orientações do Plano Terapêutico:'}
+                      </span>
                       <p className="p-3 bg-sky-50/50 rounded-xl border border-sky-100 text-slate-700 leading-relaxed whitespace-pre-line">
-                        {rec.therapeuticPlan}
+                        {rec.therapeuticPlan || rec.evolutionNotes}
                       </p>
                     </div>
                   )}

@@ -2,6 +2,9 @@ import { SupabaseClient } from '@supabase/supabase-js';
 import {
   AnthropometricMeasurement,
   AnthropometrySourceType,
+  EvolutionAttachmentMimeType,
+  EvolutionFieldKey,
+  EvolutionMethod,
   ExamResult,
   LabExamCatalogItem,
   LabOrder,
@@ -11,6 +14,7 @@ import {
   MedicalDocumentType,
   MedicalRecordAddendum,
   MedicalRecordEntry,
+  MedicalRecordFieldAttachment,
   Patient,
   PatientAnamnesisEntry,
   PatientSharingMode,
@@ -27,6 +31,12 @@ import {
   mergeLegacyAnamnesisFromRecords,
   normalizeStructuredAnamnesis,
 } from './pepClinicalUtils';
+import {
+  buildEvolutionAttachmentStoragePath,
+  computeFileSha256Hex,
+  readFileHeaderBytes,
+  validateEvolutionAttachmentFile,
+} from './pepAttachmentUtils';
 
 export const MEDICAL_DOCUMENTS_BUCKET = 'medical-documents';
 const MAX_CLINICAL_FILE_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -457,14 +467,42 @@ function mapPatientStatusHistoryRow(row: Record<string, unknown>): PatientStatus
   };
 }
 
+function mapMedicalRecordFieldAttachmentRow(
+  row: Record<string, unknown>
+): MedicalRecordFieldAttachment {
+  return {
+    id: String(row.id),
+    organizationId: String(row.organization_id),
+    branchId: String(row.branch_id),
+    patientId: String(row.patient_id),
+    medicalRecordId: String(row.medical_record_id),
+    addendumId: row.addendum_id ? String(row.addendum_id) : undefined,
+    professionalId: row.professional_id ? String(row.professional_id) : undefined,
+    uploadedByUserId: row.uploaded_by_user_id ? String(row.uploaded_by_user_id) : undefined,
+    uploadedByProfileId: row.uploaded_by_profile_id ? String(row.uploaded_by_profile_id) : undefined,
+    uploadedByName: row.uploaded_by_name ? String(row.uploaded_by_name) : undefined,
+    evolutionMethod: row.evolution_method === 'free_text' ? 'free_text' : 'soap',
+    fieldKey: (row.field_key as EvolutionFieldKey) || 'subjective',
+    storageBucket: String(row.storage_bucket || MEDICAL_DOCUMENTS_BUCKET),
+    storagePath: String(row.storage_path || ''),
+    fileName: String(row.file_name || ''),
+    mimeType: (row.mime_type as EvolutionAttachmentMimeType) || 'application/pdf',
+    fileSizeBytes: Number(row.file_size_bytes || 0),
+    fileSha256: row.file_sha256 ? String(row.file_sha256) : undefined,
+    description: row.description ? String(row.description) : undefined,
+    createdAt: String(row.created_at || new Date().toISOString()),
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
 function mapMedicalRecordRow(
   row: Record<string, unknown>,
   addendums: MedicalRecordAddendum[],
-  profMap: Map<string, { fullName: string; councilNumber: string }>
+  profMap: Map<string, { fullName: string; councilNumber: string }>,
+  fieldAttachments: MedicalRecordFieldAttachment[] = []
 ): MedicalRecordEntry {
   const profId = String(row.professional_id || '');
   const profInfo = profMap.get(profId);
-
   return {
     id: String(row.id),
     organizationId: String(row.organization_id),
@@ -500,6 +538,7 @@ function mapMedicalRecordRow(
     isSigned: Boolean(row.is_signed),
     signedAt: row.signed_at ? String(row.signed_at) : undefined,
     signatureHash: row.signature_hash ? String(row.signature_hash) : undefined,
+    fieldAttachments,
     addendums,
     createdAt: String(row.created_at || new Date().toISOString()),
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
@@ -1100,6 +1139,7 @@ export const ClinicalCloudService = {
         docRes,
         anamnesisRes,
         anthropometryRes,
+        fieldAttachmentsRes,
       ] = await Promise.all([
         supabase
           .from('professionals')
@@ -1153,6 +1193,12 @@ export const ClinicalCloudService = {
           .eq('organization_id', organizationId)
           .eq('patient_id', patientUuid)
           .order('measured_at', { ascending: false }),
+        supabase
+          .from('medical_record_field_attachments')
+          .select('*')
+          .eq('organization_id', organizationId)
+          .eq('patient_id', patientUuid)
+          .order('created_at', { ascending: true }),
       ]);
 
       const firstError =
@@ -1177,6 +1223,23 @@ export const ClinicalCloudService = {
         });
       }
 
+      const directAttachmentsByRecord = new Map<string, MedicalRecordFieldAttachment[]>();
+      const attachmentsByAddendum = new Map<string, MedicalRecordFieldAttachment[]>();
+      if (!fieldAttachmentsRes.error) {
+        for (const attRow of (fieldAttachmentsRes.data || []) as Array<Record<string, unknown>>) {
+          const att = mapMedicalRecordFieldAttachmentRow(attRow);
+          if (att.addendumId) {
+            const list = attachmentsByAddendum.get(att.addendumId) || [];
+            list.push(att);
+            attachmentsByAddendum.set(att.addendumId, list);
+          } else {
+            const list = directAttachmentsByRecord.get(att.medicalRecordId) || [];
+            list.push(att);
+            directAttachmentsByRecord.set(att.medicalRecordId, list);
+          }
+        }
+      }
+
       const recordRows = (recRes.data || []) as Array<Record<string, unknown>>;
       const recordIds = recordRows.map((r) => String(r.id));
       const addendumsByRecord = new Map<string, MedicalRecordAddendum[]>();
@@ -1190,9 +1253,10 @@ export const ClinicalCloudService = {
 
         for (const ad of (addendumRows || []) as Array<Record<string, unknown>>) {
           const recId = String(ad.record_id);
+          const adId = String(ad.id);
           const list = addendumsByRecord.get(recId) || [];
           list.push({
-            id: String(ad.id),
+            id: adId,
             recordId: recId,
             authorId: String(ad.author_id),
             authorName: String(ad.author_name),
@@ -1200,14 +1264,21 @@ export const ClinicalCloudService = {
             note: String(ad.note),
             createdAt: String(ad.created_at),
             signatureHash: String(ad.signature_hash),
+            attachments: attachmentsByAddendum.get(adId) || [],
           });
           addendumsByRecord.set(recId, list);
         }
       }
 
-      const records = recordRows.map((row) =>
-        mapMedicalRecordRow(row, addendumsByRecord.get(String(row.id)) || [], profMap)
-      );
+      const records = recordRows.map((row) => {
+        const recId = String(row.id);
+        return mapMedicalRecordRow(
+          row,
+          addendumsByRecord.get(recId) || [],
+          profMap,
+          directAttachmentsByRecord.get(recId) || []
+        );
+      });
 
       const prescriptions: Prescription[] = ((rxRes.data || []) as Array<Record<string, unknown>>).map(
         (row) => {
@@ -1428,6 +1499,9 @@ export const ClinicalCloudService = {
         anthropometryRes.error
           ? `Antropometria: ${formatPgError(anthropometryRes.error, 'erro ao consultar patient_anthropometric_measurements.')}`
           : null,
+        fieldAttachmentsRes.error
+          ? `Anexos por campo do PEP: ${formatPgError(fieldAttachmentsRes.error, 'erro ao consultar medical_record_field_attachments.')}`
+          : null,
       ].filter((msg): msg is string => Boolean(msg));
 
       // Update local caches per patient cleanly
@@ -1640,8 +1714,8 @@ export const ClinicalCloudService = {
         appointment_id: isUuid(record.appointmentId) ? record.appointmentId : null,
         record_date: record.recordDate || new Date().toISOString(),
         status: record.status,
-        consultation_type: record.consultationType || 'soap',
-        chief_complaint: record.chiefComplaint.trim(),
+        consultation_type: record.consultationType === 'free_text' ? 'free_text' : 'soap',
+        chief_complaint: nullableText(record.chiefComplaint),
         clinical_history: nullableText(record.clinicalHistory),
         structured_anamnesis: record.structuredAnamnesis
           ? normalizeStructuredAnamnesis(record.structuredAnamnesis)
@@ -1650,7 +1724,7 @@ export const ClinicalCloudService = {
         physical_exam: nullableText(record.physicalExam),
         diagnostic_hypothesis: nullableText(record.diagnosticHypothesis),
         cid10_codes: record.cid10Codes || [],
-        therapeutic_plan: record.therapeuticPlan.trim(),
+        therapeutic_plan: nullableText(record.therapeuticPlan),
         prescriptions: nullableText(record.prescriptions),
         exam_requests: nullableText(record.examRequests),
         evolution_notes: nullableText(record.evolutionNotes),
@@ -2087,7 +2161,13 @@ export const ClinicalCloudService = {
 
   addMedicalRecordAddendumToCloud: async (
     record: MedicalRecordEntry,
-    addendum: MedicalRecordAddendum
+    addendum: MedicalRecordAddendum,
+    attachmentDrafts: Array<{
+      file: File;
+      fieldKey: EvolutionFieldKey;
+      description?: string;
+    }> = [],
+    patient?: Patient
   ): Promise<{ success: boolean; addendum?: MedicalRecordAddendum; source: 'supabase' | 'local'; message?: string }> => {
     const supabase = getSupabase();
     if (!supabase) {
@@ -2107,8 +2187,36 @@ export const ClinicalCloudService = {
     }
 
     try {
+      // Pre-validate all addendum attachments (magic bytes + size) before inserting addendum
+      const validatedFiles: Array<{
+        file: File;
+        fieldKey: EvolutionFieldKey;
+        description?: string;
+        mimeType: EvolutionAttachmentMimeType;
+        sha256?: string;
+      }> = [];
+      for (const draft of attachmentDrafts) {
+        const headerBytes = await readFileHeaderBytes(draft.file);
+        const validation = validateEvolutionAttachmentFile({
+          fileName: draft.file.name,
+          sizeBytes: draft.file.size,
+          headerBytes,
+          declaredMimeType: draft.file.type,
+        });
+        if (!validation.valid) {
+          return { success: false, source: 'supabase', message: validation.error };
+        }
+        const sha256 = await computeFileSha256Hex(draft.file);
+        validatedFiles.push({
+          ...draft,
+          mimeType: validation.mimeType,
+          sha256,
+        });
+      }
+
       const ctxRes = await resolveCloudContext(supabase, {
         organizationId: record.organizationId,
+        branchId: record.branchId,
         professionalId: addendum.authorId,
         professionalName: addendum.authorName,
         professionalCouncil: addendum.authorCouncilNumber,
@@ -2139,6 +2247,75 @@ export const ClinicalCloudService = {
         };
       }
 
+      const uploadedAttachments: MedicalRecordFieldAttachment[] = [];
+      const evolutionMethod: EvolutionMethod =
+        record.consultationType === 'free_text' ? 'free_text' : 'soap';
+
+      for (const item of validatedFiles) {
+        const storagePath = buildEvolutionAttachmentStoragePath({
+          organizationId: ctxRes.context.organizationId,
+          patientId: record.patientId,
+          medicalRecordId: record.id,
+          fieldKey: item.fieldKey,
+          fileName: item.file.name,
+        });
+
+        const { error: uploadErr } = await supabase.storage
+          .from(MEDICAL_DOCUMENTS_BUCKET)
+          .upload(storagePath, item.file, {
+            cacheControl: '3600',
+            contentType: item.mimeType,
+            upsert: false,
+          });
+
+        if (uploadErr) {
+          return {
+            success: false,
+            source: 'supabase',
+            message: `Adendo gravado, mas houve falha ao enviar o anexo "${item.file.name}": ${uploadErr.message}`,
+          };
+        }
+
+        const { data: attRow, error: attErr } = await supabase
+          .from('medical_record_field_attachments')
+          .insert({
+            organization_id: ctxRes.context.organizationId,
+            branch_id: record.branchId || ctxRes.context.branchId,
+            patient_id: record.patientId,
+            medical_record_id: record.id,
+            addendum_id: String(data.id),
+            professional_id: ctxRes.context.professionalId,
+            uploaded_by_name: addendum.authorName || ctxRes.context.professionalName,
+            evolution_method: evolutionMethod,
+            field_key: item.fieldKey,
+            storage_bucket: MEDICAL_DOCUMENTS_BUCKET,
+            storage_path: storagePath,
+            file_name: item.file.name,
+            mime_type: item.mimeType,
+            file_size_bytes: item.file.size,
+            file_sha256: item.sha256 || null,
+            description: nullableText(item.description),
+          })
+          .select('*')
+          .single();
+
+        if (attErr || !attRow) {
+          await supabase.storage.from(MEDICAL_DOCUMENTS_BUCKET).remove([storagePath]);
+          return {
+            success: false,
+            source: 'supabase',
+            message: formatPgError(
+              attErr,
+              `Adendo gravado, mas houve erro ao vincular o anexo "${item.file.name}".`
+            ),
+          };
+        }
+
+        uploadedAttachments.push(
+          mapMedicalRecordFieldAttachmentRow(attRow as Record<string, unknown>)
+        );
+      }
+
       const mapped: MedicalRecordAddendum = {
         id: String(data.id),
         recordId: String(data.record_id),
@@ -2148,9 +2325,21 @@ export const ClinicalCloudService = {
         note: String(data.note),
         createdAt: String(data.created_at),
         signatureHash: String(data.signature_hash),
+        attachments: uploadedAttachments,
       };
 
       StorageService.addMedicalRecordAddendum(record.id, mapped);
+      void StorageService.addAuditLogToCloud({
+        organizationId: ctxRes.context.organizationId,
+        action:
+          uploadedAttachments.length > 0
+            ? 'Adicionou Adendo com Anexos no PEP'
+            : 'Adicionou Adendo / Errata no PEP',
+        entity: 'Prontuário',
+        entityId: record.id,
+        details: `${patient ? `Paciente ${patient.fullName} · ` : ''}Adendo ${mapped.id} · ${uploadedAttachments.length} anexo(s)`,
+      });
+
       return { success: true, addendum: mapped, source: 'supabase' };
     } catch (err) {
       return {
@@ -2845,7 +3034,8 @@ export const ClinicalCloudService = {
   getSignedDocumentUrl: async (
     bucket: string,
     storagePath: string,
-    expiresInSeconds = 300
+    expiresInSeconds = 300,
+    auditMeta?: { organizationId?: string; entityId?: string; label?: string }
   ): Promise<{ url?: string; error?: string }> => {
     const supabase = getSupabase();
     if (!supabase) {
@@ -2865,12 +3055,374 @@ export const ClinicalCloudService = {
           error: error?.message || 'Não foi possível gerar a URL assinada segura para este arquivo.',
         };
       }
+
+      if (auditMeta?.organizationId) {
+        void StorageService.addAuditLogToCloud({
+          organizationId: auditMeta.organizationId,
+          action: 'Gerou Acesso Temporário a Anexo Clínico',
+          entity: 'Prontuário',
+          entityId: auditMeta.entityId || storagePath,
+          details: auditMeta.label || storagePath,
+        });
+      }
+
       return { url: data.signedUrl };
     } catch (err) {
       return {
         error: err instanceof Error ? err.message : 'Erro ao gerar acesso temporário ao documento.',
       };
     }
+  },
+
+  uploadMedicalRecordFieldAttachmentToCloud: async (params: {
+    patient: Patient;
+    medicalRecordId: string;
+    evolutionMethod: EvolutionMethod;
+    fieldKey: EvolutionFieldKey;
+    file: File;
+    branchId?: string;
+    professionalId?: string;
+    uploadedByName?: string;
+    description?: string;
+    addendumId?: string;
+  }): Promise<{
+    success: boolean;
+    attachment?: MedicalRecordFieldAttachment;
+    source: 'supabase' | 'local';
+    message?: string;
+  }> => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      return {
+        success: false,
+        source: 'local',
+        message: 'Conexão com o Supabase não configurada. Não é possível enviar anexos fora do banco.',
+      };
+    }
+
+    if (!isUuid(params.medicalRecordId)) {
+      return {
+        success: false,
+        source: 'supabase',
+        message: 'Identificador da evolução clínica inválido para vinculação de anexo.',
+      };
+    }
+
+    let uploadedPath: string | null = null;
+
+    try {
+      const headerBytes = await readFileHeaderBytes(params.file);
+      const validation = validateEvolutionAttachmentFile({
+        fileName: params.file.name,
+        sizeBytes: params.file.size,
+        headerBytes,
+        declaredMimeType: params.file.type,
+      });
+      if (!validation.valid) {
+        return { success: false, source: 'supabase', message: validation.error };
+      }
+
+      const sha256 = await computeFileSha256Hex(params.file);
+      const ctxRes = await resolveCloudContext(supabase, {
+        organizationId: params.patient.organizationId,
+        branchId: params.branchId || params.patient.originBranchId,
+        professionalId: params.professionalId,
+        professionalName: params.uploadedByName,
+      });
+      if (!ctxRes.context) {
+        return { success: false, source: 'supabase', message: ctxRes.error };
+      }
+
+      const patRes = await resolveCloudPatientUuid(
+        supabase,
+        ctxRes.context.organizationId,
+        params.patient
+      );
+      if (!patRes.patientUuid) {
+        return { success: false, source: 'supabase', message: patRes.error };
+      }
+
+      const activeCheck = await assertCloudPatientIsActive(
+        supabase,
+        patRes.patientUuid,
+        'envio de anexos na evolução clínica'
+      );
+      if (!activeCheck.active) {
+        return { success: false, source: 'supabase', message: activeCheck.error };
+      }
+
+      const path = buildEvolutionAttachmentStoragePath({
+        organizationId: ctxRes.context.organizationId,
+        patientId: patRes.patientUuid,
+        medicalRecordId: params.medicalRecordId,
+        fieldKey: params.fieldKey,
+        fileName: params.file.name,
+      });
+
+      const { error: uploadErr } = await supabase.storage
+        .from(MEDICAL_DOCUMENTS_BUCKET)
+        .upload(path, params.file, {
+          cacheControl: '3600',
+          contentType: validation.mimeType,
+          upsert: false,
+        });
+
+      if (uploadErr) {
+        return {
+          success: false,
+          source: 'supabase',
+          message: `Falha ao enviar "${params.file.name}" para o Storage privado: ${uploadErr.message}`,
+        };
+      }
+
+      uploadedPath = path;
+
+      const { data, error: dbErr } = await supabase
+        .from('medical_record_field_attachments')
+        .insert({
+          organization_id: ctxRes.context.organizationId,
+          branch_id: ctxRes.context.branchId,
+          patient_id: patRes.patientUuid,
+          medical_record_id: params.medicalRecordId,
+          addendum_id: isUuid(params.addendumId) ? params.addendumId : null,
+          professional_id: ctxRes.context.professionalId,
+          uploaded_by_name: params.uploadedByName || ctxRes.context.professionalName,
+          evolution_method: params.evolutionMethod,
+          field_key: params.fieldKey,
+          storage_bucket: MEDICAL_DOCUMENTS_BUCKET,
+          storage_path: path,
+          file_name: params.file.name,
+          mime_type: validation.mimeType,
+          file_size_bytes: params.file.size,
+          file_sha256: sha256 || null,
+          description: nullableText(params.description),
+        })
+        .select('*')
+        .single();
+
+      if (dbErr || !data) {
+        await supabase.storage.from(MEDICAL_DOCUMENTS_BUCKET).remove([path]);
+        return {
+          success: false,
+          source: 'supabase',
+          message: formatPgError(
+            dbErr,
+            `Erro ao registrar metadados do anexo "${params.file.name}" no banco.`
+          ),
+        };
+      }
+
+      const mapped = mapMedicalRecordFieldAttachmentRow(data as Record<string, unknown>);
+      void StorageService.addAuditLogToCloud({
+        organizationId: ctxRes.context.organizationId,
+        action: 'Anexou Arquivo na Evolução Clínica',
+        entity: 'Prontuário',
+        entityId: params.medicalRecordId,
+        details: `Paciente ${params.patient.fullName} · Campo ${params.fieldKey} · ${mapped.fileName} (${mapped.mimeType})`,
+      });
+
+      return { success: true, attachment: mapped, source: 'supabase' };
+    } catch (err) {
+      if (uploadedPath && supabase) {
+        await supabase.storage.from(MEDICAL_DOCUMENTS_BUCKET).remove([uploadedPath]);
+      }
+      return {
+        success: false,
+        source: 'supabase',
+        message: err instanceof Error ? err.message : 'Erro inesperado ao anexar arquivo na evolução.',
+      };
+    }
+  },
+
+  deleteMedicalRecordFieldAttachmentFromCloud: async (
+    attachment: MedicalRecordFieldAttachment
+  ): Promise<{ success: boolean; error?: string }> => {
+    const supabase = getSupabase();
+    if (!supabase || !isUuid(attachment.id)) {
+      return { success: false, error: 'Conexão com o Supabase necessária para remover anexos.' };
+    }
+
+    if (attachment.addendumId) {
+      return {
+        success: false,
+        error: 'Conformidade CFM nº 1.821/2007: anexos vinculados a adendos são imutáveis.',
+      };
+    }
+
+    try {
+      const { error: dbErr } = await supabase
+        .from('medical_record_field_attachments')
+        .delete()
+        .eq('id', attachment.id);
+
+      if (dbErr) {
+        return {
+          success: false,
+          error: formatPgError(dbErr, 'Não foi possível excluir o anexo no banco de dados.'),
+        };
+      }
+
+      if (attachment.storagePath) {
+        await supabase.storage
+          .from(attachment.storageBucket || MEDICAL_DOCUMENTS_BUCKET)
+          .remove([attachment.storagePath]);
+      }
+
+      void StorageService.addAuditLogToCloud({
+        organizationId: attachment.organizationId,
+        action: 'Removeu Anexo de Rascunho do PEP',
+        entity: 'Prontuário',
+        entityId: attachment.medicalRecordId,
+        details: `Campo ${attachment.fieldKey} · ${attachment.fileName}`,
+      });
+
+      return { success: true };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Erro ao excluir anexo da evolução.',
+      };
+    }
+  },
+
+  saveEvolutionWithAttachmentsToCloud: async (params: {
+    record: MedicalRecordEntry;
+    patient: Patient;
+    pendingUploads: Array<{
+      file: File;
+      fieldKey: EvolutionFieldKey;
+      description?: string;
+    }>;
+    attachmentsToDelete: MedicalRecordFieldAttachment[];
+    uploadedByName?: string;
+  }): Promise<{
+    success: boolean;
+    record?: MedicalRecordEntry;
+    partialDraftSaved?: boolean;
+    message?: string;
+  }> => {
+    const { record, patient, pendingUploads, attachmentsToDelete, uploadedByName } = params;
+    const wantsSign = record.status === 'signed';
+
+    // Pre-validate all pending files before writing anything to the database
+    for (const item of pendingUploads) {
+      const headerBytes = await readFileHeaderBytes(item.file);
+      const validation = validateEvolutionAttachmentFile({
+        fileName: item.file.name,
+        sizeBytes: item.file.size,
+        headerBytes,
+        declaredMimeType: item.file.type,
+      });
+      if (!validation.valid) {
+        return { success: false, message: validation.error };
+      }
+    }
+
+    const hasFileOperations = pendingUploads.length > 0 || attachmentsToDelete.length > 0;
+
+    // If signing with pending attachments, persist as draft first so DB immutability permits attachment linkage,
+    // then upload attachments, then seal/sign the record cleanly.
+    const initialRecordPayload: MedicalRecordEntry =
+      wantsSign && hasFileOperations
+        ? {
+            ...record,
+            status: 'draft',
+            isSigned: false,
+            signedAt: undefined,
+            signatureHash: undefined,
+          }
+        : record;
+
+    const firstSaveRes = await ClinicalCloudService.saveMedicalRecordToCloud(
+      initialRecordPayload,
+      patient
+    );
+    if (!firstSaveRes.success || !firstSaveRes.record) {
+      return {
+        success: false,
+        message: firstSaveRes.message || 'Erro ao salvar evolução clínica.',
+      };
+    }
+
+    let savedRecord = firstSaveRes.record;
+
+    // Execute draft removals first
+    for (const delAtt of attachmentsToDelete) {
+      const delRes = await ClinicalCloudService.deleteMedicalRecordFieldAttachmentFromCloud(delAtt);
+      if (!delRes.success) {
+        return {
+          success: false,
+          partialDraftSaved: true,
+          record: savedRecord,
+          message: delRes.error || `Erro ao remover anexo "${delAtt.fileName}".`,
+        };
+      }
+    }
+
+    // Upload new field attachments
+    const newlyUploaded: MedicalRecordFieldAttachment[] = [];
+    const targetMethod: EvolutionMethod =
+      savedRecord.consultationType === 'free_text' ? 'free_text' : 'soap';
+
+    for (const item of pendingUploads) {
+      const upRes = await ClinicalCloudService.uploadMedicalRecordFieldAttachmentToCloud({
+        patient,
+        medicalRecordId: savedRecord.id,
+        evolutionMethod: targetMethod,
+        fieldKey: item.fieldKey,
+        file: item.file,
+        branchId: savedRecord.branchId,
+        professionalId: savedRecord.professionalId,
+        uploadedByName: uploadedByName || savedRecord.professionalName,
+        description: item.description,
+      });
+
+      if (!upRes.success || !upRes.attachment) {
+        return {
+          success: false,
+          partialDraftSaved: true,
+          record: savedRecord,
+          message:
+            upRes.message ||
+            `A evolução foi mantida como rascunho porque houve falha ao enviar "${item.file.name}".`,
+        };
+      }
+      newlyUploaded.push(upRes.attachment);
+    }
+
+    if (wantsSign && hasFileOperations) {
+      const signRes = await ClinicalCloudService.saveMedicalRecordToCloud(
+        {
+          ...savedRecord,
+          status: 'signed',
+          isSigned: true,
+          signedAt: record.signedAt || new Date().toISOString(),
+          signatureHash: record.signatureHash,
+        },
+        patient
+      );
+      if (!signRes.success || !signRes.record) {
+        return {
+          success: false,
+          partialDraftSaved: true,
+          record: savedRecord,
+          message:
+            signRes.message ||
+            'Os anexos foram vinculados ao rascunho, mas houve falha ao assinar a evolução.',
+        };
+      }
+      savedRecord = signRes.record;
+    }
+
+    const deletedIds = new Set(attachmentsToDelete.map((a) => a.id));
+    const retained = (record.fieldAttachments || []).filter((a) => !deletedIds.has(a.id));
+    return {
+      success: true,
+      record: {
+        ...savedRecord,
+        fieldAttachments: [...retained, ...newlyUploaded],
+      },
+    };
   },
 
   deleteMedicalDocumentFromCloud: async (

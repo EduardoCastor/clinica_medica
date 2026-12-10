@@ -2430,13 +2430,21 @@ export const StorageService = {
     
     setStored(STORAGE_KEYS.MEDICAL_RECORDS, list);
 
+    const summaryPreview = (
+      record.consultationType === 'free_text'
+        ? record.evolutionNotes || record.chiefComplaint || ''
+        : record.chiefComplaint || record.evolutionNotes || ''
+    )
+      .trim()
+      .substring(0, 60);
+
     StorageService.addAuditLog({
       action: index >= 0 
         ? `Atualizou Evolução (${record.status === 'signed' ? 'Finalizada/Assinada' : 'Rascunho'})` 
         : `Novo Registro de Prontuário (${record.status === 'signed' ? 'Assinado' : 'Rascunho'})`,
       entity: 'Prontuário',
       entityId: record.id,
-      details: `Profissional: ${record.professionalName} (${record.professionalCouncilNumber || 'CRM'}) - Queixa: ${record.chiefComplaint.substring(0, 50)}...`,
+      details: `Profissional: ${record.professionalName} (${record.professionalCouncilNumber || 'CRM'}) - ${record.consultationType === 'free_text' ? 'Evolução Livre' : 'SOAP'}: ${summaryPreview || 'Sem resumo'}...`,
     });
 
     return { success: true };

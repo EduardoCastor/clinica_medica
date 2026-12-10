@@ -646,6 +646,46 @@ export interface VitalSigns {
   bmi?: number;
 }
 
+export type EvolutionMethod = 'soap' | 'free_text';
+
+export type EvolutionFieldKey =
+  | 'subjective'
+  | 'objective'
+  | 'assessment'
+  | 'plan'
+  | 'free_evolution';
+
+export type EvolutionAttachmentMimeType =
+  | 'application/pdf'
+  | 'image/jpeg'
+  | 'image/png'
+  | 'image/webp';
+
+export interface MedicalRecordFieldAttachment {
+  id: string;
+  organizationId: string;
+  branchId: string;
+  patientId: string;
+  medicalRecordId: string;
+  addendumId?: string;
+  professionalId?: string;
+  uploadedByUserId?: string;
+  uploadedByProfileId?: string;
+  uploadedByName?: string;
+  evolutionMethod: EvolutionMethod;
+  fieldKey: EvolutionFieldKey;
+  storageBucket: string;
+  storagePath: string;
+  fileName: string;
+  mimeType: EvolutionAttachmentMimeType;
+  fileSizeBytes: number;
+  fileSha256?: string;
+  description?: string;
+  signedUrl?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface MedicalRecordAddendum {
   id: string;
   recordId: string;
@@ -655,6 +695,7 @@ export interface MedicalRecordAddendum {
   note: string;
   createdAt: string;
   signatureHash: string;
+  attachments?: MedicalRecordFieldAttachment[];
 }
 
 export type TriStateAnswer = 'sim' | 'nao' | '';
@@ -771,7 +812,7 @@ export interface MedicalRecordEntry {
   appointmentId?: string;
   recordDate: string;
   status: 'draft' | 'signed'; // Rascunho vs Assinado (CFM 1.638/2002 e 1.821/2007)
-  consultationType?: 'soap' | 'free_text';
+  consultationType?: EvolutionMethod;
   
   // Método SOAP
   chiefComplaint: string;         // S: Queixa Principal & HDA
@@ -784,12 +825,13 @@ export interface MedicalRecordEntry {
   therapeuticPlan: string;        // P: Plano Terapêutico & Condutas
   prescriptions: string;          // Prescrições e Suplementação em texto
   examRequests?: string;          // Pedidos de Exames em texto
-  evolutionNotes?: string;        // Notas de evolução
+  evolutionNotes?: string;        // Evolução Livre / Notas de evolução
   
-  // Imutabilidade e Adendos do CFM
+  // Imutabilidade, Anexos e Adendos do CFM
   isSigned: boolean;
   signedAt?: string;
   signatureHash?: string;
+  fieldAttachments?: MedicalRecordFieldAttachment[];
   addendums?: MedicalRecordAddendum[]; // Erratas / Adendos pós-assinatura
   createdAt: string;
   updatedAt?: string;
