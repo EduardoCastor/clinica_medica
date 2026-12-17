@@ -14,7 +14,7 @@ import {
   WebsiteSeoConfig,
   WebsiteTemplateConfig,
 } from '../types';
-import { CLINIC_OFFICIAL_DATA, isNewtonMurebTenant } from '../components/ClinicBrandLogo';
+import { CLINIC_OFFICIAL_DATA, isNewtonMurebTenant } from '../config/newtonMurebIdentity';
 import {
   CLINIC_BRANDING_BUCKET,
   appendCacheBuster,
@@ -272,6 +272,67 @@ export function buildMurebWebsiteTemplate(
     },
     sections: DEFAULT_WEBSITE_SECTIONS.map((s) => ({ ...s })),
   };
+}
+
+export type ExclusiveWebsiteVariant = 'newton_mureb' | 'standard';
+
+function isNonClinicNexclinHost(cleanHost: string): boolean {
+  if (!cleanHost) return true;
+  if (
+    cleanHost === 'localhost' ||
+    cleanHost === '127.0.0.1' ||
+    cleanHost.endsWith('.localhost') ||
+    cleanHost.endsWith('.vercel.app') ||
+    cleanHost.includes('.run.app') ||
+    cleanHost.includes('.web.app') ||
+    cleanHost.includes('usercontent.goog') ||
+    cleanHost.includes('aistudio.google.com') ||
+    cleanHost.includes('github.io')
+  ) {
+    return true;
+  }
+  return (
+    cleanHost === 'nexclin.com.br' ||
+    cleanHost === 'www.nexclin.com.br' ||
+    cleanHost === 'app.nexclin.com.br' ||
+    cleanHost === 'app.nexclin.local' ||
+    cleanHost === 'admin.nexclin.com.br'
+  );
+}
+
+/**
+ * Multi-tenant exclusivity guard:
+ * Returns 'newton_mureb' ONLY when the resolved tenant identity belongs to
+ * Clínica Dr. Newton Mureb AND the public hostname does not explicitly belong
+ * to any other NexClin client.
+ */
+export function resolveExclusiveWebsiteVariant(params: {
+  organization?: Partial<Pick<Organization, 'id' | 'slug' | 'name'>> | null;
+  clinic?: Partial<Pick<Clinic, 'organizationId' | 'tradeName' | 'legalName'>> | null;
+  hostname?: string | null;
+}): ExclusiveWebsiteVariant {
+  const cleanHost = (params.hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .split(':')[0]
+    .replace(/\.+$/, '');
+
+  if (cleanHost && !isNonClinicNexclinHost(cleanHost)) {
+    const isNewtonHost =
+      cleanHost === 'drnewtonmureb.com.br' ||
+      cleanHost === 'www.drnewtonmureb.com.br' ||
+      cleanHost === 'app.drnewtonmureb.com.br' ||
+      cleanHost === 'agenda.drnewtonmureb.com.br' ||
+      cleanHost === 'dr-newton-mureb.nexclin.com.br';
+
+    if (!isNewtonHost) {
+      return 'standard';
+    }
+  }
+
+  return isNewtonMurebTenant(params.organization, params.clinic) ? 'newton_mureb' : 'standard';
 }
 
 export function buildStarterWebsiteTemplate(

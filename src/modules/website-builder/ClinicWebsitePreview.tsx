@@ -34,6 +34,7 @@ import {
   WebsiteHighlightItem,
 } from '../../types';
 import { PatientPortal } from '../patient-portal/PatientPortal';
+import { NewtonMurebPublicWebsite } from './NewtonMurebPublicWebsite';
 import { ClinicBrandLogo, CLINIC_OFFICIAL_DATA, isNewtonMurebTenant } from '../../components/ClinicBrandLogo';
 import { DomainResolver } from '../../services/domainResolver';
 import { useTenant } from '../../contexts/TenantContext';
@@ -42,6 +43,7 @@ import {
   applyTemplateToWebsiteConfig,
   getClinicWebsitePublicUrl,
   resolveEffectiveTemplateConfig,
+  resolveExclusiveWebsiteVariant,
 } from '../../services/websiteTemplateService';
 
 interface ClinicWebsitePreviewProps {
@@ -269,6 +271,11 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({
   const clinic = liveClinic;
   const resolvedOrganization = publicHostnameResolution?.organization || organization;
   const isMureb = isNewtonMurebTenant(resolvedOrganization, clinic);
+  const exclusiveVariant = resolveExclusiveWebsiteVariant({
+    organization: resolvedOrganization,
+    clinic,
+    hostname: tenantContext.hostname || DomainResolver.getEffectiveHostname(),
+  });
 
   const effectiveTemplate = useMemo(
     () =>
@@ -1396,6 +1403,74 @@ export const ClinicWebsitePreview: React.FC<ClinicWebsitePreviewProps> = ({
         return null;
     }
   };
+
+  if (exclusiveVariant === 'newton_mureb') {
+    const hasTopPreviewBar = Boolean(!isProduction && onBackToPanel);
+    return (
+      <>
+        {hasTopPreviewBar && onBackToPanel && (
+          <div className="bg-slate-900 text-white px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 sticky top-0 z-50">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold text-[10px] uppercase">
+                Pré-visualização Exclusiva ({effectiveRenderMode === 'draft' ? 'Rascunho' : 'Publicado'})
+              </span>
+              <span className="text-slate-300 truncate max-w-xs sm:max-w-md font-medium">
+                {effectiveTemplate.seo.title || config.title || clinicDisplayName}
+              </span>
+              <span className="text-slate-400 hidden sm:inline font-mono text-[11px]">
+                ({getClinicWebsitePublicUrl(config).replace(/^https?:\/\//, '')})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onBackToPanel}
+              className="px-3 py-1 bg-white/10 hover:bg-white/20 text-white rounded-md transition font-medium"
+            >
+              Voltar ao Painel
+            </button>
+          </div>
+        )}
+
+        <NewtonMurebPublicWebsite
+          organization={resolvedOrganization}
+          clinic={clinic}
+          branches={branches}
+          professionals={professionals}
+          services={services}
+          effectiveTemplate={effectiveTemplate}
+          onlineBookingEnabled={config.onlineBookingEnabled}
+          onOpenBookingPortal={handleOpenBookingPortal}
+          hasTopPreviewBar={hasTopPreviewBar}
+        />
+
+        {isPatientPortalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-xs p-4 overflow-y-auto">
+            <div className="w-full max-w-4xl bg-white rounded-3xl shadow-2xl border border-[#C89D3C]/40 overflow-hidden my-8">
+              <div className="p-4 bg-[#061326] text-white flex items-center justify-between border-b border-[#C89D3C]/40">
+                <div className="flex items-center gap-2">
+                  <User className="w-4 h-4 text-[#E2B94D]" />
+                  <span className="font-bold text-xs uppercase tracking-wider text-[#F4D57B]">
+                    Agendamento Online · {clinicDisplayName}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsPatientPortalOpen(false)}
+                  className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition"
+                  title="Fechar agendamento"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-4 sm:p-6 max-h-[85vh] overflow-y-auto">
+                <PatientPortal />
+              </div>
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-white text-slate-800 font-sans">
