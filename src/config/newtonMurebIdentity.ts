@@ -51,6 +51,18 @@ export const CLINIC_LOGO_DATA_URI = `data:image/svg+xml;utf8,${encodeURIComponen
 
 export const NEWTON_MUREB_ORG_UUID = 'a0000000-0000-0000-0000-000000000001';
 
+export const NEWTON_MUREB_LOGO_RECTANGULAR_URL = '/assets/aistudio/Logo02_a3803870.jpeg';
+export const NEWTON_MUREB_LOGO_SQUARE_URL = '/assets/aistudio/Logo01_f4314dd4.jpeg';
+export const NEWTON_MUREB_LOGO_NAVY_BG = '#081B33';
+
+export type ClinicLogoFormat = 'rectangular' | 'square';
+
+function isLegacySvgPlaceholder(url?: string | null): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return trimmed.startsWith('data:image/svg+xml') && trimmed.includes('Dr.%20Newton%20Mureb');
+}
+
 export function isNewtonMurebTenant(
   organization?: Partial<Pick<Organization, 'id' | 'slug' | 'name'>> | null,
   clinic?: Partial<Pick<Clinic, 'organizationId' | 'tradeName' | 'legalName'>> | null
@@ -71,3 +83,42 @@ export function isNewtonMurebTenant(
     legal.includes('newton mureb')
   );
 }
+
+/**
+ * Resolves the appropriate clinic logo URL respecting multi-tenant isolation.
+ * - Never returns Newton Mureb's official logo assets for other tenants.
+ * - Treats legacy inline SVG placeholder as non-custom so Newton Mureb uses its official attached logos.
+ * - Prefers explicit format-specific fields (`logoRectangularUrl` / `logoSquareUrl`), then legacy `logoUrl`.
+ */
+export function resolveClinicLogoAsset(
+  clinic?: Partial<Pick<Clinic, 'organizationId' | 'tradeName' | 'legalName' | 'logoUrl' | 'logoRectangularUrl' | 'logoSquareUrl'>> | null,
+  organization?: Partial<Pick<Organization, 'id' | 'slug' | 'name'>> | null,
+  preferredFormat: ClinicLogoFormat = 'rectangular'
+): { url: string; format: ClinicLogoFormat; isOfficialNewtonMureb: boolean } {
+  const isNewton = isNewtonMurebTenant(organization, clinic);
+  const rectangular = clinic?.logoRectangularUrl?.trim() || '';
+  const square = clinic?.logoSquareUrl?.trim() || '';
+  const rawLegacy = clinic?.logoUrl?.trim() || '';
+  const legacy = isNewton && isLegacySvgPlaceholder(rawLegacy) ? '' : rawLegacy;
+
+  if (preferredFormat === 'square') {
+    if (square) return { url: square, format: 'square', isOfficialNewtonMureb: false };
+    if (isNewton) {
+      if (legacy) return { url: legacy, format: 'square', isOfficialNewtonMureb: false };
+      return { url: NEWTON_MUREB_LOGO_SQUARE_URL, format: 'square', isOfficialNewtonMureb: true };
+    }
+    if (legacy) return { url: legacy, format: 'square', isOfficialNewtonMureb: false };
+    if (rectangular) return { url: rectangular, format: 'rectangular', isOfficialNewtonMureb: false };
+    return { url: '', format: 'square', isOfficialNewtonMureb: false };
+  }
+
+  if (rectangular) return { url: rectangular, format: 'rectangular', isOfficialNewtonMureb: false };
+  if (isNewton) {
+    if (legacy) return { url: legacy, format: 'rectangular', isOfficialNewtonMureb: false };
+    return { url: NEWTON_MUREB_LOGO_RECTANGULAR_URL, format: 'rectangular', isOfficialNewtonMureb: true };
+  }
+  if (legacy) return { url: legacy, format: 'rectangular', isOfficialNewtonMureb: false };
+  if (square) return { url: square, format: 'square', isOfficialNewtonMureb: false };
+  return { url: '', format: 'rectangular', isOfficialNewtonMureb: false };
+}
+

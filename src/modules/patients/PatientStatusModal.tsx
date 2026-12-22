@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { Patient } from '../../types';
+import { formatPatientNameUppercase } from '../../services/patientFormatting';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 
 interface PatientStatusModalProps {
@@ -153,7 +154,7 @@ export const PatientStatusModal: React.FC<PatientStatusModalProps> = ({
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
               Paciente Selecionado
             </span>
-            <p className="text-sm font-bold text-slate-900">{patient.fullName}</p>
+            <p className="text-sm font-bold text-slate-900">{formatPatientNameUppercase(patient.fullName)}</p>
             <p className="text-[11px] text-slate-600 font-mono">
               CPF: {patient.documentCpf} · Tel: {patient.phone || 'N/D'}
             </p>

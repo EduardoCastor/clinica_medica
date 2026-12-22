@@ -26,6 +26,7 @@ import {
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { StorageService } from '../../services/storage';
+import { formatPatientNameUppercase } from '../../services/patientFormatting';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { getSupabase } from '../../services/supabaseClient';
 import { DomainResolver } from '../../services/domainResolver';
@@ -1384,7 +1385,7 @@ export const CallPanelModule: React.FC = () => {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-sm font-bold text-slate-900 truncate">
-                              {apt.patientName}
+                              {formatPatientNameUppercase(apt.patientName)}
                             </span>
                             <span
                               className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${

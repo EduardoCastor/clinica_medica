@@ -46,6 +46,10 @@ import {
   AnthropometricMeasurement
 } from '../../types';
 import { StorageService } from '../../services/storage';
+import {
+  formatPatientNameUppercase,
+  sortPatientsAlphabetically,
+} from '../../services/patientFormatting';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
@@ -111,9 +115,9 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
   const [patients, setPatients] = useState<Patient[]>(() => {
     const cached = StorageService.getPatients(activeBranchId);
     if (initialPatient && !cached.some((p) => p.id === initialPatient.id)) {
-      return [initialPatient, ...cached];
+      return sortPatientsAlphabetically([initialPatient, ...cached]);
     }
-    return cached;
+    return sortPatientsAlphabetically(cached);
   });
   const [selectedPatientId, setSelectedPatientId] = useState<string>(
     initialPatient?.id || patients[0]?.id || ''
@@ -292,6 +296,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
     if (initialPatient && !list.some((p) => p.id === initialPatient.id)) {
       list = [initialPatient, ...list];
     }
+    list = sortPatientsAlphabetically(list);
     setPatients(list);
     if (res.error) {
       setPatientsLoadError(res.error);
@@ -811,7 +816,7 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                   ) : (
                     patients.map(p => (
                       <option key={p.id} value={p.id}>
-                        {p.isActive === false ? '[INATIVO] ' : ''}{p.fullName} {p.socialName ? `(${p.socialName})` : ''} · CPF: {p.documentCpf}
+                        {p.isActive === false ? '[INATIVO] ' : ''}{formatPatientNameUppercase(p.fullName)} {p.socialName ? `(${formatPatientNameUppercase(p.socialName)})` : ''} · CPF: {p.documentCpf}
                       </option>
                     ))
                   )}

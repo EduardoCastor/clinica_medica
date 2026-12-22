@@ -42,6 +42,7 @@ import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { calculateBmi, calculateAge } from '../../services/brazilianFormatters';
+import { formatPatientNameUppercase } from '../../services/patientFormatting';
 import { DocumentPrintModal, PrintableDocumentType } from '../../components/medical-documents/DocumentPrintModal';
 import { FinancialCloudService } from '../../services/financialCloudService';
 import { resolvePatientClinicalTabsPermissions } from '../../services/clinicalAccess';
@@ -351,7 +352,7 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg font-bold text-white">
-                  {patient.fullName} {patient.socialName ? `(${patient.socialName})` : ''}
+                  {formatPatientNameUppercase(patient.fullName)} {patient.socialName ? `(${formatPatientNameUppercase(patient.socialName)})` : ''}
                 </h2>
                 {patient.isActive === false && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-700 text-amber-200 border border-slate-500 text-[11px] font-extrabold uppercase tracking-wider">
@@ -641,8 +642,8 @@ export const PatientDetailsModal: React.FC<PatientDetailsModalProps> = ({
                     <User className="w-4 h-4 text-sky-600" />
                     <span>Identificação Civil &amp; Documentos</span>
                   </h4>
-                  <p><strong>Nome Completo:</strong> {patient.fullName}</p>
-                  <p><strong>Nome Social:</strong> {patient.socialName || 'Não utiliza nome social'}</p>
+                  <p><strong>Nome Completo:</strong> {formatPatientNameUppercase(patient.fullName)}</p>
+                  <p><strong>Nome Social:</strong> {patient.socialName ? formatPatientNameUppercase(patient.socialName) : 'Não utiliza nome social'}</p>
                   <p><strong>CPF:</strong> {patient.documentCpf}</p>
                   <p>
                     <strong>RG:</strong> {patient.documentRg || 'Não informado'}{' '}

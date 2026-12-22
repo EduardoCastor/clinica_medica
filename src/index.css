@@ -24,12 +24,23 @@
 
 @page {
   size: A4 portrait;
-  margin: 12mm 14mm;
+  margin: 10mm 12mm;
 }
 
 .medsync-break-avoid {
   break-inside: avoid;
   page-break-inside: avoid;
+}
+
+.medsync-signature-block {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  break-before: auto;
+}
+
+.medsync-print-heading {
+  break-after: avoid;
+  page-break-after: avoid;
 }
 
 /* Portal de impressão oculto na tela normal e exibido exclusivamente em @media print */
@@ -64,9 +75,44 @@
     position: static !important;
     width: 100% !important;
     height: auto !important;
+    min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
     overflow: visible !important;
+  }
+
+  /* Evita páginas finais contendo apenas espaço em branco ou bloco de assinatura isolado */
+  .medsync-print-flow {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  .medsync-signature-block {
+    margin-top: 14px !important;
+    padding-top: 12px !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .medsync-print-heading {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+  }
+
+  #medsync-print-portal p,
+  #medsync-print-portal li {
+    orphans: 3;
+    widows: 3;
+  }
+
+  #medsync-print-portal thead {
+    display: table-header-group;
+  }
+
+  #medsync-print-portal tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

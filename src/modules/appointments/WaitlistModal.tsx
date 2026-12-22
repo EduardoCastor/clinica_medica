@@ -4,6 +4,10 @@ import { WaitlistEntry, Patient } from '../../types';
 import { StorageService } from '../../services/storage';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { useTenant } from '../../contexts/TenantContext';
+import {
+  formatPatientNameUppercase,
+  sortPatientsAlphabetically,
+} from '../../services/patientFormatting';
 
 interface WaitlistModalProps {
   isOpen: boolean;
@@ -222,9 +226,9 @@ export const WaitlistModal: React.FC<WaitlistModalProps> = ({ isOpen, onClose, o
                     {patients.length === 0 ? (
                       <option value="">Nenhum paciente ativo disponível</option>
                     ) : (
-                      patients.map((p) => (
+                      sortPatientsAlphabetically(patients).map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.fullName} ({p.phone})
+                          {formatPatientNameUppercase(p.fullName)} ({p.phone})
                         </option>
                       ))
                     )}

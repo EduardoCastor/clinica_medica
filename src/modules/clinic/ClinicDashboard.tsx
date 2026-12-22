@@ -33,6 +33,7 @@ import {
   isYmdWithinRange,
   normalizeDateToSaoPauloYmd,
 } from '../../services/financialDateUtils';
+import { formatPatientNameUppercase } from '../../services/patientFormatting';
 import { FinancialSettleModal } from '../financial/FinancialSettleAndCancelModals';
 import { FinancialDeepLink } from '../financial/FinancialModule';
 import { AttendanceAnalyticsSection } from './AttendanceAnalyticsSection';
@@ -760,7 +761,7 @@ export const ClinicDashboard: React.FC<ClinicDashboardProps> = ({
                           <div className="min-w-0">
                             <p className="font-bold text-slate-900 truncate">{tx.description}</p>
                             <p className="text-[11px] text-slate-500 truncate">
-                              {tx.patientName || 'Cliente avulso'} · {tx.branchName}
+                              {tx.patientName ? formatPatientNameUppercase(tx.patientName) : 'Cliente avulso'} · {tx.branchName}
                             </p>
                             <p className="text-[11px] font-extrabold text-emerald-700 tabular-nums mt-0.5">
                               {formatCurrencyPtBr(tx.amount)}
@@ -909,7 +910,7 @@ export const ClinicDashboard: React.FC<ClinicDashboardProps> = ({
                             <p className="text-[11px] text-rose-700 mt-0.5">
                               Venceu em {formatDatePtBr(tx.dueDate)} ·{' '}
                               {tx.type === 'receivable'
-                                ? tx.patientName || 'Avulso'
+                                ? tx.patientName ? formatPatientNameUppercase(tx.patientName) : 'Avulso'
                                 : tx.supplierName || tx.categoryName || 'Despesa'}
                             </p>
                             <p className="text-[11px] font-extrabold text-slate-900 tabular-nums mt-0.5">
@@ -1001,7 +1002,7 @@ export const ClinicDashboard: React.FC<ClinicDashboardProps> = ({
                             ).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
                       </span>
                       <span className="text-slate-300">·</span>
-                      <span className="text-xs font-bold text-slate-800">{apt.patientName}</span>
+                      <span className="text-xs font-bold text-slate-800">{formatPatientNameUppercase(apt.patientName)}</span>
                       {statusBadge(apt.status)}
                     </div>
                     <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
@@ -1158,7 +1159,7 @@ export const ClinicDashboard: React.FC<ClinicDashboardProps> = ({
                     className="p-2.5 bg-amber-50/50 rounded-xl border border-amber-100 text-xs space-y-1"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-900">{w.patientName}</span>
+                      <span className="font-bold text-slate-900">{formatPatientNameUppercase(w.patientName)}</span>
                       <span className="text-[10px] text-amber-800 font-medium capitalize">
                         {w.preferredPeriod}
                       </span>

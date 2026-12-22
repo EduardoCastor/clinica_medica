@@ -26,6 +26,10 @@ import {
 } from 'lucide-react';
 import { MessageTemplate, MessageLog, AutomationTriggerSettings, Patient } from '../../types';
 import { StorageService } from '../../services/storage';
+import {
+  formatPatientNameUppercase,
+  sortPatientsAlphabetically,
+} from '../../services/patientFormatting';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -756,9 +760,9 @@ export const CommunicationModule: React.FC = () => {
                 {patients.length === 0 ? (
                   <option value="">Nenhum paciente ativo encontrado</option>
                 ) : (
-                  patients.map((p) => (
+                  sortPatientsAlphabetically(patients).map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.fullName} ({p.whatsapp || p.phone})
+                      {formatPatientNameUppercase(p.fullName)} ({p.whatsapp || p.phone})
                     </option>
                   ))
                 )}
@@ -925,7 +929,7 @@ export const CommunicationModule: React.FC = () => {
                     >
                       <div className="space-y-1.5 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold text-slate-900">{msg.patientName}</span>
+                          <span className="font-bold text-slate-900">{formatPatientNameUppercase(msg.patientName)}</span>
                           <span className="text-[11px] text-slate-400 font-mono">
                             ({msg.recipientPhone})
                           </span>

@@ -25,6 +25,7 @@ import {
 } from '../types';
 import { getSupabase } from './supabaseClient';
 import { StorageService } from './storage';
+import { sortPatientsAlphabetically } from './patientFormatting';
 import {
   buildSoapWeightMeasurementPayload,
   hasAnyAnthropometricMetric,
@@ -665,7 +666,7 @@ export const ClinicalCloudService = {
         .from('patients')
         .select('*, patient_branch_access (branch_id)')
         .eq('organization_id', organizationId)
-        .order('created_at', { ascending: false });
+        .order('full_name', { ascending: true });
 
       if (!includeInactive) {
         query = query.eq('is_active', true);
@@ -681,8 +682,8 @@ export const ClinicalCloudService = {
         };
       }
 
-      const mapped = ((data || []) as Array<Record<string, unknown>>).map((row) =>
-        mapPatientRow(row)
+      const mapped = sortPatientsAlphabetically(
+        ((data || []) as Array<Record<string, unknown>>).map((row) => mapPatientRow(row))
       );
 
       // Mantém cache local sincronizado; StorageService.getPatients() filtra ativos por padrão

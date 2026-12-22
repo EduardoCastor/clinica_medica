@@ -38,6 +38,7 @@ import {
   RolePermissionTemplate,
 } from '../types';
 import { DEFAULT_ROLE_PERMISSIONS } from './rbacConfig';
+import { sortPatientsAlphabetically } from './patientFormatting';
 
 import {
   INITIAL_PLANS,
@@ -2221,10 +2222,12 @@ export const StorageService = {
     options?: { includeInactive?: boolean; organizationId?: string }
   ): Patient[] => {
     const includeInactive = options?.includeInactive === true;
-    const list = filterByOrganizationScope(
-      getStored<Patient[]>(STORAGE_KEYS.PATIENTS, []),
-      options?.organizationId
-    ).filter((p) => (includeInactive ? true : p.isActive !== false));
+    const list = sortPatientsAlphabetically(
+      filterByOrganizationScope(
+        getStored<Patient[]>(STORAGE_KEYS.PATIENTS, []),
+        options?.organizationId
+      ).filter((p) => (includeInactive ? true : p.isActive !== false))
+    );
     if (!branchFilterId || branchFilterId === 'all') return list;
 
     return list.filter(p => {

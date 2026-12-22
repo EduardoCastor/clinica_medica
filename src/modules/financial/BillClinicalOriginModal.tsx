@@ -21,6 +21,10 @@ import {
   getSaoPauloTodayYmd,
   normalizeDateToSaoPauloYmd,
 } from '../../services/financialDateUtils';
+import {
+  formatPatientNameUppercase,
+  sortPatientsAlphabetically,
+} from '../../services/patientFormatting';
 
 interface BillClinicalOriginModalProps {
   isOpen: boolean;
@@ -415,7 +419,7 @@ export const BillClinicalOriginModal: React.FC<BillClinicalOriginModalProps> = (
                         : '';
                       return (
                         <option key={apt.id} value={apt.id}>
-                          {dtLabel} · {apt.patientName} · {apt.serviceName || 'Consulta'} ({apt.status}){billedTag}
+                          {dtLabel} · {formatPatientNameUppercase(apt.patientName)} · {apt.serviceName || 'Consulta'} ({apt.status}){billedTag}
                         </option>
                       );
                     })}
@@ -449,9 +453,9 @@ export const BillClinicalOriginModal: React.FC<BillClinicalOriginModalProps> = (
                       ? 'Nenhum paciente ativo disponível'
                       : 'Selecione o paciente...'}
                   </option>
-                  {activePatients.map((p) => (
+                  {sortPatientsAlphabetically(activePatients).map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.fullName}
+                      {formatPatientNameUppercase(p.fullName)}
                     </option>
                   ))}
                 </select>

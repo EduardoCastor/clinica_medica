@@ -370,7 +370,7 @@ const StandaloneBookingPortal: React.FC = () => {
         {/* Dark Navy Header */}
         <header className="bg-[#0d1527] text-white px-6 py-5 flex items-start justify-between gap-4">
           <div className="space-y-2">
-            <ClinicBrandLogo variant="dark" layout="horizontal" size="sm" clinic={clinic} organization={organization} />
+            <ClinicBrandLogo variant="dark" layout="horizontal" shape="square" size="sm" clinic={clinic} organization={organization} />
             <div>
               <h1 className="text-lg font-bold text-white leading-tight">
                 Solicitar Agendamento Online

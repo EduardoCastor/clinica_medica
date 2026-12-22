@@ -25,6 +25,10 @@ import { useAuth } from '../../contexts/AuthContext';
 import { PatientFormModal } from './PatientFormModal';
 import { PatientDetailsModal } from './PatientDetailsModal';
 import { PatientStatusModal } from './PatientStatusModal';
+import {
+  comparePatientNamesPtBr,
+  formatPatientNameUppercase,
+} from '../../services/patientFormatting';
 
 interface PatientsModuleProps {
   onNavigateToSchedule?: (patient: Patient) => void;
@@ -65,7 +69,7 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [sharingFilter, setSharingFilter] = useState<string>('all');
   const [showInactive, setShowInactive] = useState(false);
-  const [sortBy, setSortBy] = useState<'recent' | 'name_asc' | 'name_desc'>('recent');
+  const [sortBy, setSortBy] = useState<'recent' | 'name_asc' | 'name_desc'>('name_asc');
   const [currentPage, setCurrentPage] = useState(1);
 
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
@@ -182,8 +186,8 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
       type: action === 'inactivated' ? 'info' : 'success',
       message:
         action === 'inactivated'
-          ? `Paciente "${updatedPatient.fullName}" inativado com sucesso. Todos os dados e histórico clínico permanecem preservados.`
-          : `Paciente "${updatedPatient.fullName}" reativado com sucesso e disponível novamente para novos atendimentos.`,
+          ? `Paciente "${formatPatientNameUppercase(updatedPatient.fullName)}" inativado com sucesso. Todos os dados e histórico clínico permanecem preservados.`
+          : `Paciente "${formatPatientNameUppercase(updatedPatient.fullName)}" reativado com sucesso e disponível novamente para novos atendimentos.`,
     });
 
     void loadPatients(showInactive);
@@ -244,12 +248,14 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
     });
 
     if (sortBy === 'name_asc') {
-      return [...base].sort((a, b) => a.fullName.localeCompare(b.fullName, 'pt-BR'));
+      return [...base].sort((a, b) => comparePatientNamesPtBr(a.fullName, b.fullName));
     }
     if (sortBy === 'name_desc') {
-      return [...base].sort((a, b) => b.fullName.localeCompare(a.fullName, 'pt-BR'));
+      return [...base].sort((a, b) => comparePatientNamesPtBr(b.fullName, a.fullName));
     }
-    return base;
+    return [...base].sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
   }, [patients, showInactive, currentRole, currentUser.authorizedBranchIds, sharingFilter, searchQuery, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(filteredPatients.length / PAGE_SIZE));
@@ -468,7 +474,7 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                     selectedPatient.isActive === false ? 'text-slate-600' : 'text-slate-900'
                   }`}
                 >
-                  {selectedPatient.fullName}
+                  {formatPatientNameUppercase(selectedPatient.fullName)}
                 </span>
                 {selectedPatient.allergies && selectedPatient.allergies.length > 0 && (
                   <span className="text-[10px] bg-rose-100 text-rose-700 font-bold px-1.5 py-0.5 rounded border border-rose-200">
@@ -644,7 +650,7 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                                   : 'text-slate-900'
                             }`}
                           >
-                            {p.fullName}
+                            {formatPatientNameUppercase(p.fullName)}
                           </span>
                           {isInactive && (
                             <span
@@ -678,7 +684,7 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                         </div>
                         {p.socialName && (
                           <div className={`text-[11px] italic ${isInactive ? 'text-slate-500' : 'text-sky-700'}`}>
-                            Nome Social: {p.socialName}
+                            Nome Social: {formatPatientNameUppercase(p.socialName)}
                           </div>
                         )}
                         <span className="text-[11px] text-slate-500 block">
@@ -893,7 +899,7 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                           isInactive ? 'text-slate-600' : 'text-slate-900'
                         }`}
                       >
-                        {p.fullName}
+                        {formatPatientNameUppercase(p.fullName)}
                       </span>
                       {isInactive && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-slate-700 text-white border border-slate-800">
@@ -909,7 +915,7 @@ export const PatientsModule: React.FC<PatientsModuleProps> = ({
                     </div>
                     {p.socialName && (
                       <div className={`text-[11px] italic ${isInactive ? 'text-slate-500' : 'text-sky-700'}`}>
-                        Nome Social: {p.socialName}
+                        Nome Social: {formatPatientNameUppercase(p.socialName)}
                       </div>
                     )}
                     <p className="text-[11px] text-slate-500 mt-0.5">

@@ -166,6 +166,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <ClinicBrandLogo
             variant="light"
             layout="horizontal"
+            shape="square"
             size="sm"
             showSubtitle
             subtitle={navbarSubtitle}

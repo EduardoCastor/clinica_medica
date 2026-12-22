@@ -30,6 +30,10 @@ import {
 } from '../../types';
 import { StorageService } from '../../services/storage';
 import { FinancialCloudService } from '../../services/financialCloudService';
+import {
+  comparePatientNamesPtBr,
+  formatPatientNameUppercase,
+} from '../../services/patientFormatting';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import {
   ORIGIN_TYPE_LABELS,
@@ -216,17 +220,17 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
   const filterPatientOptions = useMemo(() => {
     const map = new Map<string, { id: string; label: string }>();
     for (const p of activePatients) {
-      map.set(p.id, { id: p.id, label: p.fullName });
+      map.set(p.id, { id: p.id, label: formatPatientNameUppercase(p.fullName) });
     }
     for (const tx of transactions) {
       if (tx.type === 'receivable' && tx.patientId && !map.has(tx.patientId)) {
         map.set(tx.patientId, {
           id: tx.patientId,
-          label: `${tx.patientName || 'Paciente'} (Inativo)`,
+          label: `${formatPatientNameUppercase(tx.patientName || 'Paciente')} (Inativo)`,
         });
       }
     }
-    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label, 'pt-BR'));
+    return Array.from(map.values()).sort((a, b) => comparePatientNamesPtBr(a.label, b.label));
   }, [activePatients, transactions]);
 
   const applyCommonFilters = useCallback(
@@ -1034,7 +1038,7 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
                         {tx.type === 'receivable' ? (
                           <>
                             <span className="font-semibold text-slate-800 block truncate">
-                              {tx.patientName || 'Cliente Direto / Avulso'}
+                              {tx.patientName ? formatPatientNameUppercase(tx.patientName) : 'Cliente Direto / Avulso'}
                             </span>
                             <div className="flex flex-wrap items-center gap-1.5 mt-1">
                               <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700">

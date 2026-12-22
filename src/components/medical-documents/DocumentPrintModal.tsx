@@ -29,6 +29,7 @@ import {
 } from '../../services/financialDateUtils';
 import { formatMetricDisplay } from '../../services/pepClinicalUtils';
 import { calculateAge } from '../../services/brazilianFormatters';
+import { formatPatientNameUppercase } from '../../services/patientFormatting';
 
 export type PrintableDocumentType =
   | { type: 'prescription'; data: Prescription }
@@ -315,7 +316,7 @@ export const DocumentPrintModal: React.FC<DocumentPrintModalProps> = ({
       {/* Portal Exclusivo de Impressão diretamente no document.body */}
       {portalContainer &&
         createPortal(
-          <div className="w-full max-w-[190mm] mx-auto bg-white text-slate-900 text-sm">
+          <div className="w-full max-w-[186mm] mx-auto bg-white text-slate-900 text-sm medsync-print-flow">
             {renderPrintableBody()}
           </div>,
           portalContainer
@@ -363,7 +364,7 @@ const PrescriptionCanvas: React.FC<{ prescription: Prescription } & CanvasProps>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <div>
             <span className="text-[10px] uppercase font-bold text-slate-400 block">Paciente:</span>
-            <span className="font-bold text-slate-900 text-sm">{prescription.patientName}</span>
+            <span className="font-bold text-slate-900 text-sm">{formatPatientNameUppercase(prescription.patientName)}</span>
           </div>
           <div>
             <span className="text-[10px] uppercase font-bold text-slate-400 block">CPF do Paciente:</span>
@@ -516,7 +517,7 @@ const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasPr
   };
 
   return (
-    <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-8">
+    <div className="medsync-print-flow flex flex-col justify-between h-full min-h-[235mm] print:block print:h-auto print:min-h-0 space-y-6 print:space-y-4">
       <MedicalDocumentHeader
         badgeTitle="Documento Médico Oficial"
         badgeSubtitle="Resoluções CFM nº 1.658/2002 e 1.819/2007"
@@ -542,7 +543,7 @@ const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasPr
         {certificate.type === 'afastamento' && (
           <p className="indent-8 text-justify">
             Atesto, para os devidos fins legais, periciais ou trabalhistas, que o(a) Sr.(a){' '}
-            <strong>{certificate.patientName}</strong>, portador(a) do CPF nº{' '}
+            <strong>{formatPatientNameUppercase(certificate.patientName)}</strong>, portador(a) do CPF nº{' '}
             <strong>{certificate.patientCpf}</strong>, esteve sob meus cuidados profissionais nesta data, necessitando de{' '}
             <strong>
               {certificate.daysOff || 1} ({certificate.daysOff === 1 ? 'um' : certificate.daysOff}) dia(s)
@@ -560,7 +561,7 @@ const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasPr
         {certificate.type === 'comparecimento' && (
           <p className="indent-8 text-justify">
             Declaro, para os devidos fins de comprovação, que o(a) Sr.(a){' '}
-            <strong>{certificate.patientName}</strong>, inscrito(a) no CPF nº{' '}
+            <strong>{formatPatientNameUppercase(certificate.patientName)}</strong>, inscrito(a) no CPF nº{' '}
             <strong>{certificate.patientCpf}</strong>, compareceu a esta clínica médica nesta data para realização de
             consulta médica e avaliação diagnóstica, no período compreendido entre{' '}
             <strong>{certificate.hoursOff || '08:30 e 11:30'}</strong>.
@@ -569,7 +570,7 @@ const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasPr
 
         {certificate.type === 'aptidao_fisica' && (
           <p className="indent-8 text-justify">
-            Atesto que o(a) paciente <strong>{certificate.patientName}</strong>, portador(a) do CPF nº{' '}
+            Atesto que o(a) paciente <strong>{formatPatientNameUppercase(certificate.patientName)}</strong>, portador(a) do CPF nº{' '}
             <strong>{certificate.patientCpf}</strong>, foi submetido(a) a avaliação clínica e metabólica nesta data,
             encontrando-se apto(a) para a realização de:{' '}
             <strong>
@@ -583,7 +584,7 @@ const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasPr
         {certificate.type === 'acompanhante' && (
           <p className="indent-8 text-justify">
             Atesto que o(a) Sr.(a) <strong>{certificate.companionName || 'Acompanhante Legal'}</strong> esteve nesta
-            unidade de saúde acompanhando o(a) paciente <strong>{certificate.patientName}</strong> (CPF:{' '}
+            unidade de saúde acompanhando o(a) paciente <strong>{formatPatientNameUppercase(certificate.patientName)}</strong> (CPF:{' '}
             {certificate.patientCpf}) durante atendimento médico realizado nesta data.
           </p>
         )}
@@ -622,7 +623,7 @@ const CertificateCanvas: React.FC<{ certificate: MedicalCertificate } & CanvasPr
                 <div className="text-center w-72">
                   <div className="border-b border-slate-700 pb-1 mb-1"></div>
                   <span className="text-[10px] uppercase font-bold text-slate-600 block">
-                    Assinatura / Concordância do Paciente: {certificate.patientName}
+                    Assinatura / Concordância do Paciente: {formatPatientNameUppercase(certificate.patientName)}
                   </span>
                 </div>
               </div>
@@ -670,7 +671,7 @@ const LabOrderCanvas: React.FC<{ order: LabOrder } & CanvasProps> = ({
   branch,
 }) => {
   return (
-    <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-6">
+    <div className="medsync-print-flow flex flex-col justify-between h-full min-h-[235mm] print:block print:h-auto print:min-h-0 space-y-6 print:space-y-4">
       <MedicalDocumentHeader
         badgeTitle="Solicitação de Exames"
         badgeSubtitle="Laboratoriais & Diagnósticos por Imagem"
@@ -684,7 +685,7 @@ const LabOrderCanvas: React.FC<{ order: LabOrder } & CanvasProps> = ({
       <div className="medsync-break-avoid bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs grid grid-cols-2 gap-2">
         <div>
           <span className="text-[10px] uppercase font-bold text-slate-400 block">Paciente:</span>
-          <span className="font-bold text-slate-900 text-sm">{order.patientName}</span>
+          <span className="font-bold text-slate-900 text-sm">{formatPatientNameUppercase(order.patientName)}</span>
         </div>
         <div>
           <span className="text-[10px] uppercase font-bold text-slate-400 block">CPF:</span>
@@ -770,7 +771,7 @@ const MedicalRecordCanvas: React.FC<{
   patientCpf?: string;
 } & CanvasProps> = ({ record, patientName, patientCpf, organization, clinic, branch }) => {
   return (
-    <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-6">
+    <div className="medsync-print-flow flex flex-col justify-between h-full min-h-[235mm] print:block print:h-auto print:min-h-0 space-y-6 print:space-y-3.5">
       <MedicalDocumentHeader
         badgeTitle="Evolução Clínica (PEP)"
         badgeSubtitle="Resoluções CFM nº 1.638/2002 e 1.821/2007"
@@ -785,7 +786,7 @@ const MedicalRecordCanvas: React.FC<{
         <div>
           <span className="text-[10px] uppercase font-bold text-slate-400 block">Paciente:</span>
           <span className="font-bold text-slate-900 text-sm">
-            {patientName || 'Paciente Registrado no PEP'}
+            {patientName ? formatPatientNameUppercase(patientName) : 'PACIENTE REGISTRADO NO PEP'}
           </span>
         </div>
         <div>
@@ -1051,7 +1052,7 @@ const ExamResultCanvas: React.FC<{
   patientCpf?: string;
 } & CanvasProps> = ({ result, patientName, patientCpf, organization, clinic, branch }) => {
   return (
-    <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-6">
+    <div className="medsync-print-flow flex flex-col justify-between h-full min-h-[235mm] print:block print:h-auto print:min-h-0 space-y-6 print:space-y-3.5">
       <MedicalDocumentHeader
         badgeTitle="Laudo / Resultado de Exame"
         badgeSubtitle="Registro Integrado ao Prontuário (PEP)"
@@ -1065,7 +1066,7 @@ const ExamResultCanvas: React.FC<{
         <div>
           <span className="text-[10px] uppercase font-bold text-slate-400 block">Paciente:</span>
           <span className="font-bold text-slate-900 text-sm">
-            {patientName || 'Paciente Registrado no PEP'}
+            {patientName ? formatPatientNameUppercase(patientName) : 'PACIENTE REGISTRADO NO PEP'}
           </span>
         </div>
         <div>
@@ -1171,7 +1172,7 @@ const FinancialReceiptCanvas: React.FC<{
 } & CanvasProps> = ({ transaction, patientName, patientCpf, organization, clinic, branch }) => {
   const isMureb = isNewtonMurebTenant(organization, clinic);
   const defaultProf = StorageService.getProfessionals()[0];
-  const displayPatient = patientName || transaction.patientName || 'Cliente / Paciente';
+  const displayPatient = formatPatientNameUppercase(patientName || transaction.patientName || 'Cliente / Paciente');
   const displayLegalName =
     clinic?.legalName || clinic?.tradeName || (isMureb ? CLINIC_OFFICIAL_DATA.legalName : 'Clínica Médica');
   const displayCnpj =
@@ -1186,7 +1187,7 @@ const FinancialReceiptCanvas: React.FC<{
   const formattedReceiptDate = formatDatePtBr(receiptDate);
 
   return (
-    <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-6">
+    <div className="medsync-print-flow flex flex-col justify-between h-full min-h-[235mm] print:block print:h-auto print:min-h-0 space-y-6 print:space-y-3.5">
       <MedicalDocumentHeader
         badgeTitle="Recibo de Honorários Médicos"
         badgeSubtitle={`Nº ${transaction.receiptNumber || transaction.id.slice(0, 8).toUpperCase()}`}
@@ -1305,7 +1306,7 @@ const AnamnesisCanvas: React.FC<{
   };
 
   return (
-    <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-4">
+    <div className="medsync-print-flow flex flex-col justify-between h-full min-h-[235mm] print:block print:h-auto print:min-h-0 space-y-4 print:space-y-3">
       <MedicalDocumentHeader
         badgeTitle="Prontuário Médico · Anamnese"
         badgeSubtitle="Ficha Clínica Estruturada"
@@ -1319,7 +1320,7 @@ const AnamnesisCanvas: React.FC<{
       <div className="medsync-break-avoid bg-slate-50 p-3 rounded-lg border border-slate-200 text-[11px] grid grid-cols-2 sm:grid-cols-3 gap-2">
         <div>
           <span className="text-[9px] uppercase font-bold text-slate-400 block">Paciente</span>
-          <strong className="text-slate-900">{patient.fullName}</strong>
+          <strong className="text-slate-900">{formatPatientNameUppercase(patient.fullName)}</strong>
         </div>
         <div>
           <span className="text-[9px] uppercase font-bold text-slate-400 block">Nascimento / Idade</span>
@@ -1456,7 +1457,7 @@ const AnthropometryHistoryCanvas: React.FC<{
   const isMureb = isNewtonMurebTenant(organization, clinic);
   const defaultProf = StorageService.getProfessionals()[0];
   return (
-    <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-5">
+    <div className="medsync-print-flow flex flex-col justify-between h-full min-h-[235mm] print:block print:h-auto print:min-h-0 space-y-5 print:space-y-3">
       <MedicalDocumentHeader
         badgeTitle="Antropometria & Bioimpedância"
         badgeSubtitle="Evolução Ponderal e Perimetria (PEP)"
@@ -1469,7 +1470,7 @@ const AnthropometryHistoryCanvas: React.FC<{
       <div className="medsync-break-avoid bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs grid grid-cols-1 sm:grid-cols-3 gap-2">
         <div>
           <span className="text-[10px] uppercase font-bold text-slate-400 block">Paciente:</span>
-          <span className="font-bold text-slate-900">{patient.fullName}</span>
+          <span className="font-bold text-slate-900">{formatPatientNameUppercase(patient.fullName)}</span>
         </div>
         <div>
           <span className="text-[10px] uppercase font-bold text-slate-400 block">CPF:</span>
@@ -1576,7 +1577,7 @@ const MedicalRecordsHistoryCanvas: React.FC<{
   );
 
   return (
-    <div className="flex flex-col justify-between h-full min-h-[235mm] print:h-auto print:min-h-0 space-y-5">
+    <div className="medsync-print-flow flex flex-col justify-between h-full min-h-[235mm] print:block print:h-auto print:min-h-0 space-y-5 print:space-y-3">
       <MedicalDocumentHeader
         badgeTitle="Prontuário Médico · Evoluções"
         badgeSubtitle="Histórico Cronológico Completo (CFM nº 1.821/2007)"
@@ -1589,7 +1590,7 @@ const MedicalRecordsHistoryCanvas: React.FC<{
       <div className="medsync-break-avoid bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs grid grid-cols-1 sm:grid-cols-3 gap-2">
         <div>
           <span className="text-[10px] uppercase font-bold text-slate-400 block">Paciente:</span>
-          <span className="font-bold text-slate-900">{patient.fullName}</span>
+          <span className="font-bold text-slate-900">{formatPatientNameUppercase(patient.fullName)}</span>
         </div>
         <div>
           <span className="text-[10px] uppercase font-bold text-slate-400 block">CPF:</span>

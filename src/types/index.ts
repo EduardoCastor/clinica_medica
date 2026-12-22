@@ -305,6 +305,8 @@ export interface Clinic {
   phone: string;
   whatsapp: string;
   logoUrl?: string;
+  logoRectangularUrl?: string;
+  logoSquareUrl?: string;
   primaryColor: string;
   institutionalBio: string;
   n8nWebhookDisponibilidade?: string;

@@ -22,6 +22,10 @@ import {
   Specialty,
 } from '../../types';
 import { StorageService } from '../../services/storage';
+import {
+  formatPatientNameUppercase,
+  sortPatientsAlphabetically,
+} from '../../services/patientFormatting';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import {
   ServicesCloudService,
@@ -228,7 +232,9 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
         setSpecialties(specRes.specialties);
       }
 
-      const activeList = patRes.patients.filter((p) => p.isActive !== false);
+      const activeList = sortPatientsAlphabetically(
+        patRes.patients.filter((p) => p.isActive !== false)
+      );
       setPatients(activeList);
 
       if (srvRes.services.length > 0) {
@@ -719,7 +725,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                   )}
                 {patients.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.fullName} (CPF: {p.documentCpf}) · {p.whatsapp || p.phone}
+                    {formatPatientNameUppercase(p.fullName)} (CPF: {p.documentCpf}) · {p.whatsapp || p.phone}
                   </option>
                 ))}
               </select>

@@ -245,20 +245,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {isMureb ? (
           <div
             className={`${
-              compact ? 'p-2 flex justify-center' : 'p-3.5 space-y-2.5'
-            } rounded-2xl border border-[#D4AF37]/35 text-xs shadow-sm`}
-            style={{
-              backgroundImage:
-                'linear-gradient(145deg, #1E2024 0%, #2A2D32 55%, #17191C 100%)',
-            }}
+              compact ? 'p-2 flex justify-center' : 'p-3 space-y-2.5'
+            } rounded-2xl border border-[#D4AF37]/35 bg-[#081B33] text-xs shadow-sm`}
           >
             <ClinicBrandLogo
               variant="dark"
-              layout="horizontal"
-              size="sm"
+              layout={compact ? 'horizontal' : 'stacked'}
+              shape={compact ? 'square' : 'rectangular'}
+              size={compact ? 'sm' : 'lg'}
               hideText={compact}
               clinic={clinic}
               organization={organization}
+              className={compact ? '' : 'w-full'}
             />
             {!compact && (
               <div className="pt-2 border-t border-[#D4AF37]/20 text-[10px] text-slate-300 space-y-0.5 leading-snug">
@@ -285,6 +283,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <ClinicBrandLogo
               variant="dark"
               layout="horizontal"
+              shape={compact ? 'square' : 'rectangular'}
               size="sm"
               hideText={compact}
               clinic={clinic}

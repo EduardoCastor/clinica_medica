@@ -175,16 +175,18 @@ export function formatCallPanelPatientName(
   mode: PatientNameDisplayMode = 'full'
 ): string {
   const cleaned = String(fullName || '').trim().replace(/\s+/g, ' ');
-  if (!cleaned) return 'Paciente';
+  if (!cleaned) return 'PACIENTE';
   const parts = cleaned.split(' ').filter(Boolean);
   if (mode === 'full' || parts.length <= 1) {
-    return cleaned;
+    return cleaned.toLocaleUpperCase('pt-BR');
   }
   if (mode === 'first_last') {
-    return `${parts[0]} ${parts[parts.length - 1]}`;
+    return `${parts[0]} ${parts[parts.length - 1]}`.toLocaleUpperCase('pt-BR');
   }
-  // initials: "Maria S. O."
-  return [parts[0], ...parts.slice(1).map((p) => `${p.charAt(0).toUpperCase()}.`)].join(' ');
+  // initials: "MARIA S. O."
+  return [parts[0], ...parts.slice(1).map((p) => `${p.charAt(0).toLocaleUpperCase('pt-BR')}.`)]
+    .join(' ')
+    .toLocaleUpperCase('pt-BR');
 }
 
 export function formatTimeSaoPaulo(iso?: string | null): string {

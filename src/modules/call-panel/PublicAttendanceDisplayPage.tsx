@@ -987,6 +987,7 @@ export const PublicAttendanceDisplayPage: React.FC = () => {
             <ClinicBrandLogo
               variant="light"
               layout="horizontal"
+              shape="square"
               size="sm"
               showSubtitle
               subtitle={scopeDescription}

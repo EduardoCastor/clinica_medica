@@ -7,20 +7,31 @@ import {
   CLINIC_OFFICIAL_DATA,
   CLINIC_LOGO_DATA_URI,
   NEWTON_MUREB_ORG_UUID,
+  NEWTON_MUREB_LOGO_RECTANGULAR_URL,
+  NEWTON_MUREB_LOGO_SQUARE_URL,
+  NEWTON_MUREB_LOGO_NAVY_BG,
   isNewtonMurebTenant,
+  resolveClinicLogoAsset,
+  type ClinicLogoFormat,
 } from '../config/newtonMurebIdentity';
 
 export {
   CLINIC_OFFICIAL_DATA,
   CLINIC_LOGO_DATA_URI,
   NEWTON_MUREB_ORG_UUID,
+  NEWTON_MUREB_LOGO_RECTANGULAR_URL,
+  NEWTON_MUREB_LOGO_SQUARE_URL,
+  NEWTON_MUREB_LOGO_NAVY_BG,
   isNewtonMurebTenant,
+  resolveClinicLogoAsset,
+  type ClinicLogoFormat,
 };
 
 export interface ClinicBrandLogoProps {
   variant?: 'dark' | 'light' | 'print';
   size?: 'sm' | 'md' | 'lg';
   layout?: 'stacked' | 'horizontal';
+  shape?: 'auto' | ClinicLogoFormat;
   showSubtitle?: boolean;
   subtitle?: string;
   hideText?: boolean;
@@ -33,6 +44,7 @@ export const ClinicBrandLogo: React.FC<
   variant = 'dark',
   size = 'md',
   layout = 'stacked',
+  shape = 'auto',
   showSubtitle = false,
   subtitle,
   hideText = false,
@@ -45,12 +57,19 @@ export const ClinicBrandLogo: React.FC<
   const organization = organizationProp !== undefined ? organizationProp : tenant?.organization;
 
   const isNewtonMureb = isNewtonMurebTenant(organization, clinic);
-  const customLogo = clinic?.logoUrl?.trim() || '';
+  const preferredFormat: ClinicLogoFormat =
+    shape === 'auto'
+      ? hideText
+        ? 'square'
+        : 'rectangular'
+      : shape;
+  const resolvedLogo = resolveClinicLogoAsset(clinic, organization, preferredFormat);
+  const logoUrl = resolvedLogo.url;
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [customLogo]);
+  }, [logoUrl]);
 
   const clinicName =
     clinic?.tradeName?.trim() ||
@@ -60,41 +79,63 @@ export const ClinicBrandLogo: React.FC<
 
   const isDarkNeutral = variant === 'dark';
 
-  if (customLogo && !imgFailed) {
+  if (logoUrl && !imgFailed) {
+    const isOfficialNavy = resolvedLogo.isOfficialNewtonMureb;
+    const isRectLogo = resolvedLogo.format === 'rectangular';
+    const frameBgClass = isOfficialNavy
+      ? 'bg-[#081B33] border-[#D4AF37]/30'
+      : isDarkNeutral
+        ? 'border-white/15 bg-white/95'
+        : 'border-slate-200 bg-white';
+
     const imgSizeClasses =
       hideText
-        ? size === 'lg'
-          ? 'w-12 h-12'
-          : size === 'sm'
-            ? 'w-9 h-9'
-            : 'w-10 h-10'
-        : layout === 'stacked'
+        ? isRectLogo && shape === 'rectangular'
           ? size === 'lg'
-            ? 'h-16 max-w-[200px]'
+            ? 'h-16 max-w-[220px]'
             : size === 'sm'
-              ? 'h-10 max-w-[140px]'
-              : 'h-12 max-w-[170px]'
+              ? 'h-12 max-w-[175px]'
+              : 'h-14 max-w-[200px]'
           : size === 'lg'
-            ? 'h-12 w-12'
+            ? 'w-12 h-12'
             : size === 'sm'
-              ? 'h-9 w-9'
-              : 'h-11 w-11';
+              ? 'w-10 h-10'
+              : 'w-11 h-11'
+        : layout === 'stacked'
+          ? isRectLogo
+            ? size === 'lg'
+              ? 'w-full max-w-[220px] max-h-[130px]'
+              : size === 'sm'
+                ? 'h-12 max-w-[155px]'
+                : 'h-16 max-w-[195px]'
+            : size === 'lg'
+              ? 'h-20 w-20'
+              : size === 'sm'
+                ? 'h-11 w-11'
+                : 'h-14 w-14'
+          : isRectLogo
+            ? size === 'lg'
+              ? 'h-14 max-w-[205px]'
+              : size === 'sm'
+                ? 'h-11 max-w-[155px]'
+                : 'h-12 max-w-[180px]'
+            : size === 'lg'
+              ? 'h-12 w-12'
+              : size === 'sm'
+                ? 'h-10 w-10'
+                : 'h-11 w-11';
 
     if (layout === 'horizontal' && !hideText) {
       return (
         <div className={`inline-flex items-center gap-3 min-w-0 ${className}`}>
           <div
-            className={`${imgSizeClasses} shrink-0 rounded-xl overflow-hidden flex items-center justify-center border ${
-              isDarkNeutral
-                ? 'border-white/15 bg-white/95'
-                : 'border-slate-200 bg-white'
-            } shadow-2xs`}
+            className={`${imgSizeClasses} shrink-0 rounded-xl overflow-hidden flex items-center justify-center border ${frameBgClass} shadow-2xs`}
           >
             <img
-              src={customLogo}
+              src={logoUrl}
               alt={clinicName}
               onError={() => setImgFailed(true)}
-              className="w-full h-full object-contain p-0.5"
+              className={`h-full w-auto max-w-full object-contain ${isOfficialNavy ? 'p-0' : 'p-0.5'}`}
             />
           </div>
           <div className="min-w-0 text-left">
@@ -121,15 +162,19 @@ export const ClinicBrandLogo: React.FC<
 
     return (
       <div className={`inline-flex flex-col items-center justify-center ${className}`}>
-        <img
-          src={customLogo}
-          alt={clinicName}
-          onError={() => setImgFailed(true)}
-          className={`object-contain rounded-xl ${imgSizeClasses}`}
-        />
+        <div
+          className={`${imgSizeClasses} rounded-xl overflow-hidden inline-flex items-center justify-center border ${frameBgClass} shadow-2xs`}
+        >
+          <img
+            src={logoUrl}
+            alt={clinicName}
+            onError={() => setImgFailed(true)}
+            className={`max-h-full max-w-full ${isRectLogo && layout === 'stacked' && !hideText ? 'w-full h-auto' : 'h-full w-auto'} object-contain ${isOfficialNavy ? 'p-0' : 'p-0.5'}`}
+          />
+        </div>
         {!hideText && showSubtitle && subtitle && (
           <span
-            className={`block text-[10px] uppercase tracking-wider truncate mt-1 ${
+            className={`block text-[10px] uppercase tracking-wider truncate mt-1.5 ${
               isDarkNeutral ? 'text-slate-300' : 'text-slate-500'
             }`}
           >
@@ -377,14 +422,19 @@ export const MedicalDocumentHeader: React.FC<MedicalDocumentHeaderProps> = ({
     branch?.whatsapp || clinic?.whatsapp || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.whatsapp : '');
   const email = branch?.email || clinic?.email || (isNewtonMureb ? CLINIC_OFFICIAL_DATA.email : '');
 
+  const hasHeaderLogo = Boolean(
+    resolveClinicLogoAsset(clinic, organization, 'rectangular').url
+  );
+
   return (
-    <div className="medsync-break-avoid flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-slate-800 pb-4">
+    <div className="medsync-break-avoid flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-slate-800 pb-3.5 print:pb-2.5">
       <div className="flex items-start gap-3.5">
         <ClinicBrandLogo
           variant="print"
           layout="horizontal"
-          size="sm"
-          hideText={Boolean(clinic?.logoUrl?.trim())}
+          shape="rectangular"
+          size="md"
+          hideText={hasHeaderLogo}
           clinic={clinic}
           organization={organization}
           className="shrink-0"
@@ -471,7 +521,7 @@ export const MedicalDocumentFooter: React.FC<MedicalDocumentFooterProps> = ({
       : clinic?.legalName || clinic?.tradeName || organization?.name || 'Clínica Médica');
 
   return (
-    <div className="medsync-break-avoid pt-6 mt-6 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end justify-between gap-4 text-xs">
+    <div className="medsync-break-avoid medsync-signature-block pt-6 mt-6 print:pt-3 print:mt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end justify-between gap-4 text-xs">
       <div className="space-y-1">
         <p className="text-[11px] text-slate-600">
           {displayCityState} · {dateLabel}:{' '}

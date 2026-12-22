@@ -50,6 +50,11 @@ import { GoogleCalendarService } from '../../services/googleCalendarService';
 import { AppointmentFormModal } from './AppointmentFormModal';
 import { WaitlistModal } from './WaitlistModal';
 import { BillClinicalOriginModal } from '../financial/BillClinicalOriginModal';
+import {
+  formatPatientNameUppercase,
+  getDateYmdInTimezone,
+  getTodayInBusinessTimezone,
+} from '../../services/patientFormatting';
 
 interface AppointmentsModuleProps {
   onNavigateToRecord?: (patient: Patient) => void;
@@ -58,10 +63,7 @@ interface AppointmentsModuleProps {
 type ViewPeriodMode = 'day' | 'week' | 'month' | 'all';
 
 function getLocalYmd(date: Date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getDateYmdInTimezone(date);
 }
 
 function addDaysToYmd(ymd: string, deltaDays: number): string {
@@ -214,10 +216,10 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
     isUuid(organization.id) ? StorageService.getProfessionals(organization.id) : []
   );
 
-  // Interactive Date & View Filters
-  const todayYmd = getLocalYmd();
+  // Interactive Date & View Filters — abre sempre no dia atual (America/Sao_Paulo)
+  const todayYmd = getTodayInBusinessTimezone();
   const [referenceDate, setReferenceDate] = useState<string>(todayYmd);
-  const [viewMode, setViewMode] = useState<ViewPeriodMode>('all');
+  const [viewMode, setViewMode] = useState<ViewPeriodMode>('day');
   const [selectedProfessional, setSelectedProfessional] = useState<string>('all');
   const [selectedSpecialty, setSelectedSpecialty] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
@@ -1189,7 +1191,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
                       {/* Patient */}
                       <td className="py-3 px-3.5 max-w-[230px]">
                         <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                          <span className={isPatientInactive ? 'text-slate-600' : ''}>{apt.patientName}</span>
+                          <span className={isPatientInactive ? 'text-slate-600' : ''}>{formatPatientNameUppercase(apt.patientName)}</span>
                           {isPatientInactive && (
                             <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-700 bg-slate-200 border border-slate-300 px-1.5 py-0.5 rounded">
                               INATIVO

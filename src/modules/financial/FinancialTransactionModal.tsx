@@ -16,6 +16,10 @@ import {
   PAYMENT_METHOD_LABELS,
   getSaoPauloTodayYmd,
 } from '../../services/financialDateUtils';
+import {
+  formatPatientNameUppercase,
+  sortPatientsAlphabetically,
+} from '../../services/patientFormatting';
 
 interface FinancialTransactionModalProps {
   isOpen: boolean;
@@ -403,12 +407,12 @@ export const FinancialTransactionModal: React.FC<FinancialTransactionModalProps>
                         loadedTx?.patientId &&
                         !activePatients.some((p) => p.id === loadedTx.patientId) && (
                           <option value={loadedTx.patientId}>
-                            {loadedTx.patientName || 'Paciente'} (INATIVO — histórico)
+                            {formatPatientNameUppercase(loadedTx.patientName || 'Paciente')} (INATIVO — histórico)
                           </option>
                         )}
-                      {activePatients.map((p) => (
+                      {sortPatientsAlphabetically(activePatients).map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.fullName}
+                          {formatPatientNameUppercase(p.fullName)}
                         </option>
                       ))}
                     </select>
