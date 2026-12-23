@@ -80,26 +80,23 @@ const StandaloneBookingPortal: React.FC = () => {
   const defaultUnidadeLabel = defaultBranch
     ? `${defaultBranch.name}${defaultBranch.city ? ` (${defaultBranch.city}${defaultBranch.state ? `/${defaultBranch.state}` : ''})` : ''}`
     : clinic.tradeName || organization.name || 'Unidade Matriz';
-  const defaultProf = professionals[0];
-
   const [step, setStep] = useState<1 | 2>(1);
   const [selectedBranchId, setSelectedBranchId] = useState<string>(defaultBranch?.id || '');
   const [unidade, setUnidade] = useState<string>(defaultUnidadeLabel);
-  const [selectedProfId, setSelectedProfId] = useState<string>(defaultProf?.id || '');
-  const [especialista, setEspecialista] = useState<string>(
-    defaultProf?.fullName || 'Profissional da Clínica'
-  );
+  const [selectedProfId, setSelectedProfId] = useState<string>('');
+  const [especialista, setEspecialista] = useState<string>('');
   const [tipoAtendimento, setTipoAtendimento] = useState<string>(
     () => StorageService.getServices().find((s) => s.isActive !== false)?.name || 'Primeira consulta'
   );
   const [dataSelecionada, setDataSelecionada] = useState<string>(() => obterProximoDiaUtil());
 
-  // Slots fetched from n8n
+  // Slots fetched from n8n / Edge Function
   const [slots, setSlots] = useState<N8nAvailableSlot[]>([]);
   const [selectedSlotInicio, setSelectedSlotInicio] = useState<string>('');
-  const [slotsLoading, setSlotsLoading] = useState<boolean>(true);
+  const [slotsLoading, setSlotsLoading] = useState<boolean>(false);
   const [slotsMessage, setSlotsMessage] = useState<string>('');
   const [slotsError, setSlotsError] = useState<string | null>(null);
+  const [googleWarning, setGoogleWarning] = useState<string>('');
 
   // Contact fields
   const [nome, setNome] = useState<string>('');
@@ -201,24 +198,53 @@ const StandaloneBookingPortal: React.FC = () => {
     (s) => s.name.toLowerCase() === tipoAtendimento.toLowerCase()
   );
 
+  const branchFilteredProfessionals = professionals.filter((p) => {
+    if (!selectedBranchId) return true;
+    if (Array.isArray(p.branchIds) && p.branchIds.length > 0) {
+      return p.branchIds.includes(selectedBranchId);
+    }
+    return true;
+  });
+
   const availableProfessionals =
     matchedService?.professionalIds && matchedService.professionalIds.length > 0
-      ? professionals.filter((p) => matchedService.professionalIds?.includes(p.id))
-      : professionals;
+      ? branchFilteredProfessionals.filter((p) => matchedService.professionalIds?.includes(p.id))
+      : branchFilteredProfessionals;
 
   useEffect(() => {
-    const pool = availableProfessionals.length > 0 ? availableProfessionals : professionals;
-    const firstProf = pool[0];
-    if (firstProf && (!selectedProfId || !pool.some((p) => p.id === selectedProfId))) {
-      setSelectedProfId(firstProf.id);
-      setEspecialista(firstProf.fullName);
+    if (availableProfessionals.length === 1) {
+      const onlyProf = availableProfessionals[0];
+      if (selectedProfId !== onlyProf.id) {
+        setSelectedProfId(onlyProf.id);
+        setEspecialista(onlyProf.fullName);
+      }
+      return;
     }
-  }, [availableProfessionals, professionals, selectedProfId]);
+    if (selectedProfId && !availableProfessionals.some((p) => p.id === selectedProfId)) {
+      setSelectedProfId('');
+      setEspecialista('');
+    }
+  }, [availableProfessionals, selectedProfId]);
 
   const loadSlots = useCallback(
     async (targetDate: string) => {
+      if (!selectedProfId) {
+        setSlots([]);
+        setSelectedSlotInicio('');
+        setSlotsError(null);
+        setGoogleWarning('');
+        setSlotsMessage(
+          availableProfessionals.length === 0
+            ? 'Nenhum profissional habilitado para esta unidade e procedimento.'
+            : 'Selecione o especialista para consultar os horários disponíveis.'
+        );
+        setSlotsLoading(false);
+        return;
+      }
+
       setSlotsLoading(true);
       setSlotsError(null);
+      setGoogleWarning('');
       setSlotsMessage('');
 
       const res = await fetchAvailableSlots(targetDate, {
@@ -234,6 +260,9 @@ const StandaloneBookingPortal: React.FC = () => {
       });
 
       setSlots(res.slots);
+      if (res.googleWarning) {
+        setGoogleWarning(res.googleWarning);
+      }
       if (res.slots.length > 0) {
         setSelectedSlotInicio(res.slots[0].inicio);
       } else {
@@ -252,6 +281,7 @@ const StandaloneBookingPortal: React.FC = () => {
       organization.timezone,
       selectedBranchId,
       selectedProfId,
+      availableProfessionals.length,
       matchedService?.id,
       matchedService?.durationMinutes,
     ]
@@ -309,15 +339,19 @@ const StandaloneBookingPortal: React.FC = () => {
       return;
     }
 
-    setIsSubmitting(true);
+    const chosenProf = availableProfessionals.find((p) => p.id === selectedProfId);
+    if (!chosenProf) {
+      setSubmitError('Selecione um especialista habilitado para esta unidade e procedimento.');
+      return;
+    }
 
-    const chosenProf = professionals.find((p) => p.id === selectedProfId) || defaultProf;
+    setIsSubmitting(true);
 
     const result = await submitBookingToN8nAndSupabase({
       unidade,
       branchId: selectedBranchId,
-      especialista,
-      professionalId: chosenProf?.id || '',
+      especialista: chosenProf.fullName,
+      professionalId: chosenProf.id,
       serviceId: matchedService?.id,
       tipoAtendimento,
       durationMinutes: matchedService?.durationMinutes,
@@ -512,29 +546,31 @@ const StandaloneBookingPortal: React.FC = () => {
                 </label>
                 <select
                   id="booking-especialista"
-                  value={selectedProfId || especialista}
+                  required
+                  value={selectedProfId}
                   onChange={(e) => {
-                    const pool = availableProfessionals.length > 0 ? availableProfessionals : professionals;
-                    const prof = pool.find((p) => p.id === e.target.value);
+                    const prof = availableProfessionals.find((p) => p.id === e.target.value);
                     if (prof) {
                       setSelectedProfId(prof.id);
                       setEspecialista(prof.fullName);
                     } else {
-                      setEspecialista(e.target.value);
+                      setSelectedProfId('');
+                      setEspecialista('');
                     }
                   }}
                   className="w-full px-3 py-2.5 border border-slate-300 rounded-lg bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-[#b44d00]/40 focus:border-[#b44d00]"
                 >
-                  {(availableProfessionals.length > 0 ? availableProfessionals : professionals).length > 0 ? (
-                    (availableProfessionals.length > 0 ? availableProfessionals : professionals).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.fullName}
-                        {p.councilNumber ? ` (${p.councilNumber})` : ''}
-                      </option>
-                    ))
-                  ) : (
-                    <option value={especialista}>{especialista}</option>
-                  )}
+                  {availableProfessionals.length === 0 ? (
+                    <option value="">Nenhum profissional habilitado</option>
+                  ) : availableProfessionals.length > 1 ? (
+                    <option value="">Selecione o especialista...</option>
+                  ) : null}
+                  {availableProfessionals.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.fullName}
+                      {p.councilNumber ? ` (${p.councilNumber})` : ''}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -607,19 +643,28 @@ const StandaloneBookingPortal: React.FC = () => {
               </div>
             </div>
 
+            {googleWarning && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>{googleWarning}</span>
+              </div>
+            )}
+
             {!slotsLoading && slots.length === 0 && (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900 flex items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>{slotsError ? slotsError : slotsMessage || 'Nenhum horário disponível nesta data.'}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void loadSlots(dataSelecionada)}
-                  className="text-amber-800 font-bold underline shrink-0"
-                >
-                  Tentar novamente
-                </button>
+                {selectedProfId && (
+                  <button
+                    type="button"
+                    onClick={() => void loadSlots(dataSelecionada)}
+                    className="text-amber-800 font-bold underline shrink-0"
+                  >
+                    Tentar novamente
+                  </button>
+                )}
               </div>
             )}
 
@@ -718,8 +763,11 @@ export const PatientPortal: React.FC<PatientPortalProps> = ({ isStandaloneBookin
 
   const patients = StorageService.getPatients();
 
-  // Find patient record matching current user email
-  const patient = patients.find((p) => p.email === currentUser.email) || patients[0];
+  // Find patient record matching authenticated user email (strict match, no cross-patient fallback)
+  const normalizedUserEmail = (currentUser.email || '').trim().toLowerCase();
+  const patient = normalizedUserEmail
+    ? patients.find((p) => (p.email || '').trim().toLowerCase() === normalizedUserEmail)
+    : undefined;
 
   if (!patient) {
     return (

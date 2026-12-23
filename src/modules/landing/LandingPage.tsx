@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
   ArrowRight,
   Building2,
@@ -9,11 +8,13 @@ import {
   CheckCircle2,
   DollarSign,
   FileText,
+  Globe,
   Loader2,
+  Mail,
   MessageSquare,
   RefreshCw,
   ShieldCheck,
-  Smartphone,
+  Stethoscope,
   X,
 } from 'lucide-react';
 import { Plan } from '../../types';
@@ -29,6 +30,8 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { NexClinBrandLogo } from '../../components/NexClinBrandLogo';
 import { APP_BRAND } from '../../config/appConfig';
+import doctorConsultationPhoto from '../../assets/images/nexclin_doctor_consultation_1798034996415.jpg';
+import multiprofessionalTeamPhoto from '../../assets/images/nexclin_multiprofessional_team_1798034996442.jpg';
 
 interface LandingPageProps {
   onAccessClinic: () => void;
@@ -46,6 +49,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [isLoadingPlans, setIsLoadingPlans] = useState<boolean>(true);
   const [plansError, setPlansError] = useState<string | null>(null);
   const [billingCycle, setBillingCycle] = useState<CommercialCycle>('monthly');
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [teamImgFailed, setTeamImgFailed] = useState(false);
+
+  // Estado do formulário real de contato / solicitação de demonstração (mailto estruturado)
+  const [demoName, setDemoName] = useState('');
+  const [demoClinic, setDemoClinic] = useState('');
+  const [demoEmail, setDemoEmail] = useState('');
+  const [demoPhone, setDemoPhone] = useState('');
+  const [demoMessage, setDemoMessage] = useState('');
+  const [demoError, setDemoError] = useState<string | null>(null);
+  const [demoPreparedMailto, setDemoPreparedMailto] = useState<string | null>(null);
 
   const loadPlansStrict = useCallback(async () => {
     setIsLoadingPlans(true);
@@ -172,73 +186,137 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     }
   };
 
+  const handlePrepareDemoRequest = (e: React.FormEvent) => {
+    e.preventDefault();
+    setDemoError(null);
+    const trimmedName = demoName.trim();
+    const trimmedClinic = demoClinic.trim();
+    const trimmedEmail = demoEmail.trim();
+    const trimmedPhone = demoPhone.trim();
+
+    if (trimmedName.length < 3 || trimmedClinic.length < 2) {
+      setDemoError('Informe seu nome completo e o nome da clínica.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setDemoError('Informe um e-mail comercial válido.');
+      return;
+    }
+    if (trimmedPhone.replace(/\D/g, '').length < 10) {
+      setDemoError('Informe um telefone ou WhatsApp com DDD.');
+      return;
+    }
+
+    const subject = `Solicitação de demonstração NexClin — ${trimmedClinic}`;
+    const bodyLines = [
+      `Nome: ${trimmedName}`,
+      `Clínica: ${trimmedClinic}`,
+      `E-mail: ${trimmedEmail}`,
+      `Telefone / WhatsApp: ${trimmedPhone}`,
+      demoMessage.trim() ? `\nMensagem:\n${demoMessage.trim()}` : '',
+    ].filter(Boolean);
+
+    const mailtoUrl = `mailto:${APP_BRAND.supportEmail}?subject=${encodeURIComponent(
+      subject
+    )}&body=${encodeURIComponent(bodyLines.join('\n'))}`;
+
+    setDemoPreparedMailto(mailtoUrl);
+  };
+
   const capabilities = [
     {
-      index: '01',
-      title: 'Arquitetura Multiunidade (Modelos A e B)',
+      index: '01.',
+      title: 'Agenda Multiprofissional e Google Calendar',
       description:
-        'Gerencie matriz e filiais em um único painel. Escolha prontuário compartilhado entre unidades (Modelo B) ou base exclusiva por filial (Modelo A).',
-      icon: Building2,
+        'Organize consultas por filial, especialidade, procedimento e profissional habilitado. Cada profissional mantém sua própria subagenda no Google Calendar com validação contra sobreposição, bloqueios e controle de expediente.',
+      icon: Calendar,
       span: 'md:col-span-2',
     },
     {
-      index: '02',
-      title: 'Prontuário Eletrônico Imutável & LGPD',
+      index: '02.',
+      title: 'Prontuário Eletrônico (SOAP e Evolução Livre)',
       description:
-        'Anamnese completa, evolução clínica, prescrições, atestados, pedidos de exames e adendos auditáveis em conformidade com o CFM.',
+        'Registros clínicos com anamnese, alternância entre SOAP e evolução livre, anexos individuais por campo, prescrições, atestados e impressão padronizada com a identidade de cada clínica.',
       icon: FileText,
       span: 'md:col-span-1',
     },
     {
-      index: '03',
-      title: 'Agenda Inteligente & Painel de Chamada TV',
+      index: '03.',
+      title: 'Operação Multiunidade (Modelos A e B)',
       description:
-        'Controle horários, salas e encaixes em tempo real com tela exclusiva de chamada sonora para a recepção.',
-      icon: Calendar,
+        'Gerencie matriz e filiais em um único painel. Adote base isolada por unidade (Modelo A) ou prontuário compartilhado entre filiais autorizadas (Modelo B).',
+      icon: Building2,
       span: 'md:col-span-1',
     },
     {
-      index: '04',
-      title: 'Automação WhatsApp Oficial + N8N',
+      index: '04.',
+      title: 'Automação via WhatsApp e n8n',
       description:
-        'Confirmações 48h e 24h antes da consulta com variáveis dinâmicas e retorno automático na agenda para reduzir faltas.',
+        'Fluxo integrado de confirmações, lembretes de consulta, portal de agendamento online e painel de chamada na recepção para organizar o fluxo de atendimento.',
       icon: MessageSquare,
       span: 'md:col-span-2',
     },
     {
-      index: '05',
-      title: 'Financeiro, Caixa & Recibos',
+      index: '05.',
+      title: 'Financeiro, Caixa e Recibos',
       description:
-        'Contas a receber por filial e profissional, emissão de recibos para reembolso e acompanhamento diário de faturamento.',
+        'Controle contas a receber por filial e profissional, emita recibos e acompanhe a movimentação diária da clínica.',
       icon: DollarSign,
       span: 'md:col-span-1',
     },
     {
-      index: '06',
-      title: 'Site Institucional White-Label & Agendamento',
+      index: '06.',
+      title: 'Site White-Label e Domínio Próprio',
       description:
-        'Site próprio com domínio personalizado, apresentação do corpo clínico e portal de agendamento online integrado.',
-      icon: Smartphone,
+        'Cada clínica conta com identidade visual própria, domínio personalizado e página de agendamento online conectada à agenda da equipe.',
+      icon: Globe,
       span: 'md:col-span-2',
+    },
+  ];
+
+  const benefits = [
+    {
+      title: 'Isolamento rigoroso entre clínicas e filiais',
+      description:
+        'Cada organização acessa exclusivamente seus próprios pacientes, agendas, documentos e configurações, com validação por perfil e unidade no servidor.',
+    },
+    {
+      title: 'Controle granular de permissões por perfil',
+      description:
+        'Configure o que recepção, profissionais de saúde, financeiro e administradores podem visualizar, criar, editar ou administrar em cada módulo.',
+    },
+    {
+      title: 'Preservação integral do histórico clínico',
+      description:
+        'Inativar profissionais, procedimentos ou pacientes não apaga registros anteriores. Prontuários, evoluções e consultas passadas continuam rastreáveis.',
+    },
+    {
+      title: 'Continuidade direta após os 10 dias grátis',
+      description:
+        'Os dados cadastrados durante o período de avaliação gratuita permanecem intactos na migração para qualquer plano comercial.',
     },
   ];
 
   const faqs = [
     {
       q: 'Como funciona o teste gratuito de 10 dias?',
-      a: 'Ao concluir o cadastro, criamos automaticamente sua organização, clínica, unidade matriz e usuário administrador com acesso completo por 10 dias corridos, sem cobrança antecipada. Se o período expirar antes da contratação de um plano, todos os prontuários e cadastros permanecem preservados em modo leitura até a ativação da assinatura.',
+      a: 'Ao concluir o cadastro, provisionamos automaticamente sua organização, clínica, unidade matriz e usuário administrador com acesso completo por 10 dias corridos, sem cobrança antecipada. Se o período expirar antes da contratação de um plano, os cadastros e prontuários permanecem preservados até a ativação da assinatura.',
+    },
+    {
+      q: 'Como funciona a integração com o Google Calendar para vários profissionais?',
+      a: 'A clínica conecta sua conta Google via autorização OAuth segura e cada profissional ativo recebe sua própria agenda individual vinculada ao NexClin. As consultas respeitam expediente, bloqueios, duração do procedimento e regras de não sobreposição.',
     },
     {
       q: 'Posso migrar do teste grátis para o plano pago sem perder meus dados?',
-      a: 'Sim. A contratação do plano mensal, trimestral ou anual converte a mesma clínica e mantém intactos todos os pacientes, agenda, prontuários, equipe e configurações cadastradas durante os 10 dias de teste.',
+      a: 'Sim. A contratação do plano mensal, trimestral ou anual converte a mesma clínica e mantém pacientes, agenda, prontuários, equipe e configurações cadastradas durante os 10 dias de teste.',
     },
     {
-      q: 'Como funciona a diferença entre Modelo A e Modelo B nas filiais?',
-      a: 'No Modelo A, cada filial mantém sua base isolada de pacientes. No Modelo B, as filiais autorizadas compartilham o cadastro e o prontuário eletrônico completo com controle de permissões por perfil.',
+      q: 'Qual é a diferença entre Modelo A e Modelo B nas filiais?',
+      a: 'No Modelo A, cada filial mantém sua base isolada de pacientes. No Modelo B, as filiais autorizadas compartilham cadastro e prontuário eletrônico completo com controle de permissões por usuário.',
     },
     {
       q: 'Os preços mostrados na página são garantidos?',
-      a: 'Sim. Todos os valores, descontos trimestrais/anuais e limites de usuários, filiais e pacientes são carregados diretamente do servidor oficial de planos comerciais do NexClin.',
+      a: 'Sim. Todos os valores, descontos trimestrais e anuais e limites de usuários, filiais e pacientes são carregados diretamente do servidor oficial de planos comerciais do NexClin.',
     },
   ];
 
@@ -248,7 +326,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <a
-            href="#topo"
+            href="#conheca"
             className="whitespace-nowrap shrink-0 flex items-center"
             aria-label={APP_BRAND.name}
           >
@@ -257,10 +335,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
             <a
-              href="#recursos"
+              href="#solucoes"
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
             >
-              Recursos
+              Soluções
+            </a>
+            <a
+              href="#beneficios"
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+            >
+              Benefícios
             </a>
             <a
               href="#planos"
@@ -269,10 +353,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Planos
             </a>
             <a
-              href="#duvidas"
+              href="#contato"
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
             >
-              Dúvidas
+              Contato
             </a>
             <button
               type="button"
@@ -289,90 +373,135 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               onClick={onAccessClinic}
               className="md:hidden px-3 py-2 text-xs font-semibold text-slate-700 hover:text-slate-900 border border-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              Entrar na Clínica
+              Entrar
             </button>
             <button
               type="button"
               onClick={() => openTrialModal('trial')}
               className="px-4 py-2 text-xs font-bold text-white bg-sky-700 hover:bg-sky-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              Experimente grátis por 10 dias
+              Teste grátis 10 dias
             </button>
           </div>
         </div>
       </header>
 
-      {/* Hero Section */}
+      {/* Hero Section — Editorial Split */}
       <section
-        id="topo"
-        className="pt-16 pb-20 sm:pt-24 sm:pb-28 px-6 bg-slate-950 text-white border-b border-slate-800"
+        id="conheca"
+        className="pt-12 pb-16 sm:pt-16 sm:pb-20 px-6 bg-slate-50 border-b border-slate-200"
       >
-        <div className="max-w-5xl mx-auto space-y-8">
-          <div className="text-xs font-semibold text-sky-300 tracking-wide">
-            {APP_BRAND.name} · {APP_BRAND.slogan}
+        <div className="max-w-6xl mx-auto space-y-12">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+            <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
+              <p className="text-xs font-semibold text-sky-700">
+                {APP_BRAND.name} · {APP_BRAND.slogan}
+              </p>
+
+              <h1
+                className="font-extrabold tracking-tight text-slate-900 leading-[1.08]"
+                style={{
+                  fontSize: 'clamp(2.15rem, 3.6vw, 3.25rem)',
+                  textWrap: 'balance',
+                }}
+              >
+                Gestão clínica clara para consultórios e redes com múltiplas filiais.
+              </h1>
+
+              <p className="text-base text-slate-600 leading-relaxed max-w-xl">
+                Reúna agenda multiprofissional integrada ao Google Calendar, prontuário eletrônico completo, controle de filiais, financeiro e site white-label em uma plataforma com isolamento real por clínica.
+              </p>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => openTrialModal('trial')}
+                  className="px-6 py-3 text-xs font-bold text-white bg-sky-700 hover:bg-sky-800 rounded-xl transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+                >
+                  <span>Começar Teste Grátis de 10 Dias</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <a
+                  href="#contato"
+                  className="px-6 py-3 text-xs font-semibold text-slate-800 hover:text-slate-950 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl transition-colors text-center whitespace-nowrap shrink-0"
+                >
+                  Solicitar demonstração
+                </a>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6">
+              <div className="h-full min-h-[280px] sm:min-h-[340px] rounded-2xl overflow-hidden border border-slate-200 bg-slate-200 relative">
+                {!heroImgFailed ? (
+                  <img
+                    src={doctorConsultationPhoto}
+                    alt="Médico utilizando sistema de gestão clínica em consultório moderno"
+                    referrerPolicy="no-referrer"
+                    onError={() => setHeroImgFailed(true)}
+                    className="w-full h-full object-cover object-top"
+                  />
+                ) : (
+                  <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-gradient-to-br from-slate-100 to-sky-50">
+                    <Stethoscope className="w-10 h-10 text-sky-700 mb-3" />
+                    <span className="text-sm font-bold text-slate-800">
+                      Gestão Clínica Integrada
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
 
-          <h1
-            className="font-extrabold tracking-tight text-white max-w-4xl leading-[1.08]"
-            style={{
-              fontSize: 'clamp(2.25rem, 4vw, 3.65rem)',
-              textWrap: 'balance',
-            }}
-          >
-            Operação clínica completa para consultórios e redes com múltiplas filiais.
-          </h1>
-
-          <p className="text-base sm:text-lg text-slate-300 max-w-2xl leading-relaxed">
-            Centralize agenda, prontuário eletrônico auditável, painel de chamada na recepção, financeiro e site white-label da sua clínica em um único sistema com isolamento por organização.
-          </p>
-
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => openTrialModal('trial')}
-              className="px-6 py-3.5 text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 rounded-xl transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
-            >
-              <span>Começar Teste Grátis de 10 Dias</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onAccessClinic}
-              className="px-6 py-3.5 text-xs font-semibold text-slate-200 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0"
-            >
-              Acessar Painel da Clínica
-            </button>
-          </div>
-
-          <div className="pt-6 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-6 text-xs text-slate-300">
-            <div>
-              <span className="block text-xl font-extrabold text-white tabular-nums">10 dias</span>
-              <span className="text-slate-400">Teste completo sem cartão de crédito</span>
+          {/* Full-width factual pillars row */}
+          <div className="pt-8 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 text-xs">
+            <div className="space-y-1">
+              <span className="block text-sm font-bold text-slate-900 tabular-nums">
+                10 dias grátis
+              </span>
+              <span className="text-slate-600 leading-relaxed block">
+                Teste completo sem cartão de crédito e sem cobrança antecipada.
+              </span>
             </div>
-            <div>
-              <span className="block text-xl font-extrabold text-white tabular-nums">Modelos A e B</span>
-              <span className="text-slate-400">Prontuário isolado ou unificado por filial</span>
+            <div className="space-y-1">
+              <span className="block text-sm font-bold text-slate-900">
+                Google Calendar individual
+              </span>
+              <span className="text-slate-600 leading-relaxed block">
+                Subagendas separadas por profissional com proteção contra conflito.
+              </span>
             </div>
-            <div>
-              <span className="block text-xl font-extrabold text-white tabular-nums">LGPD + CFM</span>
-              <span className="text-slate-400">Trilha de auditoria e controle estrito por perfil</span>
+            <div className="space-y-1">
+              <span className="block text-sm font-bold text-slate-900">
+                Modelos A e B
+              </span>
+              <span className="text-slate-600 leading-relaxed block">
+                Base isolada por unidade ou prontuário unificado entre filiais.
+              </span>
+            </div>
+            <div className="space-y-1">
+              <span className="block text-sm font-bold text-slate-900">
+                LGPD e CFM
+              </span>
+              <span className="text-slate-600 leading-relaxed block">
+                Controle granular de acesso por perfil e trilha de auditoria.
+              </span>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Core Capabilities */}
-      <section id="recursos" className="py-20 px-6 max-w-6xl mx-auto space-y-12">
+      {/* Soluções para Clínicas */}
+      <section id="solucoes" className="py-20 px-6 max-w-6xl mx-auto space-y-12">
         <div className="max-w-2xl space-y-3">
-          <p className="text-xs font-semibold text-sky-700">Módulos Integrados</p>
+          <p className="text-xs font-semibold text-sky-700">Soluções para Clínicas</p>
           <h2
             className="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight"
             style={{ textWrap: 'balance' }}
           >
-            Do primeiro agendamento ao fechamento financeiro da clínica
+            Do primeiro agendamento ao prontuário e fechamento financeiro
           </h2>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Cada clínica opera com ambiente próprio, equipe configurável por unidade e fluxo clínico contínuo sem retrabalho entre recepção, médicos e financeiro.
+            Cada clínica opera em ambiente próprio, com módulos conectados entre recepção, corpo clínico e administração sem retrabalho.
           </p>
         </div>
 
@@ -382,11 +511,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             return (
               <div
                 key={cap.index}
-                className={`${cap.span} p-6 bg-slate-50 rounded-2xl border border-slate-200 flex flex-col justify-between space-y-4`}
+                className={`${cap.span} p-6 bg-slate-50 rounded-2xl border border-slate-200 flex flex-col justify-between space-y-5`}
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-mono font-semibold text-slate-500 tabular-nums">
-                    {cap.index}.
+                    {cap.index}
                   </span>
                   <Icon className="w-5 h-5 text-sky-700" />
                 </div>
@@ -400,8 +529,55 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </section>
 
+      {/* Benefícios Operacionais — Equipe Multiprofissional */}
+      <section id="beneficios" className="py-20 px-6 bg-slate-50 border-y border-slate-200">
+        <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+          <div className="lg:col-span-5">
+            <div className="h-full min-h-[300px] rounded-2xl overflow-hidden border border-slate-200 bg-slate-200 relative">
+              {!teamImgFailed ? (
+                <img
+                  src={multiprofessionalTeamPhoto}
+                  alt="Equipe médica e de gestão em clínica moderna"
+                  referrerPolicy="no-referrer"
+                  onError={() => setTeamImgFailed(true)}
+                  className="w-full h-full object-cover object-top"
+                />
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-gradient-to-br from-slate-100 to-sky-50">
+                  <Building2 className="w-10 h-10 text-sky-700 mb-3" />
+                  <span className="text-sm font-bold text-slate-800">
+                    Equipes Multiprofissionais
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 flex flex-col justify-center space-y-8">
+            <div className="space-y-3">
+              <p className="text-xs font-semibold text-sky-700">Benefícios</p>
+              <h2
+                className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight"
+                style={{ textWrap: 'balance' }}
+              >
+                Feito para clínicas que crescem com segurança e organização
+              </h2>
+            </div>
+
+            <div className="divide-y divide-slate-200 border-y border-slate-200">
+              {benefits.map((item) => (
+                <div key={item.title} className="py-4 space-y-1">
+                  <h3 className="text-sm font-bold text-slate-900">{item.title}</h3>
+                  <p className="text-sm text-slate-600 leading-relaxed">{item.description}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Pricing Section — Fonte Única de Verdade (Supabase) */}
-      <section id="planos" className="py-20 px-6 bg-slate-50 border-y border-slate-200">
+      <section id="planos" className="py-20 px-6 bg-white border-b border-slate-200">
         <div className="max-w-6xl mx-auto space-y-10">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
@@ -423,7 +599,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div
               role="tablist"
               aria-label="Periodicidade de cobrança"
-              className="inline-flex items-center gap-1 p-1 bg-slate-200/80 rounded-xl border border-slate-300/70 self-start md:self-auto"
+              className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200 self-start md:self-auto"
             >
               <button
                 type="button"
@@ -473,23 +649,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {[0, 1, 2].map((idx) => (
                 <div
                   key={idx}
-                  className="rounded-2xl p-6 bg-white border border-slate-200 space-y-4 animate-pulse"
+                  className="rounded-2xl p-6 bg-slate-50 border border-slate-200 space-y-4 animate-pulse"
                 >
                   <div className="h-5 w-36 bg-slate-200 rounded" />
-                  <div className="h-3 w-full bg-slate-100 rounded" />
+                  <div className="h-3 w-full bg-slate-200/70 rounded" />
                   <div className="h-9 w-32 bg-slate-200 rounded mt-4" />
-                  <div className="h-px bg-slate-100 my-4" />
+                  <div className="h-px bg-slate-200 my-4" />
                   <div className="space-y-2.5">
-                    <div className="h-3 w-4/5 bg-slate-100 rounded" />
-                    <div className="h-3 w-3/4 bg-slate-100 rounded" />
-                    <div className="h-3 w-5/6 bg-slate-100 rounded" />
+                    <div className="h-3 w-4/5 bg-slate-200/70 rounded" />
+                    <div className="h-3 w-3/4 bg-slate-200/70 rounded" />
+                    <div className="h-3 w-5/6 bg-slate-200/70 rounded" />
                   </div>
                   <div className="h-10 w-full bg-slate-200 rounded-xl mt-6" />
                 </div>
               ))}
             </div>
           ) : plansError || plans.length === 0 ? (
-            <div className="p-8 bg-white rounded-2xl border border-rose-200 text-center space-y-4 max-w-2xl mx-auto">
+            <div className="p-8 bg-slate-50 rounded-2xl border border-rose-200 text-center space-y-4 max-w-2xl mx-auto">
               <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-700 flex items-center justify-center mx-auto">
                 <AlertTriangle className="w-6 h-6" />
               </div>
@@ -527,8 +703,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     key={plan.id}
                     className={`rounded-2xl p-6 flex flex-col justify-between transition ${
                       isPopular
-                        ? 'bg-slate-900 text-white border border-sky-500'
-                        : 'bg-white text-slate-900 border border-slate-200'
+                        ? 'bg-slate-900 text-white border border-slate-900'
+                        : 'bg-slate-50 text-slate-900 border border-slate-200'
                     }`}
                   >
                     <div className="space-y-5">
@@ -747,12 +923,185 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </section>
 
+      {/* Contato e Solicitação de Demonstração */}
+      <section id="contato" className="py-20 px-6 bg-slate-50 border-b border-slate-200">
+        <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+          <div className="lg:col-span-5 space-y-5">
+            <p className="text-xs font-semibold text-sky-700">Contato</p>
+            <h2
+              className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight"
+              style={{ textWrap: 'balance' }}
+            >
+              Solicite uma demonstração ou fale com nossa equipe
+            </h2>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Quer avaliar o NexClin para sua clínica ou rede com múltiplas unidades? Preencha os dados para preparar uma solicitação direta ao nosso atendimento, ou inicie imediatamente seu teste gratuito de 10 dias.
+            </p>
+            <div className="space-y-3 pt-2 text-xs text-slate-700">
+              <div className="flex items-center gap-2.5">
+                <Mail className="w-4 h-4 text-sky-700 shrink-0" />
+                <a
+                  href={`mailto:${APP_BRAND.supportEmail}`}
+                  className="font-semibold hover:text-sky-700 transition-colors"
+                >
+                  {APP_BRAND.supportEmail}
+                </a>
+              </div>
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => openTrialModal('trial')}
+                  className="px-5 py-2.5 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors inline-flex items-center gap-2"
+                >
+                  <span>Ou iniciar teste grátis agora</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7">
+            <form
+              onSubmit={handlePrepareDemoRequest}
+              className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 text-xs"
+            >
+              {demoError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{demoError}</span>
+                </div>
+              )}
+
+              {demoPreparedMailto && (
+                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-2.5">
+                  <div className="flex items-center gap-2 font-bold">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Solicitação pronta para envio</span>
+                  </div>
+                  <p className="leading-relaxed">
+                    Clique no botão abaixo para abrir seu aplicativo de e-mail com os dados preenchidos e enviar para{' '}
+                    <strong>{APP_BRAND.supportEmail}</strong>.
+                  </p>
+                  <a
+                    href={demoPreparedMailto}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>Abrir E-mail e Enviar</span>
+                  </a>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label htmlFor="demo-name" className="block font-semibold text-slate-700 mb-1">
+                    Seu Nome *
+                  </label>
+                  <input
+                    id="demo-name"
+                    type="text"
+                    required
+                    value={demoName}
+                    onChange={(e) => {
+                      setDemoName(e.target.value);
+                      setDemoPreparedMailto(null);
+                    }}
+                    placeholder="Nome completo"
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="demo-clinic" className="block font-semibold text-slate-700 mb-1">
+                    Nome da Clínica *
+                  </label>
+                  <input
+                    id="demo-clinic"
+                    type="text"
+                    required
+                    value={demoClinic}
+                    onChange={(e) => {
+                      setDemoClinic(e.target.value);
+                      setDemoPreparedMailto(null);
+                    }}
+                    placeholder="Ex: Clínica Vida Saudável"
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label htmlFor="demo-email" className="block font-semibold text-slate-700 mb-1">
+                    E-mail Comercial *
+                  </label>
+                  <input
+                    id="demo-email"
+                    type="email"
+                    required
+                    value={demoEmail}
+                    onChange={(e) => {
+                      setDemoEmail(e.target.value);
+                      setDemoPreparedMailto(null);
+                    }}
+                    placeholder="contato@suaclinica.com.br"
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="demo-phone" className="block font-semibold text-slate-700 mb-1">
+                    WhatsApp / Telefone *
+                  </label>
+                  <input
+                    id="demo-phone"
+                    type="tel"
+                    required
+                    value={demoPhone}
+                    onChange={(e) => {
+                      setDemoPhone(e.target.value);
+                      setDemoPreparedMailto(null);
+                    }}
+                    placeholder="(11) 98765-4321"
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="demo-msg" className="block font-semibold text-slate-700 mb-1">
+                  Número de profissionais ou observações (opcional)
+                </label>
+                <textarea
+                  id="demo-msg"
+                  rows={3}
+                  value={demoMessage}
+                  onChange={(e) => {
+                    setDemoMessage(e.target.value);
+                    setDemoPreparedMailto(null);
+                  }}
+                  placeholder="Conte brevemente sobre sua operação (unidades, especialidades, agenda atual)."
+                  className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
+                />
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 text-xs font-bold text-white bg-sky-700 hover:bg-sky-800 rounded-xl transition-colors"
+                >
+                  Preparar Solicitação de Demonstração
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
       {/* FAQ Section */}
       <section id="duvidas" className="py-20 px-6 max-w-4xl mx-auto space-y-10">
         <div className="space-y-2">
           <p className="text-xs font-semibold text-slate-500">Perguntas Frequentes</p>
           <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            Dúvidas sobre contratação, filiais e segurança
+            Dúvidas sobre contratação, filiais e agenda
           </h2>
         </div>
 

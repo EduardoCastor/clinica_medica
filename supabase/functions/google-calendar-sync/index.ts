@@ -763,7 +763,7 @@ async function authorizeCaller(
 
   const { data: profileRows } = await adminClient
     .from('user_profiles')
-    .select('id, organization_id, role_code, is_active, email')
+    .select('id, organization_id, default_branch_id, role_code, is_active, email')
     .eq('user_id', user.id)
     .eq('is_active', true);
 
@@ -784,6 +784,8 @@ async function authorizeCaller(
     return {
       ok: true,
       userId: user.id,
+      profileId: activeProfile?.id ? String(activeProfile.id) : undefined,
+      defaultBranchId: activeProfile?.default_branch_id ? String(activeProfile.default_branch_id) : undefined,
       email: user.email || String(activeProfile?.email || ''),
       roleCode,
     };
@@ -799,7 +801,14 @@ async function authorizeCaller(
       (p) => p.is_custom_override && (p.can_edit || p.can_admin)
     );
     if (hasCustomAllow) {
-      return { ok: true, userId: user.id, email: user.email || '', roleCode };
+      return {
+        ok: true,
+        userId: user.id,
+        profileId: String(orgProfile.id),
+        defaultBranchId: orgProfile.default_branch_id ? String(orgProfile.default_branch_id) : undefined,
+        email: user.email || '',
+        roleCode,
+      };
     }
   }
 
@@ -808,6 +817,26 @@ async function authorizeCaller(
     status: 403,
     error: 'Permissão administrativa necessária para gerenciar agendas Google.',
   };
+}
+
+async function callerCanAccessBranch(
+  adminClient: SupabaseClient,
+  caller: { profileId?: string; defaultBranchId?: string; roleCode?: string },
+  organizationId: string,
+  branchId?: string | null
+): Promise<boolean> {
+  if (!branchId || caller.roleCode === 'super_admin' || caller.roleCode === 'clinic_admin') {
+    return true;
+  }
+  if (!caller.profileId) return false;
+  if (caller.defaultBranchId && caller.defaultBranchId === branchId) return true;
+  const { data: branchRows } = await adminClient
+    .from('user_branches')
+    .select('branch_id')
+    .eq('organization_id', organizationId)
+    .eq('user_profile_id', caller.profileId);
+  if (!branchRows || branchRows.length === 0) return true;
+  return branchRows.some((b) => String(b.branch_id) === branchId);
 }
 
 Deno.serve(async (req: Request) => {
@@ -893,6 +922,8 @@ Deno.serve(async (req: Request) => {
     const durationMinutes = Number(body.durationMinutes || resolvedService?.durationMinutes || 30);
 
     let googleEvents: GoogleEventRow[] = [];
+    let googleEventsAvailable = false;
+    let googleWarning: string | undefined;
     if (profCal?.calendarId) {
       const tok = await getValidOrgAccessToken(adminClient, String(resolvedOrg.id), envCreds);
       if (tok.ok && tok.accessToken) {
@@ -903,9 +934,15 @@ Deno.serve(async (req: Request) => {
             dateYmd,
             timeZone
           );
-        } catch {
-          // Segue com regras e bloqueios do NexClin sem quebrar o portal se Google falhar
+          googleEventsAvailable = true;
+        } catch (err) {
+          googleWarning =
+            err instanceof Error
+              ? `Google Agenda temporariamente indisponível (${err.message}).`
+              : 'Google Agenda temporariamente indisponível.';
         }
+      } else if (tok.error) {
+        googleWarning = tok.error;
       }
     }
 
@@ -927,6 +964,8 @@ Deno.serve(async (req: Request) => {
       timeZone,
       slots: computed.slots,
       mensagem: computed.mensagem,
+      googleEventsAvailable,
+      ...(googleWarning ? { googleWarning } : {}),
     });
   }
 
@@ -1012,17 +1051,27 @@ Deno.serve(async (req: Request) => {
       }
 
       let googleEvents: GoogleEventRow[] = [];
+      let googleEventsAvailable = false;
+      let googleWarning: string | undefined;
       let availableSlots: Array<{ inicio: string; fim: string; hora: string; horaFim: string }> = [];
       let mensagem = '';
 
       if (dateYmd && /^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) {
         if (tok.ok && tok.accessToken && profCal?.calendarId) {
-          googleEvents = await fetchGoogleEventsWindow(
-            tok.accessToken,
-            String(profCal.calendarId),
-            dateYmd,
-            timeZone
-          );
+          try {
+            googleEvents = await fetchGoogleEventsWindow(
+              tok.accessToken,
+              String(profCal.calendarId),
+              dateYmd,
+              timeZone
+            );
+            googleEventsAvailable = true;
+          } catch (err) {
+            googleWarning =
+              err instanceof Error
+                ? `Falha ao consultar eventos no Google Agenda: ${err.message}`
+                : 'Falha ao consultar eventos no Google Agenda.';
+          }
         }
         const computed = computeSlots({
           dateYmd,
@@ -1055,6 +1104,8 @@ Deno.serve(async (req: Request) => {
         googleAccountEmail: tok.googleAccountEmail || profCal?.googleAccountEmail || null,
         accessToken: tok.ok ? tok.accessToken : null,
         googleConnected: Boolean(tok.ok && tok.accessToken),
+        googleEventsAvailable,
+        ...(googleWarning ? { googleWarning } : {}),
         timeMin: dayStartIso,
         timeMax: dayEndIso,
         availabilityRules: context.availabilityRules,
@@ -1280,6 +1331,99 @@ Deno.serve(async (req: Request) => {
       }
 
       return jsonResponse({ success: true, released: true, detail: relData });
+    }
+
+    if (action === 'n8n_cancel_appointment') {
+      const appointmentId = String(body.appointment_id || body.appointmentId || '').trim();
+      const orgId = isUuid(body.organization_id || body.organizationId)
+        ? String(body.organization_id || body.organizationId)
+        : null;
+      if (!isUuid(appointmentId)) {
+        return jsonResponse({ error: 'appointment_id inválido.' }, 400);
+      }
+
+      let aptQuery = adminClient
+        .from('appointments')
+        .select('id, organization_id, professional_id, status, google_calendar_id, google_event_id')
+        .eq('id', appointmentId);
+      if (orgId) aptQuery = aptQuery.eq('organization_id', orgId);
+      const { data: apt } = await aptQuery.maybeSingle();
+
+      if (!apt) {
+        return jsonResponse({ error: 'Agendamento não encontrado.' }, 404);
+      }
+
+      const reason = String(body.reason || 'Cancelado via automação n8n.');
+      const { error: updErr } = await adminClient
+        .from('appointments')
+        .update({
+          status: 'cancelled',
+          cancellation_reason: reason,
+          reservation_expires_at: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', appointmentId);
+
+      if (updErr) {
+        return jsonResponse({ error: updErr.message }, 500);
+      }
+
+      let googleSyncStatus = 'skipped';
+      let googleError: string | undefined;
+      if (apt.google_calendar_id && apt.google_event_id) {
+        const tok = await getValidOrgAccessToken(adminClient, String(apt.organization_id), envCreds);
+        if (tok.ok && tok.accessToken) {
+          const delRes = await fetch(
+            `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+              String(apt.google_calendar_id)
+            )}/events/${encodeURIComponent(String(apt.google_event_id))}`,
+            { method: 'DELETE', headers: { Authorization: `Bearer ${tok.accessToken}` } }
+          );
+          if (delRes.ok || delRes.status === 404 || delRes.status === 410) {
+            googleSyncStatus = 'cancelled_external';
+            await adminClient
+              .from('appointments')
+              .update({
+                google_sync_status: 'cancelled_external',
+                google_sync_error: null,
+                google_synced_at: new Date().toISOString(),
+              })
+              .eq('id', appointmentId);
+          } else {
+            googleSyncStatus = 'sync_failed';
+            googleError = (await delRes.text()).slice(0, 300);
+            await adminClient
+              .from('appointments')
+              .update({ google_sync_status: 'sync_failed', google_sync_error: googleError })
+              .eq('id', appointmentId);
+          }
+        } else {
+          googleSyncStatus = 'sync_failed';
+          googleError = tok.error || 'Conta Google indisponível para remover evento.';
+        }
+      }
+
+      await adminClient.from('google_calendar_sync_logs').insert({
+        organization_id: apt.organization_id,
+        professional_id: apt.professional_id,
+        appointment_id: appointmentId,
+        action: 'n8n_cancel_appointment',
+        status: googleSyncStatus === 'sync_failed' ? 'warning' : 'success',
+        error_message: googleError || null,
+        details: {
+          reason,
+          google_calendar_id: apt.google_calendar_id || null,
+          google_event_id: apt.google_event_id || null,
+          google_sync_status: googleSyncStatus,
+        },
+      });
+
+      return jsonResponse({
+        success: true,
+        appointment_id: appointmentId,
+        google_sync_status: googleSyncStatus,
+        ...(googleError ? { google_error: googleError } : {}),
+      });
     }
 
     return jsonResponse({ error: `Ação n8n desconhecida: ${action}` }, 400);
@@ -1614,6 +1758,16 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Agendamento não encontrado nesta organização.' }, 404);
     }
 
+    const canAccessBranch = await callerCanAccessBranch(
+      adminClient,
+      caller,
+      organizationId,
+      apt.branch_id ? String(apt.branch_id) : null
+    );
+    if (!canAccessBranch) {
+      return jsonResponse({ error: 'Sem permissão para sincronizar agendamentos desta filial.' }, 403);
+    }
+
     // Se consulta está cancelada, delega ao cancelamento de evento
     if (apt.status === 'cancelled') {
       if (apt.google_event_id && apt.google_calendar_id) {
@@ -1691,15 +1845,11 @@ Deno.serve(async (req: Request) => {
 
       let eventId = apt.google_event_id ? String(apt.google_event_id) : '';
       const previousCalId = apt.google_calendar_id ? String(apt.google_calendar_id) : '';
+      const isTransfer = Boolean(eventId && previousCalId && previousCalId !== ensured.calendarId);
+      const oldEventIdToDelete = isTransfer ? eventId : '';
 
-      // Se trocou de profissional (e consequentemente de agenda), remove evento da agenda antiga e recria na nova
-      if (eventId && previousCalId && previousCalId !== ensured.calendarId) {
-        await fetch(
-          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
-            previousCalId
-          )}/events/${encodeURIComponent(eventId)}`,
-          { method: 'DELETE', headers: { Authorization: `Bearer ${tok.accessToken}` } }
-        );
+      // Transferência segura: cria na nova agenda PRIMEIRO e somente depois remove da agenda anterior
+      if (isTransfer) {
         eventId = '';
       }
 
@@ -1762,13 +1912,34 @@ Deno.serve(async (req: Request) => {
         })
         .eq('id', appointmentId);
 
+      // Agora que o novo evento existe e foi persistido, remove o evento antigo com auditoria
+      let transferCleanupWarning: string | undefined;
+      if (isTransfer && oldEventIdToDelete) {
+        const oldDelRes = await fetch(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+            previousCalId
+          )}/events/${encodeURIComponent(oldEventIdToDelete)}`,
+          { method: 'DELETE', headers: { Authorization: `Bearer ${tok.accessToken}` } }
+        );
+        if (!oldDelRes.ok && oldDelRes.status !== 404 && oldDelRes.status !== 410) {
+          transferCleanupWarning = `Evento antigo (${oldEventIdToDelete}) não pôde ser removido da agenda anterior (HTTP ${oldDelRes.status}).`;
+        }
+      }
+
       await adminClient.from('google_calendar_sync_logs').insert({
         organization_id: organizationId,
         professional_id: apt.professional_id,
         appointment_id: appointmentId,
-        action: 'sync_appointment_event',
-        status: 'success',
-        details: { calendar_id: ensured.calendarId, google_event_id: eventId },
+        action: isTransfer ? 'transfer_appointment_event' : 'sync_appointment_event',
+        status: transferCleanupWarning ? 'warning' : 'success',
+        error_message: transferCleanupWarning || null,
+        details: {
+          calendar_id: ensured.calendarId,
+          google_event_id: eventId,
+          ...(isTransfer
+            ? { previous_calendar_id: previousCalId, previous_event_id: oldEventIdToDelete }
+            : {}),
+        },
         actor_user_id: caller.userId,
         actor_email: caller.email || null,
       });
@@ -1812,12 +1983,26 @@ Deno.serve(async (req: Request) => {
 
     const { data: apt } = await adminClient
       .from('appointments')
-      .select('id, professional_id, google_calendar_id, google_event_id')
+      .select('id, branch_id, professional_id, google_calendar_id, google_event_id')
       .eq('id', appointmentId)
       .eq('organization_id', organizationId)
       .maybeSingle();
 
-    if (!apt?.google_event_id || !apt?.google_calendar_id) {
+    if (!apt) {
+      return jsonResponse({ error: 'Agendamento não encontrado nesta organização.' }, 404);
+    }
+
+    const canAccessBranch = await callerCanAccessBranch(
+      adminClient,
+      caller,
+      organizationId,
+      apt.branch_id ? String(apt.branch_id) : null
+    );
+    if (!canAccessBranch) {
+      return jsonResponse({ error: 'Sem permissão para cancelar agendamentos desta filial.' }, 403);
+    }
+
+    if (!apt.google_event_id || !apt.google_calendar_id) {
       return jsonResponse({ success: true, skipped: true });
     }
 

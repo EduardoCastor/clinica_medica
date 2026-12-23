@@ -26,6 +26,9 @@ export interface FetchAvailableSlotsResponse {
   slots: N8nAvailableSlot[];
   mensagem: string;
   error?: string;
+  googleEventsAvailable?: boolean;
+  googleWarning?: string;
+  source?: 'n8n' | 'edge';
 }
 
 export interface TenantN8nConfig {
@@ -121,6 +124,13 @@ async function fetchPublicAvailabilityFromEdge(
       }))
       .filter((s) => Boolean(s.inicio && s.hora));
 
+    const googleEventsAvailable =
+      typeof data?.googleEventsAvailable === 'boolean' ? data.googleEventsAvailable : undefined;
+    const googleWarning =
+      typeof data?.googleWarning === 'string' && data.googleWarning.trim()
+        ? data.googleWarning.trim()
+        : undefined;
+
     return {
       slots,
       mensagem:
@@ -129,6 +139,9 @@ async function fetchPublicAvailabilityFromEdge(
           : slots.length === 0
             ? 'Nenhum horário disponível nesta data'
             : '',
+      ...(googleEventsAvailable !== undefined ? { googleEventsAvailable } : {}),
+      ...(googleWarning ? { googleWarning } : {}),
+      source: 'edge',
     };
   } catch {
     return null;
@@ -225,6 +238,7 @@ export async function fetchAvailableSlots(
     return {
       slots,
       mensagem,
+      source: 'n8n',
     };
   } catch (err) {
     const edgeFallback = await fetchPublicAvailabilityFromEdge(dataSelecionada, tenantConfig);
@@ -290,9 +304,20 @@ export async function submitBookingToN8nAndSupabase(
   const branches = StorageService.getBranches(scopedOrgHint);
   const professionals = StorageService.getProfessionals(scopedOrgHint);
 
-  const targetBranch = branches.find((b) => b.id === input.branchId) || branches[0];
-  const targetProfessional =
-    professionals.find((p) => p.id === input.professionalId) || professionals[0];
+  const targetBranch = branches.find((b) => b.id === input.branchId) || (branches.length === 1 ? branches[0] : undefined);
+  const targetProfessional = input.professionalId
+    ? professionals.find((p) => p.id === input.professionalId)
+    : professionals.length === 1
+      ? professionals[0]
+      : undefined;
+
+  if (!targetProfessional && !isUuid(input.professionalId)) {
+    return {
+      success: false,
+      error: 'Selecione o profissional desejado antes de confirmar o agendamento.',
+    };
+  }
+
   const matchedService =
     (input.serviceId ? services.find((s) => s.id === input.serviceId) : undefined) ||
     services.find((s) => s.name.toLowerCase() === input.tipoAtendimento.toLowerCase()) ||
@@ -539,7 +564,7 @@ export async function submitBookingToN8nAndSupabase(
     endTime: endIso,
     status: 'scheduled',
     appointmentType: 'presencial',
-    isOverbook: true,
+    isOverbook: false,
     notes: `Agendamento online confirmado. Horário selecionado: ${input.data} às ${input.horaFormatada}.`,
     googleCalendarId: n8nGoogleCalendarId,
     googleEventId: n8nGoogleEventId,
@@ -612,14 +637,15 @@ export async function submitBookingToN8nAndSupabase(
               ? input.professionalId
               : undefined;
           if (!resolvedProfId) {
-            const { data: profRow } = await supabase
+            const { data: profRows } = await supabase
               .from('professionals')
               .select('id')
               .eq('organization_id', supaOrgId)
               .eq('is_active', true)
-              .limit(1)
-              .maybeSingle();
-            resolvedProfId = profRow?.id ? String(profRow.id) : undefined;
+              .limit(2);
+            if (profRows && profRows.length === 1) {
+              resolvedProfId = String(profRows[0].id);
+            }
           }
 
           let resolvedSrvId = isUuid(matchedService?.id)

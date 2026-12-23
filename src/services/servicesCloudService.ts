@@ -158,45 +158,44 @@ export function getCompatibleProfessionalsForService(
   professionals: Professional[],
   branchId?: string
 ): Professional[] {
+  const hasExplicitBranch = Boolean(branchId && branchId !== 'all');
   const activeProfs = professionals.filter((p) => {
     if (p.isActive === false) return false;
-    if (branchId && branchId !== 'all' && Array.isArray(p.branchIds) && p.branchIds.length > 0) {
-      return p.branchIds.includes(branchId);
+    if (hasExplicitBranch && Array.isArray(p.branchIds) && p.branchIds.length > 0) {
+      return p.branchIds.includes(branchId!);
     }
     return true;
   });
 
-  const pool = activeProfs.length > 0 ? activeProfs : professionals.filter((p) => p.isActive !== false);
   const linkedIds = Array.isArray(service?.professionalIds)
     ? service!.professionalIds.filter(Boolean)
     : [];
 
   if (linkedIds.length > 0) {
-    const matched = pool.filter((p) => linkedIds.includes(p.id));
-    if (matched.length > 0) return matched;
-    // Se há vínculo configurado mas na filial não há, ainda expõe os profissionais vinculados ativos para não permitir vínculo indevido
-    return professionals.filter((p) => p.isActive !== false && linkedIds.includes(p.id));
+    return activeProfs.filter((p) => linkedIds.includes(p.id));
   }
 
   if (service?.defaultProfessionalId) {
-    const single = pool.filter((p) => p.id === service.defaultProfessionalId);
+    const single = activeProfs.filter((p) => p.id === service.defaultProfessionalId);
     if (single.length > 0) return single;
   }
 
-  return pool;
+  return activeProfs;
 }
 
 /**
  * Regra determinística de seleção automática do profissional ao trocar de procedimento:
  * - Se exatamente 1 profissional habilitado -> seleciona automaticamente;
- * - Se múltiplos habilitados -> mantém o atual caso ainda seja compatível, senão seleciona o padrão ou o primeiro compatível;
- * - Retorna também se o select deve ficar em modo auto-selecionado (1 habilitado).
+ * - Se múltiplos habilitados -> mantém o atual caso ainda seja compatível; caso contrário,
+ *   quando `options.requireExplicitSelection` for true retorna '' para obrigar escolha explícita,
+ *   senão mantém o comportamento legado (defaultProfessionalId ou primeiro compatível).
  */
 export function resolveProfessionalSelectionOnServiceChange(
   service: Service | undefined | null,
   professionals: Professional[],
   currentProfessionalId: string,
-  branchId?: string
+  branchId?: string,
+  options?: { requireExplicitSelection?: boolean }
 ): {
   compatibleProfessionals: Professional[];
   selectedProfessionalId: string;
@@ -210,7 +209,23 @@ export function resolveProfessionalSelectionOnServiceChange(
       isAutoSelectedSingle: true,
     };
   }
-  const keepCurrent = compatible.some((p) => p.id === currentProfessionalId);
+  const keepCurrent = Boolean(
+    currentProfessionalId && compatible.some((p) => p.id === currentProfessionalId)
+  );
+  if (keepCurrent) {
+    return {
+      compatibleProfessionals: compatible,
+      selectedProfessionalId: currentProfessionalId,
+      isAutoSelectedSingle: false,
+    };
+  }
+  if (options?.requireExplicitSelection) {
+    return {
+      compatibleProfessionals: compatible,
+      selectedProfessionalId: '',
+      isAutoSelectedSingle: false,
+    };
+  }
   const preferredDefault =
     service?.defaultProfessionalId && compatible.some((p) => p.id === service.defaultProfessionalId)
       ? service.defaultProfessionalId
@@ -218,7 +233,7 @@ export function resolveProfessionalSelectionOnServiceChange(
 
   return {
     compatibleProfessionals: compatible,
-    selectedProfessionalId: keepCurrent ? currentProfessionalId : preferredDefault,
+    selectedProfessionalId: preferredDefault,
     isAutoSelectedSingle: false,
   };
 }
@@ -240,7 +255,44 @@ function hmToMinutes(hm: string): number {
   return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
 }
 
-function dateToLocalYmdAndMinutes(dt: Date): { ymd: string; dow: number; minutes: number } {
+function dateToLocalYmdAndMinutes(
+  dt: Date,
+  timeZone?: string
+): { ymd: string; dow: number; minutes: number } {
+  if (timeZone) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(dt);
+      const map: Record<string, string> = {};
+      for (const p of parts) map[p.type] = p.value;
+      const dowMap: Record<string, number> = {
+        Sun: 0,
+        Mon: 1,
+        Tue: 2,
+        Wed: 3,
+        Thu: 4,
+        Fri: 5,
+        Sat: 6,
+      };
+      const hour = Number(map.hour) === 24 ? 0 : Number(map.hour || 0);
+      const minute = Number(map.minute || 0);
+      return {
+        ymd: `${map.year}-${map.month}-${map.day}`,
+        dow: dowMap[map.weekday || ''] ?? dt.getDay(),
+        minutes: hour * 60 + minute,
+      };
+    } catch {
+      // fallback seguro para horário local do ambiente se timeZone for inválido
+    }
+  }
   const ymd = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
   return {
     ymd,
@@ -254,7 +306,7 @@ function dateToLocalYmdAndMinutes(dt: Date): { ymd: string; dow: number; minutes
  * - Procedimento ativo (para novos agendamentos) e profissional compatível
  * - Bloqueios / ausências / férias ativos do profissional
  * - Regras de expediente + intervalos configurados (se houver regras cadastradas para o profissional)
- * - Conflito de sobreposição com agendamentos não-cancelados (cancelados NUNCA bloqueiam)
+ * - Conflito de sobreposição com agendamentos não-cancelados (cancelados e reservas expiradas NUNCA bloqueiam)
  */
 export function evaluateLocalSlotAvailability(params: {
   branchId?: string;
@@ -265,12 +317,15 @@ export function evaluateLocalSlotAvailability(params: {
   excludeAppointmentId?: string;
   isOverbook?: boolean;
   isNewAppointment?: boolean;
+  timeZone?: string;
+  nowMs?: number;
   appointments: Appointment[];
   availabilityRules: ProfessionalAvailabilityRule[];
   timeBlocks: ProfessionalTimeBlock[];
 }): SlotEvaluationResult {
   const startMs = new Date(params.startIso).getTime();
   const endMs = new Date(params.endIso).getTime();
+  const nowMs = Number.isFinite(params.nowMs) ? params.nowMs! : Date.now();
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
     return {
       available: false,
@@ -324,8 +379,8 @@ export function evaluateLocalSlotAvailability(params: {
   );
 
   if (profRules.length > 0) {
-    const startLocal = dateToLocalYmdAndMinutes(new Date(startMs));
-    const endLocal = dateToLocalYmdAndMinutes(new Date(endMs));
+    const startLocal = dateToLocalYmdAndMinutes(new Date(startMs), params.timeZone);
+    const endLocal = dateToLocalYmdAndMinutes(new Date(endMs), params.timeZone);
     if (startLocal.ymd !== endLocal.ymd && endLocal.minutes > 0) {
       return {
         available: false,
@@ -356,10 +411,14 @@ export function evaluateLocalSlotAvailability(params: {
     }
   }
 
-  // Conflito de agendamentos ativos (cancelados não bloqueiam)
+  // Conflito de agendamentos ativos (cancelados e reservas expiradas não bloqueiam)
   if (!params.isOverbook) {
     const conflict = params.appointments.find((apt) => {
       if (apt.status === 'cancelled') return false;
+      if (apt.googleSyncStatus === 'pending_reservation' && apt.reservationExpiresAt) {
+        const expMs = new Date(apt.reservationExpiresAt).getTime();
+        if (Number.isFinite(expMs) && expMs < nowMs) return false;
+      }
       if (params.excludeAppointmentId && apt.id === params.excludeAppointmentId) return false;
       if (apt.professionalId !== params.professionalId) return false;
       const aptStart = new Date(apt.startTime).getTime();
@@ -368,14 +427,13 @@ export function evaluateLocalSlotAvailability(params: {
     });
 
     if (conflict) {
-      const startStr = new Date(conflict.startTime).toLocaleTimeString('pt-BR', {
+      const timeFmtOpts: Intl.DateTimeFormatOptions = {
         hour: '2-digit',
         minute: '2-digit',
-      });
-      const endStr = new Date(conflict.endTime).toLocaleTimeString('pt-BR', {
-        hour: '2-digit',
-        minute: '2-digit',
-      });
+        ...(params.timeZone ? { timeZone: params.timeZone } : {}),
+      };
+      const startStr = new Date(conflict.startTime).toLocaleTimeString('pt-BR', timeFmtOpts);
+      const endStr = new Date(conflict.endTime).toLocaleTimeString('pt-BR', timeFmtOpts);
       return {
         available: false,
         code: 'APPOINTMENT_CONFLICT',
@@ -397,6 +455,8 @@ export function buildAvailableSlotSuggestions(params: {
   service?: Service | null;
   durationMinutes: number;
   excludeAppointmentId?: string;
+  timeZone?: string;
+  nowMs?: number;
   appointments: Appointment[];
   availabilityRules: ProfessionalAvailabilityRule[];
   timeBlocks: ProfessionalTimeBlock[];
@@ -404,7 +464,6 @@ export function buildAvailableSlotSuggestions(params: {
 }): Array<{ hora: string; endHm: string; startIso: string; endIso: string }> {
   if (!params.dateYmd || !params.professionalId) return [];
   const duration = Math.max(1, Math.min(720, Math.round(params.durationMinutes || 30)));
-  const step = Math.max(10, Math.min(60, params.stepMinutes || (duration % 15 === 0 ? 15 : 15)));
 
   const [y, m, d] = params.dateYmd.split('-').map(Number);
   if (!y || !m || !d) return [];
@@ -420,19 +479,37 @@ export function buildAvailableSlotSuggestions(params: {
 
   // Se há regras cadastradas para o profissional (em qualquer dia) e nenhuma no dia escolhido -> dia sem expediente
   const hasAnyRuleForProf = params.availabilityRules.some(
-    (r) => r.isActive !== false && r.professionalId === params.professionalId
+    (r) =>
+      r.isActive !== false &&
+      r.professionalId === params.professionalId &&
+      (!r.branchId || !params.branchId || params.branchId === 'all' || r.branchId === params.branchId)
   );
   if (hasAnyRuleForProf && profRules.length === 0) {
     return [];
   }
 
+  const ruleIntervals = profRules
+    .map((r) => Number(r.slotIntervalMinutes))
+    .filter((v) => Number.isFinite(v) && v >= 5 && v <= 120);
+  const derivedRuleStep = ruleIntervals.length > 0 ? Math.min(...ruleIntervals) : undefined;
+  const step = Math.max(5, Math.min(120, params.stepMinutes || derivedRuleStep || 15));
+
+  // Alinhado com a Edge Function google-calendar-sync:
+  // Seg-Sex 08:00-12:00 / 13:00-18:00, Sábado 08:00-12:00, Domingo fechado.
   const windows: Array<{ startMin: number; endMin: number }> =
     profRules.length > 0
       ? profRules.map((r) => ({
           startMin: hmToMinutes(r.startTime),
           endMin: hmToMinutes(r.endTime),
         }))
-      : [{ startMin: 8 * 60, endMin: 18 * 60 }];
+      : dow === 0
+        ? []
+        : dow === 6
+          ? [{ startMin: 8 * 60, endMin: 12 * 60 }]
+          : [
+              { startMin: 8 * 60, endMin: 12 * 60 },
+              { startMin: 13 * 60, endMin: 18 * 60 },
+            ];
 
   const suggestions: Array<{ hora: string; endHm: string; startIso: string; endIso: string }> = [];
   const seenHm = new Set<string>();
@@ -457,6 +534,8 @@ export function buildAvailableSlotSuggestions(params: {
         excludeAppointmentId: params.excludeAppointmentId,
         isOverbook: false,
         isNewAppointment: true,
+        timeZone: params.timeZone,
+        nowMs: params.nowMs,
         appointments: params.appointments,
         availabilityRules: params.availabilityRules,
         timeBlocks: params.timeBlocks,
@@ -980,6 +1059,10 @@ export const ServicesCloudService = {
           endTime: String(r.end_time || '18:00').slice(0, 5),
           breakStartTime: r.break_start_time ? String(r.break_start_time).slice(0, 5) : null,
           breakEndTime: r.break_end_time ? String(r.break_end_time).slice(0, 5) : null,
+          slotIntervalMinutes:
+            r.slot_interval_minutes != null && Number.isFinite(Number(r.slot_interval_minutes))
+              ? Number(r.slot_interval_minutes)
+              : undefined,
           isActive: r.is_active !== false,
           createdAt: r.created_at ? String(r.created_at) : undefined,
           updatedAt: r.updated_at ? String(r.updated_at) : undefined,
@@ -1028,6 +1111,7 @@ export const ServicesCloudService = {
     endTime: string;
     breakStartTime?: string | null;
     breakEndTime?: string | null;
+    slotIntervalMinutes?: number | null;
     isActive?: boolean;
   }): Promise<{ success: boolean; error?: string }> => {
     const supabase = getSupabase();
@@ -1058,7 +1142,7 @@ export const ServicesCloudService = {
       const orgId = await resolveOrgUuid(input.organizationId);
       if (!orgId) return { success: false, error: 'Organização não encontrada.' };
 
-      const payload = {
+      const payload: Record<string, unknown> = {
         organization_id: orgId,
         branch_id: isServiceUuid(input.branchId) ? input.branchId : null,
         professional_id: input.professionalId,
@@ -1069,6 +1153,14 @@ export const ServicesCloudService = {
         break_end_time: input.breakEndTime || null,
         is_active: input.isActive !== false,
       };
+      if (
+        input.slotIntervalMinutes != null &&
+        Number.isFinite(Number(input.slotIntervalMinutes)) &&
+        Number(input.slotIntervalMinutes) >= 5 &&
+        Number(input.slotIntervalMinutes) <= 120
+      ) {
+        payload.slot_interval_minutes = Math.round(Number(input.slotIntervalMinutes));
+      }
 
       const { error } = isServiceUuid(input.id)
         ? await supabase
@@ -1156,6 +1248,109 @@ export const ServicesCloudService = {
       return { success: false, error: translateSchedulingErrorMessage(error.message, error.code) };
     }
     return { success: true };
+  },
+
+  fetchActiveProfessionalsFromCloud: async (params?: {
+    organizationId?: string;
+  }): Promise<{ professionals: Professional[]; error?: string }> => {
+    const supabase = getSupabase();
+    if (!supabase) {
+      return {
+        professionals: StorageService.getProfessionals(params?.organizationId).filter(
+          (p) => p.isActive !== false
+        ),
+      };
+    }
+
+    try {
+      const orgId = await resolveOrgUuid(params?.organizationId);
+      if (!orgId) {
+        return { professionals: [], error: 'Organização ativa não identificada.' };
+      }
+
+      const [profsRes, profBranchesRes, profSpecsRes] = await Promise.all([
+        supabase
+          .from('professionals')
+          .select('*')
+          .eq('organization_id', orgId)
+          .eq('is_active', true)
+          .order('full_name', { ascending: true }),
+        supabase
+          .from('professional_branches')
+          .select('professional_id, branch_id')
+          .eq('organization_id', orgId),
+        supabase
+          .from('professional_specialties')
+          .select('professional_id, specialty_id')
+          .eq('organization_id', orgId),
+      ]);
+
+      if (profsRes.error) {
+        return {
+          professionals: [],
+          error: translateSchedulingErrorMessage(profsRes.error.message, profsRes.error.code),
+        };
+      }
+
+      const branchesByProf = new Map<string, string[]>();
+      for (const row of (profBranchesRes.data || []) as Array<Record<string, unknown>>) {
+        const pId = String(row.professional_id || '');
+        const bId = String(row.branch_id || '');
+        if (!pId || !bId) continue;
+        const list = branchesByProf.get(pId) || [];
+        if (!list.includes(bId)) list.push(bId);
+        branchesByProf.set(pId, list);
+      }
+
+      const specsByProf = new Map<string, string[]>();
+      for (const row of (profSpecsRes.data || []) as Array<Record<string, unknown>>) {
+        const pId = String(row.professional_id || '');
+        const sId = String(row.specialty_id || '');
+        if (!pId || !sId) continue;
+        const list = specsByProf.get(pId) || [];
+        if (!list.includes(sId)) list.push(sId);
+        specsByProf.set(pId, list);
+      }
+
+      const cachedSpecMap = new Map(
+        StorageService.getSpecialties(orgId).map((sp) => [sp.id, sp.name])
+      );
+
+      const mapped: Professional[] = ((profsRes.data || []) as Array<Record<string, unknown>>).map(
+        (p) => {
+          const pId = String(p.id);
+          const legacySpecId = p.specialty_id ? String(p.specialty_id) : '';
+          const linkedSpecs = specsByProf.get(pId) || [];
+          const specialtyIds =
+            linkedSpecs.length > 0 ? linkedSpecs : legacySpecId ? [legacySpecId] : [];
+          return {
+            id: pId,
+            organizationId: String(p.organization_id || orgId),
+            userProfileId: p.user_profile_id ? String(p.user_profile_id) : undefined,
+            fullName: String(p.full_name || ''),
+            councilNumber: String(p.council_number || ''),
+            specialtyId: specialtyIds[0] || legacySpecId,
+            specialtyIds,
+            specialtyNames: specialtyIds.map((id) => cachedSpecMap.get(id) || '').filter(Boolean),
+            branchIds: branchesByProf.get(pId) || [],
+            phone: String(p.phone || ''),
+            email: String(p.email || ''),
+            bio: String(p.bio || ''),
+            color: String(p.color || '#0284c7'),
+            isActive: p.is_active !== false,
+            createdAt: p.created_at ? String(p.created_at) : undefined,
+            updatedAt: p.updated_at ? String(p.updated_at) : undefined,
+          };
+        }
+      );
+
+      return { professionals: mapped };
+    } catch (err) {
+      return {
+        professionals: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   },
 
   checkAvailabilityViaRpc: async (params: {

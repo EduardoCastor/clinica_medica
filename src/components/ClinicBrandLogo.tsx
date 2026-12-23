@@ -88,14 +88,19 @@ export const ClinicBrandLogo: React.FC<
         ? 'border-white/15 bg-white/95'
         : 'border-slate-200 bg-white';
 
+    const isNewtonPrintHeaderBoost =
+      variant === 'print' && isNewtonMureb && isOfficialNavy && isRectLogo && hideText && shape === 'rectangular';
+
     const imgSizeClasses =
       hideText
         ? isRectLogo && shape === 'rectangular'
-          ? size === 'lg'
-            ? 'h-16 max-w-[220px]'
-            : size === 'sm'
-              ? 'h-12 max-w-[175px]'
-              : 'h-14 max-w-[200px]'
+          ? isNewtonPrintHeaderBoost
+            ? 'h-[78px] max-w-[160px] print:h-[21.5mm] print:max-w-[38mm]'
+            : size === 'lg'
+              ? 'h-16 max-w-[220px]'
+              : size === 'sm'
+                ? 'h-12 max-w-[175px]'
+                : 'h-14 max-w-[200px]'
           : size === 'lg'
             ? 'w-12 h-12'
             : size === 'sm'

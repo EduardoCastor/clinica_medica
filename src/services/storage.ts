@@ -5395,8 +5395,8 @@ export const StorageService = {
     const services = StorageService.getServices(resolvedInputOrgId);
     const rooms = StorageService.getRooms(resolvedInputOrgId);
 
-    const targetBranch = branches.find((b) => b.id === input.branchId) || branches[0];
-    const targetProf = professionals.find((p) => p.id === input.professionalId) || professionals[0];
+    const targetBranch = branches.find((b) => b.id === input.branchId) || (branches.length === 1 ? branches[0] : undefined);
+    const targetProf = professionals.find((p) => p.id === input.professionalId);
     const targetService = services.find((s) => s.id === input.serviceId) || services[0];
     const targetRoom = rooms.find((r) => r.id === input.roomId) || rooms[0];
 
@@ -5489,22 +5489,12 @@ export const StorageService = {
         };
       }
 
-      // Resolver profissional real no Supabase respeitando a escolha do formulário
-      let supaProfId = isUuid(input.professionalId) ? input.professionalId : undefined;
-      if (!supaProfId) {
-        const { data: profRow } = await supabase
-          .from('professionals')
-          .select('id')
-          .eq('organization_id', supaOrgId)
-          .limit(1)
-          .maybeSingle();
-        supaProfId = profRow?.id ? String(profRow.id) : undefined;
-      }
-
+      // Resolver profissional real no Supabase respeitando a escolha explícita do formulário
+      const supaProfId = isUuid(input.professionalId) ? input.professionalId : undefined;
       if (!supaProfId) {
         return {
           success: false,
-          message: 'Nenhum profissional cadastrado no Supabase para esta organização.',
+          message: 'Selecione o profissional responsável antes de salvar o agendamento.',
         };
       }
 
@@ -5589,8 +5579,15 @@ export const StorageService = {
                 'Horário indisponível para este profissional conforme regras da agenda.',
             };
           }
+        } else if (rpcErr && rpcErr.code !== '42883') {
+          return {
+            success: false,
+            message:
+              rpcErr.message ||
+              'Não foi possível validar a disponibilidade do profissional no servidor. Tente novamente.',
+          };
         } else if (!input.isOverbook) {
-          // Fallback direto caso RPC ainda não esteja publicada
+          // Fallback direto apenas caso a RPC ainda não exista no ambiente (42883)
           let conflictQuery = supabase
             .from('appointments')
             .select('id, start_time, end_time')
@@ -5701,6 +5698,11 @@ export const StorageService = {
       };
 
       let savedAptId = input.existingAppointmentId || '';
+      let resolvedSnapshotProfName = snapshotProfName;
+      let resolvedSnapshotServiceName = snapshotServiceName;
+      let resolvedSnapshotDuration = snapshotDurationMinutes;
+      let resolvedSnapshotPrice = snapshotServicePrice;
+
       if (isUuid(input.existingAppointmentId)) {
         const { data: updatedApt, error: updErr } = await supabase
           .from('appointments')
@@ -5729,6 +5731,18 @@ export const StorageService = {
           };
         }
         savedAptId = String(updatedApt.id);
+        if (updatedApt.professional_name_snapshot) {
+          resolvedSnapshotProfName = String(updatedApt.professional_name_snapshot);
+        }
+        if (updatedApt.service_name_snapshot) {
+          resolvedSnapshotServiceName = String(updatedApt.service_name_snapshot);
+        }
+        if (updatedApt.service_duration_minutes_snapshot != null) {
+          resolvedSnapshotDuration = Number(updatedApt.service_duration_minutes_snapshot);
+        }
+        if (updatedApt.service_price_snapshot != null) {
+          resolvedSnapshotPrice = Number(updatedApt.service_price_snapshot);
+        }
       } else {
         const { data: insertedApt, error: insErr } = await supabase
           .from('appointments')
@@ -5771,13 +5785,13 @@ export const StorageService = {
         patientName: resolvedPatient.fullName,
         patientPhone: resolvedPatient.whatsapp || resolvedPatient.phone,
         professionalId: supaProfId,
-        professionalName: snapshotProfName,
-        professionalNameSnapshot: snapshotProfName,
+        professionalName: resolvedSnapshotProfName,
+        professionalNameSnapshot: resolvedSnapshotProfName,
         serviceId: supaServiceId,
-        serviceName: snapshotServiceName,
-        serviceNameSnapshot: snapshotServiceName,
-        serviceDurationMinutesSnapshot: snapshotDurationMinutes,
-        servicePriceSnapshot: snapshotServicePrice ?? undefined,
+        serviceName: resolvedSnapshotServiceName,
+        serviceNameSnapshot: resolvedSnapshotServiceName,
+        serviceDurationMinutesSnapshot: resolvedSnapshotDuration,
+        servicePriceSnapshot: resolvedSnapshotPrice ?? undefined,
         roomId: supaRoomId,
         roomName: input.roomName || targetRoom?.name || 'Consultório 01',
         startTime: input.startTime,

@@ -483,6 +483,9 @@ export const TeamManagement: React.FC = () => {
           } else if (gSync.error) {
             googleAutoMsg = ` (Aviso Google Agenda: ${gSync.error})`;
           }
+        } else if (!googleIntegrationInfo) {
+          googleAutoMsg =
+            ' (Verifique a sincronização da subagenda individual em Integrações → Google Agenda.)';
         }
 
         await loadTeamData();

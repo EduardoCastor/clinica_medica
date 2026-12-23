@@ -615,6 +615,7 @@ export interface Appointment {
     | 'cancelled_external';
   googleSyncError?: string;
   googleSyncedAt?: string;
+  reservationExpiresAt?: string;
   bookingOrigin?: string;
   createdAt: string;
 }
