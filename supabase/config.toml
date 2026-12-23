@@ -21,3 +21,6 @@ verify_jwt = false
 [functions.google-calendar-sync]
 verify_jwt = false
 
+[functions.nexclin-contact-email]
+verify_jwt = false
+

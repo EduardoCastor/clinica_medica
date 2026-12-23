@@ -30,6 +30,8 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { NexClinBrandLogo } from '../../components/NexClinBrandLogo';
 import { APP_BRAND } from '../../config/appConfig';
+import { InstitutionalContactForm } from '../../components/InstitutionalContactForm';
+import { InstitutionalContactReason } from '../../services/contactEmailService';
 import doctorConsultationPhoto from '../../assets/images/nexclin_doctor_consultation_1798034996415.jpg';
 import multiprofessionalTeamPhoto from '../../assets/images/nexclin_multiprofessional_team_1798034996442.jpg';
 
@@ -52,14 +54,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [teamImgFailed, setTeamImgFailed] = useState(false);
 
-  // Estado do formulário real de contato / solicitação de demonstração (mailto estruturado)
-  const [demoName, setDemoName] = useState('');
-  const [demoClinic, setDemoClinic] = useState('');
-  const [demoEmail, setDemoEmail] = useState('');
-  const [demoPhone, setDemoPhone] = useState('');
-  const [demoMessage, setDemoMessage] = useState('');
-  const [demoError, setDemoError] = useState<string | null>(null);
-  const [demoPreparedMailto, setDemoPreparedMailto] = useState<string | null>(null);
+  // Estado do modal interno de solicitação de demonstração e suporte
+  const [isContactModalOpen, setIsContactModalOpen] = useState(false);
+  const [contactModalReason, setContactModalReason] =
+    useState<InstitutionalContactReason>('demo');
+
+  const openContactModal = (reason: InstitutionalContactReason = 'demo') => {
+    setContactModalReason(reason);
+    setIsContactModalOpen(true);
+  };
 
   const loadPlansStrict = useCallback(async () => {
     setIsLoadingPlans(true);
@@ -184,43 +187,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     } finally {
       setIsSubmittingSignup(false);
     }
-  };
-
-  const handlePrepareDemoRequest = (e: React.FormEvent) => {
-    e.preventDefault();
-    setDemoError(null);
-    const trimmedName = demoName.trim();
-    const trimmedClinic = demoClinic.trim();
-    const trimmedEmail = demoEmail.trim();
-    const trimmedPhone = demoPhone.trim();
-
-    if (trimmedName.length < 3 || trimmedClinic.length < 2) {
-      setDemoError('Informe seu nome completo e o nome da clínica.');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      setDemoError('Informe um e-mail comercial válido.');
-      return;
-    }
-    if (trimmedPhone.replace(/\D/g, '').length < 10) {
-      setDemoError('Informe um telefone ou WhatsApp com DDD.');
-      return;
-    }
-
-    const subject = `Solicitação de demonstração NexClin — ${trimmedClinic}`;
-    const bodyLines = [
-      `Nome: ${trimmedName}`,
-      `Clínica: ${trimmedClinic}`,
-      `E-mail: ${trimmedEmail}`,
-      `Telefone / WhatsApp: ${trimmedPhone}`,
-      demoMessage.trim() ? `\nMensagem:\n${demoMessage.trim()}` : '',
-    ].filter(Boolean);
-
-    const mailtoUrl = `mailto:${APP_BRAND.supportEmail}?subject=${encodeURIComponent(
-      subject
-    )}&body=${encodeURIComponent(bodyLines.join('\n'))}`;
-
-    setDemoPreparedMailto(mailtoUrl);
   };
 
   const capabilities = [
@@ -421,12 +387,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <span>Começar Teste Grátis de 10 Dias</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
-                <a
-                  href="#contato"
+                <button
+                  type="button"
+                  onClick={() => openContactModal('demo')}
                   className="px-6 py-3 text-xs font-semibold text-slate-800 hover:text-slate-950 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl transition-colors text-center whitespace-nowrap shrink-0"
                 >
                   Solicitar demonstração
-                </a>
+                </button>
               </div>
             </div>
 
@@ -935,17 +902,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Solicite uma demonstração ou fale com nossa equipe
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Quer avaliar o NexClin para sua clínica ou rede com múltiplas unidades? Preencha os dados para preparar uma solicitação direta ao nosso atendimento, ou inicie imediatamente seu teste gratuito de 10 dias.
+              Conheça como o NexClin pode ajudar sua clínica a organizar atendimentos, profissionais, pacientes e processos de gestão em uma plataforma integrada.
             </p>
             <div className="space-y-3 pt-2 text-xs text-slate-700">
               <div className="flex items-center gap-2.5">
                 <Mail className="w-4 h-4 text-sky-700 shrink-0" />
-                <a
-                  href={`mailto:${APP_BRAND.supportEmail}`}
+                <button
+                  type="button"
+                  onClick={() => openContactModal('support')}
                   className="font-semibold hover:text-sky-700 transition-colors"
                 >
-                  {APP_BRAND.supportEmail}
-                </a>
+                  Fale com o suporte
+                </button>
               </div>
               <div className="pt-2">
                 <button
@@ -961,137 +929,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
 
           <div className="lg:col-span-7">
-            <form
-              onSubmit={handlePrepareDemoRequest}
-              className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 text-xs"
-            >
-              {demoError && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  <span>{demoError}</span>
-                </div>
-              )}
-
-              {demoPreparedMailto && (
-                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-2.5">
-                  <div className="flex items-center gap-2 font-bold">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Solicitação pronta para envio</span>
-                  </div>
-                  <p className="leading-relaxed">
-                    Clique no botão abaixo para abrir seu aplicativo de e-mail com os dados preenchidos e enviar para{' '}
-                    <strong>{APP_BRAND.supportEmail}</strong>.
-                  </p>
-                  <a
-                    href={demoPreparedMailto}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>Abrir E-mail e Enviar</span>
-                  </a>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label htmlFor="demo-name" className="block font-semibold text-slate-700 mb-1">
-                    Seu Nome *
-                  </label>
-                  <input
-                    id="demo-name"
-                    type="text"
-                    required
-                    value={demoName}
-                    onChange={(e) => {
-                      setDemoName(e.target.value);
-                      setDemoPreparedMailto(null);
-                    }}
-                    placeholder="Nome completo"
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="demo-clinic" className="block font-semibold text-slate-700 mb-1">
-                    Nome da Clínica *
-                  </label>
-                  <input
-                    id="demo-clinic"
-                    type="text"
-                    required
-                    value={demoClinic}
-                    onChange={(e) => {
-                      setDemoClinic(e.target.value);
-                      setDemoPreparedMailto(null);
-                    }}
-                    placeholder="Ex: Clínica Vida Saudável"
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label htmlFor="demo-email" className="block font-semibold text-slate-700 mb-1">
-                    E-mail Comercial *
-                  </label>
-                  <input
-                    id="demo-email"
-                    type="email"
-                    required
-                    value={demoEmail}
-                    onChange={(e) => {
-                      setDemoEmail(e.target.value);
-                      setDemoPreparedMailto(null);
-                    }}
-                    placeholder="contato@suaclinica.com.br"
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="demo-phone" className="block font-semibold text-slate-700 mb-1">
-                    WhatsApp / Telefone *
-                  </label>
-                  <input
-                    id="demo-phone"
-                    type="tel"
-                    required
-                    value={demoPhone}
-                    onChange={(e) => {
-                      setDemoPhone(e.target.value);
-                      setDemoPreparedMailto(null);
-                    }}
-                    placeholder="(11) 98765-4321"
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600 font-mono"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="demo-msg" className="block font-semibold text-slate-700 mb-1">
-                  Número de profissionais ou observações (opcional)
-                </label>
-                <textarea
-                  id="demo-msg"
-                  rows={3}
-                  value={demoMessage}
-                  onChange={(e) => {
-                    setDemoMessage(e.target.value);
-                    setDemoPreparedMailto(null);
-                  }}
-                  placeholder="Conte brevemente sobre sua operação (unidades, especialidades, agenda atual)."
-                  className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
-                />
-              </div>
-
-              <div className="flex justify-end pt-1">
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 text-xs font-bold text-white bg-sky-700 hover:bg-sky-800 rounded-xl transition-colors"
-                >
-                  Preparar Solicitação de Demonstração
-                </button>
-              </div>
-            </form>
+            <div className="bg-white rounded-2xl border border-slate-200 p-6">
+              <InstitutionalContactForm idPrefix="inline-contact" initialReason="demo" />
+            </div>
           </div>
         </div>
       </section>
@@ -1143,12 +983,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {APP_BRAND.adminName}
             </button>
             <span aria-hidden="true">·</span>
-            <a
-              href={`mailto:${APP_BRAND.supportEmail}`}
+            <button
+              type="button"
+              onClick={() => openContactModal('support')}
               className="hover:text-white transition-colors whitespace-nowrap"
             >
-              {APP_BRAND.supportEmail}
-            </a>
+              Fale com o suporte
+            </button>
             <span aria-hidden="true">·</span>
             <span>Conformidade LGPD & CFM</span>
           </div>
@@ -1377,6 +1218,49 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Interno de Solicitação de Demonstração e Suporte */}
+      {isContactModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="nexclin-contact-modal-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-5 my-6">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
+              <div className="space-y-1">
+                <h3
+                  id="nexclin-contact-modal-title"
+                  className="text-base font-bold text-slate-900"
+                >
+                  {contactModalReason === 'support'
+                    ? 'Fale com o suporte do NexClin'
+                    : 'Solicite uma demonstração do NexClin'}
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Conheça como o NexClin pode ajudar sua clínica a organizar atendimentos, profissionais, pacientes e processos de gestão em uma plataforma integrada.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsContactModalOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0"
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <InstitutionalContactForm
+              idPrefix="modal-contact"
+              initialReason={contactModalReason}
+              showCancelButton
+              onCancel={() => setIsContactModalOpen(false)}
+            />
           </div>
         </div>
       )}

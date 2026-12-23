@@ -36,6 +36,7 @@ export const APP_BRAND = {
     'NexClin — A nova maneira de fazer gestão de Clínicas Médicas. Plataforma SaaS multi-tenant e multiunidade para agenda, prontuário eletrônico CFM, WhatsApp, financeiro e site white-label.',
   noReplyEmail: 'nao-responda@nexclin.com.br',
   supportEmail: 'suporte@nexclin.com.br',
+  contactEmail: 'contato@nexclin.com.br',
 } as const;
 
 const siteUrl = normalizeOrigin(metaEnv?.VITE_SITE_URL, DEFAULT_SITE_URL);
