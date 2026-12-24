@@ -316,6 +316,7 @@ export interface Clinic {
   megaapiInstanceUrl?: string;
   megaapiInstanceKey?: string;
   megaapiToken?: string;
+  autoSelectProfessional?: boolean;
   createdAt: string;
 }
 

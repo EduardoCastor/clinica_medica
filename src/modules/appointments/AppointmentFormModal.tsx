@@ -120,12 +120,19 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   const [n8nSlots, setN8nSlots] = useState<N8nAvailableSlot[]>([]);
   const [externalSlotsLoaded, setExternalSlotsLoaded] = useState(false);
   const [googleWarning, setGoogleWarning] = useState('');
+  const [requiresConfirmation, setRequiresConfirmation] = useState(false);
+  const [availabilityCode, setAvailabilityCode] = useState('');
+  const [autoSelectedInfo, setAutoSelectedInfo] = useState<{ id: string; fullName: string } | null>(
+    null
+  );
   const [selectedN8nInicio, setSelectedN8nInicio] = useState<string>('');
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsInfo, setSlotsInfo] = useState<string>('');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+
+  const autoSelectEnabled = Boolean(clinic.autoSelectProfessional);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -179,7 +186,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
         latestProfs,
         preselectedProfessionalId || '',
         defaultBranch,
-        { requireExplicitSelection: true }
+        { requireExplicitSelection: true, autoSelectEnabled: false }
       );
       const preselectedIsActive =
         preselectedPatientId && latestPatients.some((p) => p.id === preselectedPatientId);
@@ -192,7 +199,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
         preselectedProfessionalId &&
           profResolution.compatibleProfessionals.some((p) => p.id === preselectedProfessionalId)
           ? preselectedProfessionalId
-          : profResolution.selectedProfessionalId
+          : ''
       );
       setRoomId(rooms[0]?.id || '');
       setDate(defaultDate || getLocalTodayIso());
@@ -211,6 +218,9 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     setSelectedN8nInicio('');
     setExternalSlotsLoaded(false);
     setGoogleWarning('');
+    setRequiresConfirmation(false);
+    setAvailabilityCode('');
+    setAutoSelectedInfo(null);
 
     Promise.all([
       ClinicalCloudService.fetchPatientsFromCloud(defaultBranch, {
@@ -264,12 +274,10 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                 freshProfs,
                 preselectedProfessionalId || '',
                 defaultBranch,
-                { requireExplicitSelection: true }
+                { requireExplicitSelection: true, autoSelectEnabled: false }
               );
               setProfessionalId((prevP) =>
-                prevP && profRes.compatibleProfessionals.some((p) => p.id === prevP)
-                  ? prevP
-                  : profRes.selectedProfessionalId
+                prevP && profRes.compatibleProfessionals.some((p) => p.id === prevP) ? prevP : ''
               );
               return kept.id;
             }
@@ -282,12 +290,10 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
           freshProfs,
           preselectedProfessionalId || '',
           defaultBranch,
-          { requireExplicitSelection: true }
+          { requireExplicitSelection: true, autoSelectEnabled: false }
         );
         setProfessionalId((prevP) =>
-          prevP && profRes.compatibleProfessionals.some((p) => p.id === prevP)
-            ? prevP
-            : profRes.selectedProfessionalId
+          prevP && profRes.compatibleProfessionals.some((p) => p.id === prevP) ? prevP : ''
         );
       }
 
@@ -339,7 +345,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     [allServices, serviceId]
   );
 
-  // Profissionais compatíveis com o procedimento + filial
+  // Profissionais compatíveis com o procedimento + filial (sem seleção automática silenciosa)
   const professionalMatch = useMemo(
     () =>
       resolveProfessionalSelectionOnServiceChange(
@@ -347,13 +353,15 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
         professionals,
         professionalId,
         branchId,
-        { requireExplicitSelection: true }
+        { requireExplicitSelection: true, autoSelectEnabled: false }
       ),
     [selectedService, professionals, professionalId, branchId]
   );
 
   const compatibleProfessionals = professionalMatch.compatibleProfessionals;
-  const isSingleCompatibleProf = professionalMatch.isAutoSelectedSingle;
+  const isAutoSelectedCurrent = Boolean(
+    autoSelectedInfo && professionalId && autoSelectedInfo.id === professionalId
+  );
 
   const visibleSpecialties = useMemo(
     () =>
@@ -379,19 +387,34 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     });
   }, [compatibleProfessionals, specialtyFilter, existingAppointment]);
 
+  const invalidateAvailability = () => {
+    setN8nSlots([]);
+    setSelectedN8nInicio('');
+    setExternalSlotsLoaded(false);
+    setGoogleWarning('');
+    setRequiresConfirmation(false);
+    setAvailabilityCode('');
+    setSlotsInfo('');
+  };
+
   const handleSelectSpecialtyFilter = (nextSpecId: string) => {
     setSpecialtyFilter(nextSpecId);
+    invalidateAvailability();
+    setAutoSelectedInfo(null);
     if (nextSpecId === 'all') return;
     const matching = compatibleProfessionals.filter((p) =>
       getProfessionalSpecialtyIds(p).includes(nextSpecId)
     );
+    // Nunca seleciona automaticamente o primeiro profissional ao trocar de especialidade
     if (!matching.some((p) => p.id === professionalId)) {
-      setProfessionalId(matching[0]?.id || '');
+      setProfessionalId('');
     }
   };
 
   const handleSelectService = (nextServiceId: string) => {
     setServiceId(nextServiceId);
+    invalidateAvailability();
+    setAutoSelectedInfo(null);
     const srv = allServices.find((s) => s.id === nextServiceId);
     if (srv) {
       setDurationMinutes(srv.durationMinutes);
@@ -400,21 +423,17 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
         professionals,
         professionalId,
         branchId,
-        { requireExplicitSelection: true }
+        { requireExplicitSelection: true, autoSelectEnabled: false }
       );
       if (specialtyFilter !== 'all') {
         const matching = profRes.compatibleProfessionals.filter((p) =>
           getProfessionalSpecialtyIds(p).includes(specialtyFilter)
         );
-        setProfessionalId(
-          matching.some((p) => p.id === professionalId)
-            ? professionalId
-            : matching.length === 1
-              ? matching[0].id
-              : ''
-        );
-      } else {
-        setProfessionalId(profRes.selectedProfessionalId);
+        if (!matching.some((p) => p.id === professionalId)) {
+          setProfessionalId('');
+        }
+      } else if (!profRes.compatibleProfessionals.some((p) => p.id === professionalId)) {
+        setProfessionalId('');
       }
     }
   };
@@ -497,6 +516,8 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     setSlotsLoading(true);
     setSlotsInfo('');
     setGoogleWarning('');
+    setRequiresConfirmation(false);
+    setAvailabilityCode('');
     setExternalSlotsLoaded(false);
     try {
       const [aptRes, schedRes] = await Promise.all([
@@ -511,9 +532,12 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       setAvailabilityRules(schedRes.rules);
       setTimeBlocks(schedRes.blocks);
 
-      if (!professionalId) {
+      // Modo manual (padrão): exige escolha explícita e NÃO consulta agendas de outros profissionais
+      if (!professionalId && !autoSelectEnabled) {
         setN8nSlots([]);
-        setSlotsInfo('Selecione o profissional responsável para consultar os horários disponíveis.');
+        setSlotsInfo(
+          'Selecione manualmente o profissional responsável para consultar os horários disponíveis.'
+        );
         return;
       }
 
@@ -523,23 +547,59 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
           tenantSlug: organization.slug,
           organizationId: organization.id,
           branchId,
-          professionalId,
+          professionalId: professionalId || undefined,
+          specialtyId: specialtyFilter !== 'all' ? specialtyFilter : undefined,
           serviceId,
           durationMinutes,
           timezone: organization.timezone,
-          preferEdge: !clinic.n8nWebhookDisponibilidade,
+          // Na seleção automática ou quando não há webhook customizado, prioriza Edge Function (validação dupla real)
+          preferEdge: !professionalId || !clinic.n8nWebhookDisponibilidade,
         });
-        setN8nSlots(res.slots);
+
+        setAvailabilityCode(res.code || '');
+
+        if (res.autoSelected && res.selectedProfessional?.id && !professionalId) {
+          setAutoSelectedInfo({
+            id: res.selectedProfessional.id,
+            fullName: res.selectedProfessional.fullName,
+          });
+          setProfessionalId(res.selectedProfessional.id);
+        }
+
+        const needsConfirm = Boolean(
+          res.requiresConfirmation ||
+            res.code === 'GOOGLE_DISCONNECTED' ||
+            res.code === 'GOOGLE_CALENDAR_NOT_LINKED' ||
+            res.code === 'GOOGLE_UNAVAILABLE'
+        );
+        setRequiresConfirmation(needsConfirm);
+        setN8nSlots(needsConfirm ? [] : res.slots);
+
         if (res.googleWarning) {
           setGoogleWarning(res.googleWarning);
+        } else if (needsConfirm) {
+          setGoogleWarning(
+            res.mensagem ||
+              'Não foi possível validar o Google Agenda deste profissional agora. A agenda deverá aguardar confirmação.'
+          );
         }
-        const trustedExternal = Boolean((res.source === 'edge' || res.source === 'n8n') && !res.error);
+
+        const trustedExternal = Boolean(
+          (res.source === 'edge' || res.source === 'n8n') && !res.error && !needsConfirm
+        );
         setExternalSlotsLoaded(trustedExternal);
-        if (res.slots.length === 0 && res.mensagem) {
+
+        if (res.code === 'NO_SCHEDULE_CONFIGURED') {
+          setSlotsInfo('Profissional sem agenda aberta para o período desejado.');
+        } else if (res.slots.length === 0 && res.mensagem) {
           setSlotsInfo(res.mensagem);
         }
       } else {
         setN8nSlots([]);
+        setRequiresConfirmation(true);
+        setGoogleWarning(
+          'Integração Google Agenda indisponível neste ambiente. A agenda deverá aguardar confirmação.'
+        );
       }
     } finally {
       setSlotsLoading(false);
@@ -550,7 +610,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     if (isOpen && date) {
       void loadSlots(date);
     }
-  }, [isOpen, date, branchId, professionalId, serviceId, durationMinutes]);
+  }, [isOpen, date, branchId, professionalId, specialtyFilter, serviceId, durationMinutes, autoSelectEnabled]);
 
   if (!isOpen) return null;
 
@@ -596,6 +656,8 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
     }
 
     const room = rooms.find((r) => r.id === roomId);
+    const effectiveStatus: AppointmentStatus =
+      requiresConfirmation && status === 'confirmed' ? 'scheduled' : status;
     setIsSubmitting(true);
 
     const res = await StorageService.createAppointmentInCloud({
@@ -620,14 +682,14 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       roomName: room?.name,
       startTime: computedWindow.startIso,
       endTime: computedWindow.endIso,
-      status,
+      status: effectiveStatus,
       appointmentType,
       notes,
       isOverbook,
       dateYmd: date,
       horaFormatada: time,
       n8nInicio: selectedN8nInicio || computedWindow.startIso,
-      sendToN8n: Boolean(sendToN8n && !existingAppointment),
+      sendToN8n: Boolean(sendToN8n && !existingAppointment && !requiresConfirmation),
     });
 
     setIsSubmitting(false);
@@ -637,37 +699,31 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       return;
     }
 
-    onSaveSuccess(res.googleSyncWarning);
+    const finalWarning =
+      res.googleSyncWarning ||
+      (requiresConfirmation
+        ? 'Agendamento registrado, mas a agenda deverá aguardar confirmação (Google Agenda não validado).'
+        : undefined);
+    onSaveSuccess(finalWarning);
     onClose();
   };
 
   const matchedBranchRooms = rooms.filter((r) => r.branchId === branchId);
   const branchRooms = matchedBranchRooms.length > 0 ? matchedBranchRooms : rooms;
 
-  const displayedSlots = !professionalId
-    ? []
-    : externalSlotsLoaded
-      ? n8nSlots.length === 0
+  // Fail-closed: nunca exibe slots locais como confirmados se Google falhar ou se não houver agenda aberta
+  const displayedSlots =
+    !professionalId ||
+    requiresConfirmation ||
+    availabilityCode === 'NO_SCHEDULE_CONFIGURED' ||
+    !externalSlotsLoaded
+      ? []
+      : n8nSlots.length === 0
         ? []
         : localSlotSuggestions.length > 0
           ? localSlotSuggestions.filter((localSlot) =>
               n8nSlots.some((ext) => ext.hora === localSlot.hora)
             )
-          : n8nSlots.map((s) => {
-              const calc = calculateEndTimeFromStart(date, s.hora, durationMinutes);
-              return {
-                hora: s.hora,
-                endHm: calc.endHm,
-                startIso: s.inicio,
-                endIso: calc.endIso,
-              };
-            })
-      : n8nSlots.length > 0 && localSlotSuggestions.length > 0
-        ? localSlotSuggestions.filter((localSlot) =>
-            n8nSlots.some((ext) => ext.hora === localSlot.hora)
-          )
-        : localSlotSuggestions.length > 0
-          ? localSlotSuggestions
           : n8nSlots.map((s) => {
               const calc = calculateEndTimeFromStart(date, s.hora, durationMinutes);
               return {
@@ -725,14 +781,18 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                   const nextBranchId = e.target.value;
                   setBranchId(nextBranchId);
                   if (!existingAppointment) {
+                    invalidateAvailability();
+                    setAutoSelectedInfo(null);
                     const profRes = resolveProfessionalSelectionOnServiceChange(
                       selectedService,
                       professionals,
                       professionalId,
                       nextBranchId,
-                      { requireExplicitSelection: true }
+                      { requireExplicitSelection: true, autoSelectEnabled: false }
                     );
-                    setProfessionalId(profRes.selectedProfessionalId);
+                    if (!profRes.compatibleProfessionals.some((p) => p.id === professionalId)) {
+                      setProfessionalId('');
+                    }
                   }
                 }}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
@@ -915,21 +975,20 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                 <label className="block font-semibold text-slate-700">
                   Profissional Responsável
                 </label>
-                {isSingleCompatibleProf && (
-                  <span className="text-[10px] font-semibold text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded border border-sky-200">
+                {isAutoSelectedCurrent && (
+                  <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
                     Seleção automática
                   </span>
                 )}
               </div>
               <select
                 value={professionalId}
-                disabled={
-                  isSingleCompatibleProf &&
-                  compatibleProfessionals.length === 1 &&
-                  filteredCompatibleProfessionals.length <= 1
-                }
-                onChange={(e) => setProfessionalId(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                onChange={(e) => {
+                  invalidateAvailability();
+                  setAutoSelectedInfo(null);
+                  setProfessionalId(e.target.value);
+                }}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
                 {filteredCompatibleProfessionals.length === 0 ? (
                   <option value="">
@@ -937,15 +996,24 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                       ? 'Nenhum profissional com esta especialidade para o procedimento'
                       : 'Nenhum profissional habilitado'}
                   </option>
-                ) : filteredCompatibleProfessionals.length > 1 ? (
-                  <option value="">Selecione o profissional...</option>
-                ) : null}
+                ) : (
+                  <option value="">
+                    {autoSelectEnabled
+                      ? 'Seleção automática (primeiro horário disponível)...'
+                      : 'Selecione o profissional...'}
+                  </option>
+                )}
                 {filteredCompatibleProfessionals.map((pr) => (
                   <option key={pr.id} value={pr.id}>
                     {pr.fullName} ({pr.councilNumber})
                   </option>
                 ))}
               </select>
+              {isAutoSelectedCurrent && (
+                <p className="text-[10px] text-emerald-700 mt-1">
+                  Selecionado automaticamente com validação dupla (expediente + Google Agenda). Você pode alterar manualmente acima.
+                </p>
+              )}
             </div>
           </div>
 
@@ -1024,7 +1092,10 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
               {googleWarning && (
                 <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2 text-[11px] text-amber-900">
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                  <span>{googleWarning}</span>
+                  <div>
+                    <strong className="font-bold block">A agenda deverá aguardar confirmação</strong>
+                    <span>{googleWarning}</span>
+                  </div>
                 </div>
               )}
 

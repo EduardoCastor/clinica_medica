@@ -1033,6 +1033,7 @@ export async function resolveClinicWebsiteByHostname(
         n8nWebhookAgendamento: clinicRaw.n8n_webhook_agendamento
           ? String(clinicRaw.n8n_webhook_agendamento)
           : '',
+        autoSelectProfessional: Boolean(clinicRaw.auto_select_professional),
         createdAt: clinicRaw.created_at ? String(clinicRaw.created_at) : '',
       };
 

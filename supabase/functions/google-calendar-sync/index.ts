@@ -258,10 +258,6 @@ function computeSlots(params: {
   const dow = new Date(Date.UTC(y || 1970, (m || 1) - 1, d || 1, 12, 0, 0)).getUTCDay();
   const duration = Math.max(5, params.durationMinutes || 30);
 
-  const anyProfRule = params.rules.some(
-    (r) => r.isActive !== false && String(r.professionalId || '') === params.professionalId
-  );
-
   const matchingRules = params.rules.filter(
     (r) =>
       r.isActive !== false &&
@@ -270,25 +266,16 @@ function computeSlots(params: {
       (!r.branchId || !params.branchId || String(r.branchId) === params.branchId)
   );
 
-  const effectiveRules =
-    matchingRules.length > 0
-      ? matchingRules
-      : anyProfRule
-        ? []
-        : dow === 0
-          ? []
-          : [
-              {
-                startTime: '08:00',
-                endTime: dow === 6 ? '12:00' : '18:00',
-                breakStartTime: dow === 6 ? null : '12:00',
-                breakEndTime: dow === 6 ? null : '13:00',
-              },
-            ];
-
-  if (effectiveRules.length === 0) {
-    return { slots: [], mensagem: 'Nenhum horário disponível nesta data' };
+  // Sem fallback implícito (ex: 08:00-18:00): exige agenda aberta configurada para o profissional/período
+  if (matchingRules.length === 0) {
+    return {
+      slots: [],
+      code: 'NO_SCHEDULE_CONFIGURED' as const,
+      mensagem: 'Profissional sem agenda aberta para o período desejado.',
+    };
   }
+
+  const effectiveRules = matchingRules;
 
   const busy: Array<{ startMs: number; endMs: number }> = [];
 
@@ -358,8 +345,62 @@ function computeSlots(params: {
   const slots = Array.from(slotsMap.values()).sort((a, b) => a.hora.localeCompare(b.hora));
   return {
     slots,
-    mensagem: slots.length === 0 ? 'Nenhum horário disponível nesta data' : '',
+    ...(slots.length === 0 ? { code: 'NO_SLOTS_AVAILABLE' as const } : {}),
+    mensagem: slots.length === 0 ? 'Nenhum horário disponível nesta data.' : '',
   };
+}
+
+const NO_OPEN_SCHEDULE_MESSAGE = 'Profissional sem agenda aberta para o período desejado.';
+const AWAITING_CONFIRMATION_SUFFIX = 'A agenda deverá aguardar confirmação.';
+
+interface AutoCandidateInput {
+  professional: Record<string, unknown>;
+  professionalCalendar: Record<string, unknown> | null;
+  activeAppointmentsCount: number;
+  availabilityRules: Array<Record<string, unknown>>;
+  timeBlocks: Array<Record<string, unknown>>;
+  appointments: Array<Record<string, unknown>>;
+}
+
+interface EvaluatedAutoCandidate extends AutoCandidateInput {
+  slots: Array<{ inicio: string; fim: string; hora: string; horaFim: string }>;
+  googleEvents: GoogleEventRow[];
+  earliestSlotMs: number;
+}
+
+function selectBestAutoCandidate(
+  candidates: EvaluatedAutoCandidate[]
+): EvaluatedAutoCandidate | null {
+  if (candidates.length === 0) return null;
+  const sorted = [...candidates].sort((a, b) => {
+    if (a.earliestSlotMs !== b.earliestSlotMs) return a.earliestSlotMs - b.earliestSlotMs;
+    if (a.activeAppointmentsCount !== b.activeAppointmentsCount) {
+      return a.activeAppointmentsCount - b.activeAppointmentsCount;
+    }
+    const nameA = normalizeText(String(a.professional.fullName || ''));
+    const nameB = normalizeText(String(b.professional.fullName || ''));
+    if (nameA !== nameB) return nameA.localeCompare(nameB);
+    return String(a.professional.id || '').localeCompare(String(b.professional.id || ''));
+  });
+  return sorted[0];
+}
+
+function findGoogleIntervalConflict(
+  googleEvents: GoogleEventRow[],
+  startIso: string,
+  endIso: string,
+  timeZone: string
+): GoogleEventRow | null {
+  const sMs = Date.parse(startIso);
+  const eMs = Date.parse(endIso);
+  if (Number.isNaN(sMs) || Number.isNaN(eMs) || eMs <= sMs) return null;
+  for (const ge of googleEvents) {
+    const parsed = parseGoogleEventMs(ge, timeZone);
+    if (parsed && intervalsOverlap(sMs, eMs, parsed.startMs, parsed.endMs)) {
+      return ge;
+    }
+  }
+  return null;
 }
 
 function buildSafeEventPayload(params: {
@@ -882,6 +923,7 @@ Deno.serve(async (req: Request) => {
     const branchId = isUuid(body.branchId) ? body.branchId : null;
     const professionalId = isUuid(body.professionalId) ? body.professionalId : null;
     const serviceId = isUuid(body.serviceId) ? body.serviceId : null;
+    const specialtyId = isUuid(body.specialtyId) ? body.specialtyId : null;
     const dateYmd = String(body.dateYmd || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) {
       return jsonResponse({ error: 'Data inválida. Utilize YYYY-MM-DD.' }, 400);
@@ -897,6 +939,7 @@ Deno.serve(async (req: Request) => {
         p_service_id: serviceId,
         p_date_ymd: dateYmd,
         p_timezone: typeof body.timezone === 'string' ? body.timezone : null,
+        p_specialty_id: specialtyId,
       }
     );
 
@@ -904,6 +947,11 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(
         {
           slots: [],
+          code: (ctx as Record<string, unknown>)?.code || 'CONTEXT_ERROR',
+          autoSelectEnabled:
+            typeof (ctx as Record<string, unknown>)?.autoSelectEnabled === 'boolean'
+              ? (ctx as Record<string, unknown>).autoSelectEnabled
+              : false,
           mensagem: String(
             (ctx as Record<string, unknown>)?.error || ctxErr?.message || 'Não foi possível consultar disponibilidade.'
           ),
@@ -914,36 +962,232 @@ Deno.serve(async (req: Request) => {
 
     const context = ctx as Record<string, unknown>;
     const resolvedOrg = context.organization as Record<string, unknown>;
-    const resolvedProf = context.professional as Record<string, unknown>;
     const resolvedService = (context.service as Record<string, unknown> | null) || null;
     const resolvedBranch = (context.branch as Record<string, unknown> | null) || null;
-    const profCal = (context.professionalCalendar as Record<string, unknown> | null) || null;
     const timeZone = String(resolvedOrg.timezone || DEFAULT_TIMEZONE);
     const durationMinutes = Number(body.durationMinutes || resolvedService?.durationMinutes || 30);
 
-    let googleEvents: GoogleEventRow[] = [];
-    let googleEventsAvailable = false;
-    let googleWarning: string | undefined;
-    if (profCal?.calendarId) {
+    // MODO SELEÇÃO AUTOMÁTICA (avalia todos os candidatos elegíveis com validação dupla estrita)
+    if (context.selectionMode === 'auto_candidates') {
+      const rawCandidates = Array.isArray(context.candidates)
+        ? (context.candidates as AutoCandidateInput[])
+        : [];
+
+      if (rawCandidates.length === 0) {
+        return jsonResponse({
+          success: true,
+          date: dateYmd,
+          timeZone,
+          autoSelectEnabled: true,
+          autoSelected: false,
+          slots: [],
+          code: 'NO_ELIGIBLE_PROFESSIONAL',
+          googleEventsAvailable: false,
+          mensagem: 'Nenhum profissional disponível para a especialidade e unidade selecionadas.',
+        });
+      }
+
       const tok = await getValidOrgAccessToken(adminClient, String(resolvedOrg.id), envCreds);
-      if (tok.ok && tok.accessToken) {
+      if (!tok.ok || !tok.accessToken) {
+        const msg = `${tok.error || 'Conta Google Agenda desconectada.'} ${AWAITING_CONFIRMATION_SUFFIX}`;
+        return jsonResponse({
+          success: true,
+          date: dateYmd,
+          timeZone,
+          autoSelectEnabled: true,
+          autoSelected: false,
+          slots: [],
+          code: 'GOOGLE_DISCONNECTED',
+          requiresConfirmation: true,
+          googleEventsAvailable: false,
+          googleWarning: msg,
+          mensagem: msg,
+        });
+      }
+
+      const evaluated: EvaluatedAutoCandidate[] = [];
+      let hadGoogleFailure = false;
+      let hadNoSchedule = false;
+
+      for (const cand of rawCandidates) {
+        const candProf = cand.professional || {};
+        const candProfId = String(candProf.id || '');
+        const candCal = cand.professionalCalendar || null;
+        if (!candProfId || !candCal?.calendarId) {
+          hadGoogleFailure = true;
+          continue;
+        }
+        const candRules = Array.isArray(cand.availabilityRules) ? cand.availabilityRules : [];
+        if (candRules.length === 0) {
+          hadNoSchedule = true;
+          continue;
+        }
+
+        let candGoogleEvents: GoogleEventRow[] = [];
         try {
-          googleEvents = await fetchGoogleEventsWindow(
+          candGoogleEvents = await fetchGoogleEventsWindow(
             tok.accessToken,
-            String(profCal.calendarId),
+            String(candCal.calendarId),
             dateYmd,
             timeZone
           );
-          googleEventsAvailable = true;
-        } catch (err) {
-          googleWarning =
-            err instanceof Error
-              ? `Google Agenda temporariamente indisponível (${err.message}).`
-              : 'Google Agenda temporariamente indisponível.';
+        } catch {
+          hadGoogleFailure = true;
+          continue;
         }
-      } else if (tok.error) {
-        googleWarning = tok.error;
+
+        const candComputed = computeSlots({
+          dateYmd,
+          branchId: resolvedBranch?.id ? String(resolvedBranch.id) : branchId,
+          professionalId: candProfId,
+          durationMinutes,
+          timeZone,
+          rules: candRules,
+          blocks: Array.isArray(cand.timeBlocks) ? cand.timeBlocks : [],
+          appointments: Array.isArray(cand.appointments) ? cand.appointments : [],
+          googleEvents: candGoogleEvents,
+        });
+
+        if (candComputed.code === 'NO_SCHEDULE_CONFIGURED') {
+          hadNoSchedule = true;
+          continue;
+        }
+
+        if (candComputed.slots.length > 0) {
+          const earliestSlotMs = Date.parse(candComputed.slots[0].inicio);
+          evaluated.push({
+            ...cand,
+            slots: candComputed.slots,
+            googleEvents: candGoogleEvents,
+            earliestSlotMs: Number.isNaN(earliestSlotMs) ? Number.MAX_SAFE_INTEGER : earliestSlotMs,
+          });
+        }
       }
+
+      const winner = selectBestAutoCandidate(evaluated);
+      if (!winner) {
+        if (hadGoogleFailure) {
+          const msg = `Não foi possível validar o Google Agenda dos profissionais disponíveis no momento. ${AWAITING_CONFIRMATION_SUFFIX}`;
+          return jsonResponse({
+            success: true,
+            date: dateYmd,
+            timeZone,
+            autoSelectEnabled: true,
+            autoSelected: false,
+            slots: [],
+            code: 'GOOGLE_UNAVAILABLE',
+            requiresConfirmation: true,
+            googleEventsAvailable: false,
+            googleWarning: msg,
+            mensagem: msg,
+          });
+        }
+        return jsonResponse({
+          success: true,
+          date: dateYmd,
+          timeZone,
+          autoSelectEnabled: true,
+          autoSelected: false,
+          slots: [],
+          code: hadNoSchedule ? 'NO_SCHEDULE_CONFIGURED' : 'NO_AVAILABLE_PROFESSIONAL',
+          googleEventsAvailable: true,
+          mensagem: hadNoSchedule
+            ? NO_OPEN_SCHEDULE_MESSAGE
+            : 'Nenhum profissional disponível para a especialidade selecionada nesta data.',
+        });
+      }
+
+      return jsonResponse({
+        success: true,
+        date: dateYmd,
+        timeZone,
+        autoSelectEnabled: true,
+        autoSelected: true,
+        selectionCriterion: 'earliest_slot_then_least_busy_then_name',
+        selectedProfessional: winner.professional,
+        slots: winner.slots,
+        mensagem: '',
+        googleEventsAvailable: true,
+        requiresConfirmation: false,
+      });
+    }
+
+    // MODO PROFISSIONAL EXPLÍCITO (fail-closed estrito quando Google indisponível/desconectado)
+    const resolvedProf = context.professional as Record<string, unknown>;
+    const profCal = (context.professionalCalendar as Record<string, unknown> | null) || null;
+    const rules = Array.isArray(context.availabilityRules)
+      ? (context.availabilityRules as Array<Record<string, unknown>>)
+      : [];
+
+    if (rules.length === 0) {
+      return jsonResponse({
+        success: true,
+        date: dateYmd,
+        timeZone,
+        autoSelectEnabled: Boolean(context.autoSelectEnabled),
+        slots: [],
+        code: 'NO_SCHEDULE_CONFIGURED',
+        mensagem: NO_OPEN_SCHEDULE_MESSAGE,
+        googleEventsAvailable: false,
+      });
+    }
+
+    if (!profCal?.calendarId) {
+      const msg = `Agenda Google não vinculada para este profissional. ${AWAITING_CONFIRMATION_SUFFIX}`;
+      return jsonResponse({
+        success: true,
+        date: dateYmd,
+        timeZone,
+        autoSelectEnabled: Boolean(context.autoSelectEnabled),
+        slots: [],
+        code: 'GOOGLE_CALENDAR_NOT_LINKED',
+        requiresConfirmation: true,
+        googleEventsAvailable: false,
+        googleWarning: msg,
+        mensagem: msg,
+      });
+    }
+
+    const tok = await getValidOrgAccessToken(adminClient, String(resolvedOrg.id), envCreds);
+    if (!tok.ok || !tok.accessToken) {
+      const msg = `${tok.error || 'Conta Google Agenda desconectada.'} ${AWAITING_CONFIRMATION_SUFFIX}`;
+      return jsonResponse({
+        success: true,
+        date: dateYmd,
+        timeZone,
+        autoSelectEnabled: Boolean(context.autoSelectEnabled),
+        slots: [],
+        code: 'GOOGLE_DISCONNECTED',
+        requiresConfirmation: true,
+        googleEventsAvailable: false,
+        googleWarning: msg,
+        mensagem: msg,
+      });
+    }
+
+    let googleEvents: GoogleEventRow[] = [];
+    try {
+      googleEvents = await fetchGoogleEventsWindow(
+        tok.accessToken,
+        String(profCal.calendarId),
+        dateYmd,
+        timeZone
+      );
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'erro inesperado';
+      const msg = `Google Agenda temporariamente indisponível (${detail}). ${AWAITING_CONFIRMATION_SUFFIX}`;
+      return jsonResponse({
+        success: true,
+        date: dateYmd,
+        timeZone,
+        autoSelectEnabled: Boolean(context.autoSelectEnabled),
+        slots: [],
+        code: 'GOOGLE_UNAVAILABLE',
+        requiresConfirmation: true,
+        googleEventsAvailable: false,
+        googleWarning: msg,
+        mensagem: msg,
+      });
     }
 
     const computed = computeSlots({
@@ -952,7 +1196,7 @@ Deno.serve(async (req: Request) => {
       professionalId: String(resolvedProf.id),
       durationMinutes,
       timeZone,
-      rules: Array.isArray(context.availabilityRules) ? (context.availabilityRules as Array<Record<string, unknown>>) : [],
+      rules,
       blocks: Array.isArray(context.timeBlocks) ? (context.timeBlocks as Array<Record<string, unknown>>) : [],
       appointments: Array.isArray(context.appointments) ? (context.appointments as Array<Record<string, unknown>>) : [],
       googleEvents,
@@ -962,10 +1206,13 @@ Deno.serve(async (req: Request) => {
       success: true,
       date: dateYmd,
       timeZone,
+      autoSelectEnabled: Boolean(context.autoSelectEnabled),
+      selectedProfessional: resolvedProf,
       slots: computed.slots,
+      ...(computed.code ? { code: computed.code } : {}),
       mensagem: computed.mensagem,
-      googleEventsAvailable,
-      ...(googleWarning ? { googleWarning } : {}),
+      googleEventsAvailable: true,
+      requiresConfirmation: false,
     });
   }
 
@@ -992,6 +1239,9 @@ Deno.serve(async (req: Request) => {
       const serviceId = isUuid(body.service_id || body.serviceId)
         ? String(body.service_id || body.serviceId)
         : null;
+      const specialtyId = isUuid(body.specialty_id || body.specialtyId)
+        ? String(body.specialty_id || body.specialtyId)
+        : null;
       const dateYmd = String(body.date || body.data || '').trim() || null;
 
       const { data: ctx, error: ctxErr } = await adminClient.rpc(
@@ -1004,6 +1254,7 @@ Deno.serve(async (req: Request) => {
           p_service_id: serviceId,
           p_date_ymd: dateYmd,
           p_timezone: typeof body.timezone === 'string' ? body.timezone : null,
+          p_specialty_id: specialtyId,
         }
       );
 
@@ -1012,6 +1263,10 @@ Deno.serve(async (req: Request) => {
           {
             success: false,
             code: (ctx as Record<string, unknown>)?.code || 'CONTEXT_ERROR',
+            autoSelectEnabled:
+              typeof (ctx as Record<string, unknown>)?.autoSelectEnabled === 'boolean'
+                ? (ctx as Record<string, unknown>).autoSelectEnabled
+                : false,
             error: String((ctx as Record<string, unknown>)?.error || ctxErr?.message || 'Contexto indisponível.'),
           },
           400
@@ -1020,13 +1275,164 @@ Deno.serve(async (req: Request) => {
 
       const context = ctx as Record<string, unknown>;
       const resolvedOrg = context.organization as Record<string, unknown>;
-      const resolvedProf = context.professional as Record<string, unknown>;
       const resolvedService = (context.service as Record<string, unknown> | null) || null;
       const resolvedBranch = (context.branch as Record<string, unknown> | null) || null;
       const timeZone = String(resolvedOrg.timezone || DEFAULT_TIMEZONE);
-      let profCal = (context.professionalCalendar as Record<string, unknown> | null) || null;
+      const durationMinutes = Number(
+        body.duration_minutes || body.durationMinutes || resolvedService?.durationMinutes || 30
+      );
+      const dayStartIso = dateYmd ? formatIsoWithOffset(dateYmd, '00:00', timeZone) : null;
+      const dayEndIso = dateYmd ? formatIsoWithOffset(dateYmd, '23:59', timeZone) : null;
 
       const tok = await getValidOrgAccessToken(adminClient, String(resolvedOrg.id), envCreds);
+
+      // MODO AUTO-CANDIDATES PARA N8N (validação dupla estrita)
+      if (context.selectionMode === 'auto_candidates') {
+        const rawCandidates = Array.isArray(context.candidates)
+          ? (context.candidates as AutoCandidateInput[])
+          : [];
+
+        if (!tok.ok || !tok.accessToken) {
+          const msg = `${tok.error || 'Conta Google Agenda desconectada.'} ${AWAITING_CONFIRMATION_SUFFIX}`;
+          return jsonResponse({
+            success: true,
+            organization_id: resolvedOrg.id,
+            tenant_slug: resolvedOrg.slug,
+            timeZone,
+            branch: resolvedBranch,
+            service: resolvedService,
+            autoSelectEnabled: true,
+            autoSelected: false,
+            googleConnected: false,
+            googleEventsAvailable: false,
+            requiresConfirmation: true,
+            code: 'GOOGLE_DISCONNECTED',
+            googleWarning: msg,
+            slots: [],
+            mensagem: msg,
+          });
+        }
+
+        const evaluated: EvaluatedAutoCandidate[] = [];
+        let hadGoogleFailure = false;
+        let hadNoSchedule = false;
+
+        if (dateYmd && /^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) {
+          for (const cand of rawCandidates) {
+            const candProfId = String(cand.professional?.id || '');
+            const candCal = cand.professionalCalendar || null;
+            const candRules = Array.isArray(cand.availabilityRules) ? cand.availabilityRules : [];
+            if (!candProfId || !candCal?.calendarId) {
+              hadGoogleFailure = true;
+              continue;
+            }
+            if (candRules.length === 0) {
+              hadNoSchedule = true;
+              continue;
+            }
+            try {
+              const candGoogleEvents = await fetchGoogleEventsWindow(
+                tok.accessToken,
+                String(candCal.calendarId),
+                dateYmd,
+                timeZone
+              );
+              const candComputed = computeSlots({
+                dateYmd,
+                branchId: resolvedBranch?.id ? String(resolvedBranch.id) : branchId,
+                professionalId: candProfId,
+                durationMinutes,
+                timeZone,
+                rules: candRules,
+                blocks: Array.isArray(cand.timeBlocks) ? cand.timeBlocks : [],
+                appointments: Array.isArray(cand.appointments) ? cand.appointments : [],
+                googleEvents: candGoogleEvents,
+              });
+              if (candComputed.code === 'NO_SCHEDULE_CONFIGURED') {
+                hadNoSchedule = true;
+                continue;
+              }
+              if (candComputed.slots.length > 0) {
+                const earliestSlotMs = Date.parse(candComputed.slots[0].inicio);
+                evaluated.push({
+                  ...cand,
+                  slots: candComputed.slots,
+                  googleEvents: candGoogleEvents,
+                  earliestSlotMs: Number.isNaN(earliestSlotMs) ? Number.MAX_SAFE_INTEGER : earliestSlotMs,
+                });
+              }
+            } catch {
+              hadGoogleFailure = true;
+            }
+          }
+        }
+
+        const winner = selectBestAutoCandidate(evaluated);
+        if (!winner) {
+          const msg = hadGoogleFailure
+            ? `Não foi possível validar o Google Agenda dos profissionais disponíveis. ${AWAITING_CONFIRMATION_SUFFIX}`
+            : hadNoSchedule
+              ? NO_OPEN_SCHEDULE_MESSAGE
+              : 'Nenhum profissional disponível para a especialidade selecionada nesta data.';
+          return jsonResponse({
+            success: true,
+            organization_id: resolvedOrg.id,
+            tenant_slug: resolvedOrg.slug,
+            timeZone,
+            branch: resolvedBranch,
+            service: resolvedService,
+            autoSelectEnabled: true,
+            autoSelected: false,
+            googleConnected: true,
+            googleEventsAvailable: !hadGoogleFailure,
+            ...(hadGoogleFailure ? { requiresConfirmation: true, googleWarning: msg } : {}),
+            code: hadGoogleFailure
+              ? 'GOOGLE_UNAVAILABLE'
+              : hadNoSchedule
+                ? 'NO_SCHEDULE_CONFIGURED'
+                : 'NO_AVAILABLE_PROFESSIONAL',
+            slots: [],
+            mensagem: msg,
+          });
+        }
+
+        return jsonResponse({
+          success: true,
+          organization_id: resolvedOrg.id,
+          tenant_slug: resolvedOrg.slug,
+          timeZone,
+          branch: resolvedBranch,
+          professional: winner.professional,
+          service: resolvedService,
+          autoSelectEnabled: true,
+          autoSelected: true,
+          selectionCriterion: 'earliest_slot_then_least_busy_then_name',
+          calendarId: winner.professionalCalendar?.calendarId || null,
+          calendarName: winner.professionalCalendar?.calendarName || null,
+          googleAccountEmail:
+            tok.googleAccountEmail || winner.professionalCalendar?.googleAccountEmail || null,
+          accessToken: tok.accessToken,
+          googleConnected: true,
+          googleEventsAvailable: true,
+          requiresConfirmation: false,
+          timeMin: dayStartIso,
+          timeMax: dayEndIso,
+          availabilityRules: winner.availabilityRules,
+          timeBlocks: winner.timeBlocks,
+          appointments: winner.appointments,
+          googleEvents: winner.googleEvents,
+          slots: winner.slots,
+          mensagem: '',
+        });
+      }
+
+      // MODO PROFISSIONAL EXPLÍCITO
+      const resolvedProf = context.professional as Record<string, unknown>;
+      let profCal = (context.professionalCalendar as Record<string, unknown> | null) || null;
+      const rules = Array.isArray(context.availabilityRules)
+        ? (context.availabilityRules as Array<Record<string, unknown>>)
+        : [];
+
       if (tok.ok && tok.accessToken && tok.googleAccountEmail && !profCal?.calendarId) {
         try {
           const ensured = await ensureProfessionalCalendar(adminClient, {
@@ -1045,19 +1451,61 @@ Deno.serve(async (req: Request) => {
             isProtectedMapping: ensured.isProtectedMapping,
             syncStatus: 'synced',
           };
-        } catch {
-          // Segue sem interromper caso Google esteja desconectado
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : 'erro inesperado';
+          const msg = `Falha ao vincular/acessar agenda Google (${detail}). ${AWAITING_CONFIRMATION_SUFFIX}`;
+          return jsonResponse({
+            success: true,
+            organization_id: resolvedOrg.id,
+            tenant_slug: resolvedOrg.slug,
+            timeZone,
+            branch: resolvedBranch,
+            professional: resolvedProf,
+            service: resolvedService,
+            calendarId: null,
+            calendarName: null,
+            googleAccountEmail: tok.googleAccountEmail || null,
+            accessToken: null,
+            googleConnected: false,
+            googleEventsAvailable: false,
+            requiresConfirmation: true,
+            code: 'GOOGLE_CALENDAR_NOT_LINKED',
+            googleWarning: msg,
+            timeMin: dayStartIso,
+            timeMax: dayEndIso,
+            availabilityRules: rules,
+            timeBlocks: context.timeBlocks,
+            appointments: context.appointments,
+            googleEvents: [],
+            slots: [],
+            mensagem: msg,
+          });
         }
       }
 
       let googleEvents: GoogleEventRow[] = [];
       let googleEventsAvailable = false;
       let googleWarning: string | undefined;
+      let requiresConfirmation = false;
+      let responseCode: string | undefined;
       let availableSlots: Array<{ inicio: string; fim: string; hora: string; horaFim: string }> = [];
       let mensagem = '';
 
       if (dateYmd && /^\d{4}-\d{2}-\d{2}$/.test(dateYmd)) {
-        if (tok.ok && tok.accessToken && profCal?.calendarId) {
+        if (rules.length === 0) {
+          responseCode = 'NO_SCHEDULE_CONFIGURED';
+          mensagem = NO_OPEN_SCHEDULE_MESSAGE;
+        } else if (!tok.ok || !tok.accessToken) {
+          requiresConfirmation = true;
+          responseCode = 'GOOGLE_DISCONNECTED';
+          googleWarning = `${tok.error || 'Conta Google Agenda desconectada.'} ${AWAITING_CONFIRMATION_SUFFIX}`;
+          mensagem = googleWarning;
+        } else if (!profCal?.calendarId) {
+          requiresConfirmation = true;
+          responseCode = 'GOOGLE_CALENDAR_NOT_LINKED';
+          googleWarning = `Agenda Google não vinculada para este profissional. ${AWAITING_CONFIRMATION_SUFFIX}`;
+          mensagem = googleWarning;
+        } else {
           try {
             googleEvents = await fetchGoogleEventsWindow(
               tok.accessToken,
@@ -1066,30 +1514,33 @@ Deno.serve(async (req: Request) => {
               timeZone
             );
             googleEventsAvailable = true;
+            const computed = computeSlots({
+              dateYmd,
+              branchId: resolvedBranch?.id ? String(resolvedBranch.id) : branchId,
+              professionalId: String(resolvedProf.id),
+              durationMinutes,
+              timeZone,
+              rules,
+              blocks: Array.isArray(context.timeBlocks)
+                ? (context.timeBlocks as Array<Record<string, unknown>>)
+                : [],
+              appointments: Array.isArray(context.appointments)
+                ? (context.appointments as Array<Record<string, unknown>>)
+                : [],
+              googleEvents,
+            });
+            availableSlots = computed.slots;
+            responseCode = computed.code;
+            mensagem = computed.mensagem;
           } catch (err) {
-            googleWarning =
-              err instanceof Error
-                ? `Falha ao consultar eventos no Google Agenda: ${err.message}`
-                : 'Falha ao consultar eventos no Google Agenda.';
+            requiresConfirmation = true;
+            responseCode = 'GOOGLE_UNAVAILABLE';
+            const detail = err instanceof Error ? err.message : 'erro inesperado';
+            googleWarning = `Falha ao consultar eventos no Google Agenda (${detail}). ${AWAITING_CONFIRMATION_SUFFIX}`;
+            mensagem = googleWarning;
           }
         }
-        const computed = computeSlots({
-          dateYmd,
-          branchId: resolvedBranch?.id ? String(resolvedBranch.id) : branchId,
-          professionalId: String(resolvedProf.id),
-          durationMinutes: Number(body.duration_minutes || body.durationMinutes || resolvedService?.durationMinutes || 30),
-          timeZone,
-          rules: Array.isArray(context.availabilityRules) ? (context.availabilityRules as Array<Record<string, unknown>>) : [],
-          blocks: Array.isArray(context.timeBlocks) ? (context.timeBlocks as Array<Record<string, unknown>>) : [],
-          appointments: Array.isArray(context.appointments) ? (context.appointments as Array<Record<string, unknown>>) : [],
-          googleEvents,
-        });
-        availableSlots = computed.slots;
-        mensagem = computed.mensagem;
       }
-
-      const dayStartIso = dateYmd ? formatIsoWithOffset(dateYmd, '00:00', timeZone) : null;
-      const dayEndIso = dateYmd ? formatIsoWithOffset(dateYmd, '23:59', timeZone) : null;
 
       return jsonResponse({
         success: true,
@@ -1099,16 +1550,19 @@ Deno.serve(async (req: Request) => {
         branch: resolvedBranch,
         professional: resolvedProf,
         service: resolvedService,
+        autoSelectEnabled: Boolean(context.autoSelectEnabled),
         calendarId: profCal?.calendarId || null,
         calendarName: profCal?.calendarName || null,
         googleAccountEmail: tok.googleAccountEmail || profCal?.googleAccountEmail || null,
         accessToken: tok.ok ? tok.accessToken : null,
         googleConnected: Boolean(tok.ok && tok.accessToken),
         googleEventsAvailable,
+        requiresConfirmation,
+        ...(responseCode ? { code: responseCode } : {}),
         ...(googleWarning ? { googleWarning } : {}),
         timeMin: dayStartIso,
         timeMax: dayEndIso,
-        availabilityRules: context.availabilityRules,
+        availabilityRules: rules,
         timeBlocks: context.timeBlocks,
         appointments: context.appointments,
         googleEvents,
@@ -1183,6 +1637,8 @@ Deno.serve(async (req: Request) => {
       const reserved = reserveRes as Record<string, unknown>;
       const resolvedOrgId = String(reserved.organization_id);
       const resolvedProfId = String(reserved.professional_id);
+      const reservedApptId = String(reserved.appointment_id);
+      const reservedToken = reserved.reservation_token ? String(reserved.reservation_token) : null;
 
       const { data: orgRow } = await adminClient
         .from('organizations')
@@ -1191,10 +1647,29 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
       const timeZone = String(orgRow?.timezone || DEFAULT_TIMEZONE);
 
+      // Revalidação dupla obrigatória contra o Google Calendar ANTES de confirmar a reserva
       const tok = await getValidOrgAccessToken(adminClient, resolvedOrgId, envCreds);
-      let calendarId: string | null = null;
-      let calendarName: string | null = null;
-      if (tok.ok && tok.accessToken && tok.googleAccountEmail) {
+      if (!tok.ok || !tok.accessToken || !tok.googleAccountEmail) {
+        const msg = `${tok.error || 'Conta Google Agenda desconectada.'} ${AWAITING_CONFIRMATION_SUFFIX}`;
+        await adminClient.rpc('medsync_release_appointment_reservation', {
+          p_appointment_id: reservedApptId,
+          p_reservation_token: reservedToken,
+          p_reason: msg,
+        });
+        return jsonResponse(
+          {
+            success: false,
+            code: 'GOOGLE_DISCONNECTED',
+            requiresConfirmation: true,
+            error: msg,
+          },
+          503
+        );
+      }
+
+      let calendarId: string;
+      let calendarName: string;
+      try {
         const ensured = await ensureProfessionalCalendar(adminClient, {
           organizationId: resolvedOrgId,
           professionalId: resolvedProfId,
@@ -1204,6 +1679,78 @@ Deno.serve(async (req: Request) => {
         });
         calendarId = ensured.calendarId;
         calendarName = ensured.calendarName;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'erro inesperado';
+        const msg = `Agenda Google do profissional indisponível (${detail}). ${AWAITING_CONFIRMATION_SUFFIX}`;
+        await adminClient.rpc('medsync_release_appointment_reservation', {
+          p_appointment_id: reservedApptId,
+          p_reservation_token: reservedToken,
+          p_reason: msg,
+        });
+        return jsonResponse(
+          {
+            success: false,
+            code: 'GOOGLE_CALENDAR_NOT_LINKED',
+            requiresConfirmation: true,
+            error: msg,
+          },
+          503
+        );
+      }
+
+      const reservedDateYmd = new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date(String(reserved.start_time)));
+
+      try {
+        const googleEvents = await fetchGoogleEventsWindow(
+          tok.accessToken,
+          calendarId,
+          reservedDateYmd,
+          timeZone
+        );
+        const conflictEvent = findGoogleIntervalConflict(
+          googleEvents,
+          String(reserved.start_time),
+          String(reserved.end_time),
+          timeZone
+        );
+        if (conflictEvent) {
+          const msg = 'Conflito de horário detectado no Google Agenda. Selecione outro horário.';
+          await adminClient.rpc('medsync_release_appointment_reservation', {
+            p_appointment_id: reservedApptId,
+            p_reservation_token: reservedToken,
+            p_reason: msg,
+          });
+          return jsonResponse(
+            {
+              success: false,
+              code: 'GOOGLE_CONFLICT',
+              error: msg,
+            },
+            409
+          );
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'erro inesperado';
+        const msg = `Não foi possível revalidar o Google Agenda (${detail}). ${AWAITING_CONFIRMATION_SUFFIX}`;
+        await adminClient.rpc('medsync_release_appointment_reservation', {
+          p_appointment_id: reservedApptId,
+          p_reservation_token: reservedToken,
+          p_reason: msg,
+        });
+        return jsonResponse(
+          {
+            success: false,
+            code: 'GOOGLE_UNAVAILABLE',
+            requiresConfirmation: true,
+            error: msg,
+          },
+          503
+        );
       }
 
       const { data: branchRow } = await adminClient
@@ -1219,7 +1766,7 @@ Deno.serve(async (req: Request) => {
         : undefined;
 
       const googleEventPayload = buildSafeEventPayload({
-        appointmentId: String(reserved.appointment_id),
+        appointmentId: reservedApptId,
         patientName: String(reserved.patient_name || body.nome || 'Paciente'),
         serviceName: reserved.service_name ? String(reserved.service_name) : String(body.tipo_atendimento || 'Consulta'),
         professionalName: reserved.professional_name ? String(reserved.professional_name) : undefined,
@@ -1238,7 +1785,7 @@ Deno.serve(async (req: Request) => {
         timeZone,
         calendarId,
         calendarName,
-        accessToken: tok.ok ? tok.accessToken : null,
+        accessToken: tok.accessToken,
         googleEventPayload,
       });
     }

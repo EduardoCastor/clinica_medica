@@ -211,15 +211,9 @@ const StandaloneBookingPortal: React.FC = () => {
       ? branchFilteredProfessionals.filter((p) => matchedService.professionalIds?.includes(p.id))
       : branchFilteredProfessionals;
 
+  const autoSelectEnabled = Boolean(clinic.autoSelectProfessional);
+
   useEffect(() => {
-    if (availableProfessionals.length === 1) {
-      const onlyProf = availableProfessionals[0];
-      if (selectedProfId !== onlyProf.id) {
-        setSelectedProfId(onlyProf.id);
-        setEspecialista(onlyProf.fullName);
-      }
-      return;
-    }
     if (selectedProfId && !availableProfessionals.some((p) => p.id === selectedProfId)) {
       setSelectedProfId('');
       setEspecialista('');
@@ -228,7 +222,7 @@ const StandaloneBookingPortal: React.FC = () => {
 
   const loadSlots = useCallback(
     async (targetDate: string) => {
-      if (!selectedProfId) {
+      if (!selectedProfId && !autoSelectEnabled) {
         setSlots([]);
         setSelectedSlotInicio('');
         setSlotsError(null);
@@ -236,7 +230,7 @@ const StandaloneBookingPortal: React.FC = () => {
         setSlotsMessage(
           availableProfessionals.length === 0
             ? 'Nenhum profissional habilitado para esta unidade e procedimento.'
-            : 'Selecione o especialista para consultar os horários disponíveis.'
+            : 'Selecione manualmente o especialista para consultar os horários disponíveis.'
         );
         setSlotsLoading(false);
         return;
@@ -252,12 +246,37 @@ const StandaloneBookingPortal: React.FC = () => {
         tenantSlug: organization.slug,
         organizationId: organization.id,
         branchId: selectedBranchId,
-        professionalId: selectedProfId,
+        professionalId: selectedProfId || undefined,
         serviceId: matchedService?.id,
         durationMinutes: matchedService?.durationMinutes,
         timezone: organization.timezone,
-        preferEdge: !clinic.n8nWebhookDisponibilidade,
+        preferEdge: !selectedProfId || !clinic.n8nWebhookDisponibilidade,
       });
+
+      if (res.autoSelected && res.selectedProfessional?.id && !selectedProfId) {
+        setSelectedProfId(res.selectedProfessional.id);
+        setEspecialista(res.selectedProfessional.fullName);
+      }
+
+      const awaitingConfirmation = Boolean(
+        res.requiresConfirmation ||
+          res.code === 'GOOGLE_DISCONNECTED' ||
+          res.code === 'GOOGLE_CALENDAR_NOT_LINKED' ||
+          res.code === 'GOOGLE_UNAVAILABLE'
+      );
+
+      if (awaitingConfirmation) {
+        setSlots([]);
+        setSelectedSlotInicio('');
+        const msg =
+          res.googleWarning ||
+          res.mensagem ||
+          'Não foi possível validar o Google Agenda no momento. A agenda deverá aguardar confirmação.';
+        setGoogleWarning(msg);
+        setSlotsMessage(msg);
+        setSlotsLoading(false);
+        return;
+      }
 
       setSlots(res.slots);
       if (res.googleWarning) {
@@ -267,7 +286,11 @@ const StandaloneBookingPortal: React.FC = () => {
         setSelectedSlotInicio(res.slots[0].inicio);
       } else {
         setSelectedSlotInicio('');
-        setSlotsMessage(res.mensagem || 'Nenhum horário disponível nesta data');
+        setSlotsMessage(
+          res.code === 'NO_SCHEDULE_CONFIGURED'
+            ? 'Profissional sem agenda aberta para o período desejado.'
+            : res.mensagem || 'Nenhum horário disponível nesta data.'
+        );
       }
       if (res.error) {
         setSlotsError(res.error);
@@ -275,6 +298,7 @@ const StandaloneBookingPortal: React.FC = () => {
       setSlotsLoading(false);
     },
     [
+      autoSelectEnabled,
       clinic.n8nWebhookDisponibilidade,
       organization.slug,
       organization.id,
@@ -562,9 +586,11 @@ const StandaloneBookingPortal: React.FC = () => {
                 >
                   {availableProfessionals.length === 0 ? (
                     <option value="">Nenhum profissional habilitado</option>
-                  ) : availableProfessionals.length > 1 ? (
+                  ) : autoSelectEnabled ? (
+                    <option value="">Seleção automática (primeiro horário disponível)</option>
+                  ) : (
                     <option value="">Selecione o especialista...</option>
-                  ) : null}
+                  )}
                   {availableProfessionals.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.fullName}
@@ -656,7 +682,7 @@ const StandaloneBookingPortal: React.FC = () => {
                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>{slotsError ? slotsError : slotsMessage || 'Nenhum horário disponível nesta data.'}</span>
                 </div>
-                {selectedProfId && (
+                {(selectedProfId || autoSelectEnabled) && (
                   <button
                     type="button"
                     onClick={() => void loadSlots(dataSelecionada)}

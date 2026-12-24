@@ -195,20 +195,20 @@ export function resolveProfessionalSelectionOnServiceChange(
   professionals: Professional[],
   currentProfessionalId: string,
   branchId?: string,
-  options?: { requireExplicitSelection?: boolean }
+  options?: { requireExplicitSelection?: boolean; autoSelectEnabled?: boolean }
 ): {
   compatibleProfessionals: Professional[];
   selectedProfessionalId: string;
   isAutoSelectedSingle: boolean;
 } {
   const compatible = getCompatibleProfessionalsForService(service, professionals, branchId);
-  if (compatible.length === 1) {
-    return {
-      compatibleProfessionals: compatible,
-      selectedProfessionalId: compatible[0].id,
-      isAutoSelectedSingle: true,
-    };
-  }
+  const autoSelectEnabled =
+    options?.autoSelectEnabled === true
+      ? true
+      : options?.autoSelectEnabled === false
+        ? false
+        : !options?.requireExplicitSelection;
+
   const keepCurrent = Boolean(
     currentProfessionalId && compatible.some((p) => p.id === currentProfessionalId)
   );
@@ -219,6 +219,25 @@ export function resolveProfessionalSelectionOnServiceChange(
       isAutoSelectedSingle: false,
     };
   }
+
+  // Quando a seleção automática está desabilitada (padrão), NUNCA seleciona automaticamente
+  // — nem mesmo o primeiro, o default ou quando há apenas 1 profissional compatível.
+  if (!autoSelectEnabled) {
+    return {
+      compatibleProfessionals: compatible,
+      selectedProfessionalId: '',
+      isAutoSelectedSingle: false,
+    };
+  }
+
+  if (compatible.length === 1) {
+    return {
+      compatibleProfessionals: compatible,
+      selectedProfessionalId: compatible[0].id,
+      isAutoSelectedSingle: true,
+    };
+  }
+
   if (options?.requireExplicitSelection) {
     return {
       compatibleProfessionals: compatible,
@@ -226,6 +245,7 @@ export function resolveProfessionalSelectionOnServiceChange(
       isAutoSelectedSingle: false,
     };
   }
+
   const preferredDefault =
     service?.defaultProfessionalId && compatible.some((p) => p.id === service.defaultProfessionalId)
       ? service.defaultProfessionalId
@@ -245,6 +265,7 @@ export interface SlotEvaluationResult {
     | 'INCOMPATIBLE_PROFESSIONAL'
     | 'INACTIVE_PROCEDURE'
     | 'PROFESSIONAL_BLOCKED'
+    | 'NO_SCHEDULE_CONFIGURED'
     | 'OUTSIDE_WORKING_HOURS'
     | 'APPOINTMENT_CONFLICT';
   reason?: string;
@@ -370,7 +391,7 @@ export function evaluateLocalSlotAvailability(params: {
     }
   }
 
-  // Regras de expediente (apenas se existirem regras ativas cadastradas para o profissional)
+  // Regras de expediente obrigatórias (sem fallback implícito)
   const profRules = params.availabilityRules.filter(
     (r) =>
       r.isActive !== false &&
@@ -378,37 +399,43 @@ export function evaluateLocalSlotAvailability(params: {
       (!r.branchId || !params.branchId || params.branchId === 'all' || r.branchId === params.branchId)
   );
 
-  if (profRules.length > 0) {
-    const startLocal = dateToLocalYmdAndMinutes(new Date(startMs), params.timeZone);
-    const endLocal = dateToLocalYmdAndMinutes(new Date(endMs), params.timeZone);
-    if (startLocal.ymd !== endLocal.ymd && endLocal.minutes > 0) {
-      return {
-        available: false,
-        code: 'OUTSIDE_WORKING_HOURS',
-        reason: 'O procedimento ultrapassa o limite do expediente no dia selecionado.',
-      };
-    }
-    const endMins = endLocal.ymd !== startLocal.ymd ? 24 * 60 : endLocal.minutes;
-    const matchesRule = profRules.some((rule) => {
-      if (rule.dayOfWeek !== startLocal.dow) return false;
-      const wStart = hmToMinutes(rule.startTime);
-      const wEnd = hmToMinutes(rule.endTime);
-      if (startLocal.minutes < wStart || endMins > wEnd) return false;
-      if (rule.breakStartTime && rule.breakEndTime) {
-        const bStart = hmToMinutes(rule.breakStartTime);
-        const bEnd = hmToMinutes(rule.breakEndTime);
-        if (startLocal.minutes < bEnd && endMins > bStart) return false;
-      }
-      return true;
-    });
+  if (profRules.length === 0) {
+    return {
+      available: false,
+      code: 'NO_SCHEDULE_CONFIGURED',
+      reason: 'Profissional sem agenda aberta para o período desejado.',
+    };
+  }
 
-    if (!matchesRule) {
-      return {
-        available: false,
-        code: 'OUTSIDE_WORKING_HOURS',
-        reason: 'Horário fora do expediente ou dentro do intervalo configurado para o profissional.',
-      };
+  const startLocal = dateToLocalYmdAndMinutes(new Date(startMs), params.timeZone);
+  const endLocal = dateToLocalYmdAndMinutes(new Date(endMs), params.timeZone);
+  if (startLocal.ymd !== endLocal.ymd && endLocal.minutes > 0) {
+    return {
+      available: false,
+      code: 'OUTSIDE_WORKING_HOURS',
+      reason: 'O procedimento ultrapassa o limite do expediente no dia selecionado.',
+    };
+  }
+  const endMins = endLocal.ymd !== startLocal.ymd ? 24 * 60 : endLocal.minutes;
+  const matchesRule = profRules.some((rule) => {
+    if (rule.dayOfWeek !== startLocal.dow) return false;
+    const wStart = hmToMinutes(rule.startTime);
+    const wEnd = hmToMinutes(rule.endTime);
+    if (startLocal.minutes < wStart || endMins > wEnd) return false;
+    if (rule.breakStartTime && rule.breakEndTime) {
+      const bStart = hmToMinutes(rule.breakStartTime);
+      const bEnd = hmToMinutes(rule.breakEndTime);
+      if (startLocal.minutes < bEnd && endMins > bStart) return false;
     }
+    return true;
+  });
+
+  if (!matchesRule) {
+    return {
+      available: false,
+      code: 'OUTSIDE_WORKING_HOURS',
+      reason: 'Profissional sem agenda aberta para o período desejado.',
+    };
   }
 
   // Conflito de agendamentos ativos (cancelados e reservas expiradas não bloqueiam)
@@ -477,14 +504,8 @@ export function buildAvailableSlotSuggestions(params: {
       (!r.branchId || !params.branchId || params.branchId === 'all' || r.branchId === params.branchId)
   );
 
-  // Se há regras cadastradas para o profissional (em qualquer dia) e nenhuma no dia escolhido -> dia sem expediente
-  const hasAnyRuleForProf = params.availabilityRules.some(
-    (r) =>
-      r.isActive !== false &&
-      r.professionalId === params.professionalId &&
-      (!r.branchId || !params.branchId || params.branchId === 'all' || r.branchId === params.branchId)
-  );
-  if (hasAnyRuleForProf && profRules.length === 0) {
+  // Sem fallback implícito (08:00-18:00): exige agenda aberta configurada para o profissional/dia
+  if (profRules.length === 0) {
     return [];
   }
 
@@ -494,22 +515,10 @@ export function buildAvailableSlotSuggestions(params: {
   const derivedRuleStep = ruleIntervals.length > 0 ? Math.min(...ruleIntervals) : undefined;
   const step = Math.max(5, Math.min(120, params.stepMinutes || derivedRuleStep || 15));
 
-  // Alinhado com a Edge Function google-calendar-sync:
-  // Seg-Sex 08:00-12:00 / 13:00-18:00, Sábado 08:00-12:00, Domingo fechado.
-  const windows: Array<{ startMin: number; endMin: number }> =
-    profRules.length > 0
-      ? profRules.map((r) => ({
-          startMin: hmToMinutes(r.startTime),
-          endMin: hmToMinutes(r.endTime),
-        }))
-      : dow === 0
-        ? []
-        : dow === 6
-          ? [{ startMin: 8 * 60, endMin: 12 * 60 }]
-          : [
-              { startMin: 8 * 60, endMin: 12 * 60 },
-              { startMin: 13 * 60, endMin: 18 * 60 },
-            ];
+  const windows: Array<{ startMin: number; endMin: number }> = profRules.map((r) => ({
+    startMin: hmToMinutes(r.startTime),
+    endMin: hmToMinutes(r.endTime),
+  }));
 
   const suggestions: Array<{ hora: string; endHm: string; startIso: string; endIso: string }> = [];
   const seenHm = new Set<string>();

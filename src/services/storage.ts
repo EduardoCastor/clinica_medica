@@ -939,6 +939,7 @@ export const StorageService = {
         megaapiToken: clinicRow.megaapi_token
           ? String(clinicRow.megaapi_token)
           : baseClinic.megaapiToken || '',
+        autoSelectProfessional: Boolean(clinicRow.auto_select_professional),
         createdAt: clinicRow.created_at ? String(clinicRow.created_at) : '',
       };
     };
@@ -1212,6 +1213,7 @@ export const StorageService = {
         ...integrationWithKeyPayload,
         n8n_webhook_megaapi_inbound: merged.n8nWebhookMegaapiInbound?.trim() || null,
         automation_triggers: merged.automationTriggers || INITIAL_CLINIC.automationTriggers,
+        auto_select_professional: Boolean(merged.autoSelectProfessional),
       };
 
       const tryUpdate = async (payloadToSave: Record<string, unknown>) =>
@@ -1315,6 +1317,10 @@ export const StorageService = {
           persistedRow.institutional_bio != null
             ? String(persistedRow.institutional_bio)
             : '',
+        autoSelectProfessional:
+          persistedRow.auto_select_professional != null
+            ? Boolean(persistedRow.auto_select_professional)
+            : Boolean(merged.autoSelectProfessional),
       };
 
       setStored(STORAGE_KEYS.CLINIC, syncedClinic);
@@ -1491,6 +1497,7 @@ export const StorageService = {
           megaapiInstanceUrl: c.megaapi_instance_url ? String(c.megaapi_instance_url) : '',
           megaapiInstanceKey: c.megaapi_instance_key ? String(c.megaapi_instance_key) : '',
           megaapiToken: c.megaapi_token ? String(c.megaapi_token) : '',
+          autoSelectProfessional: Boolean(c.auto_select_professional),
           createdAt: c.created_at ? String(c.created_at) : '',
         };
         setStored(STORAGE_KEYS.CLINIC, hydratedClinic);

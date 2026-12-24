@@ -94,7 +94,7 @@ test('Frente 3A: filtro por filial não vaza profissionais de outra filial', () 
   assert.deepEqual(inBr3, []);
 });
 
-test('Frente 3B: seleção explícita obrigatória quando há 2+ profissionais compatíveis', () => {
+test('Frente 3B: seleção explícita obrigatória por padrão e seleção única apenas quando autoSelectEnabled = true', () => {
   const profs = [
     makeProf({ id: 'p-1', fullName: 'Dra. Um', branchIds: ['br-1'] }),
     makeProf({ id: 'p-2', fullName: 'Dr. Dois', branchIds: ['br-1'] }),
@@ -102,11 +102,19 @@ test('Frente 3B: seleção explícita obrigatória quando há 2+ profissionais c
   const multiSrv = makeService({ professionalIds: ['p-1', 'p-2'] });
   const singleSrv = makeService({ professionalIds: ['p-2'] });
 
-  const singleRes = resolveProfessionalSelectionOnServiceChange(singleSrv, profs, '', 'br-1', {
+  const singleManualRes = resolveProfessionalSelectionOnServiceChange(singleSrv, profs, '', 'br-1', {
     requireExplicitSelection: true,
+    autoSelectEnabled: false,
   });
-  assert.equal(singleRes.selectedProfessionalId, 'p-2');
-  assert.equal(singleRes.isAutoSelectedSingle, true);
+  assert.equal(singleManualRes.selectedProfessionalId, '');
+  assert.equal(singleManualRes.isAutoSelectedSingle, false);
+
+  const singleAutoRes = resolveProfessionalSelectionOnServiceChange(singleSrv, profs, '', 'br-1', {
+    requireExplicitSelection: false,
+    autoSelectEnabled: true,
+  });
+  assert.equal(singleAutoRes.selectedProfessionalId, 'p-2');
+  assert.equal(singleAutoRes.isAutoSelectedSingle, true);
 
   const multiEmptyRes = resolveProfessionalSelectionOnServiceChange(multiSrv, profs, '', 'br-1', {
     requireExplicitSelection: true,
@@ -136,6 +144,19 @@ test('Frente 3B: seleção explícita obrigatória quando há 2+ profissionais c
 test('Frente 3C: reservas pendentes expiradas não bloqueiam e reservas válidas bloqueiam', () => {
   const nowMs = Date.UTC(2026, 11, 21, 12, 0, 0);
   const slot = calculateEndTimeFromStart('2026-12-21', '10:00', 30);
+  const mondayRules: ProfessionalAvailabilityRule[] = [
+    {
+      id: 'rule-mon',
+      organizationId: 'org-1',
+      branchId: 'br-1',
+      professionalId: 'p-1',
+      dayOfWeek: 1,
+      startTime: '08:00',
+      endTime: '18:00',
+      slotIntervalMinutes: 30,
+      isActive: true,
+    },
+  ];
 
   const expiredReservation: Appointment = {
     id: 'apt-exp',
@@ -162,7 +183,7 @@ test('Frente 3C: reservas pendentes expiradas não bloqueiam e reservas válidas
     endIso: slot.endIso,
     nowMs,
     appointments: [expiredReservation],
-    availabilityRules: [],
+    availabilityRules: mondayRules,
     timeBlocks: [],
   });
   assert.equal(expiredCheck.available, true);
@@ -179,14 +200,14 @@ test('Frente 3C: reservas pendentes expiradas não bloqueiam e reservas válidas
     endIso: slot.endIso,
     nowMs,
     appointments: [activeReservation],
-    availabilityRules: [],
+    availabilityRules: mondayRules,
     timeBlocks: [],
   });
   assert.equal(activeCheck.available, false);
   assert.equal(activeCheck.code, 'APPOINTMENT_CONFLICT');
 });
 
-test('Frente 3D: slotIntervalMinutes e expediente padrão de fim de semana alinhados com Edge Function', () => {
+test('Frente 3D: slotIntervalMinutes respeitado e ausência de regras não gera horários fictícios', () => {
   const rules: ProfessionalAvailabilityRule[] = [
     {
       id: 'rule-30',
@@ -214,7 +235,7 @@ test('Frente 3D: slotIntervalMinutes e expediente padrão de fim de semana alinh
     ['08:00', '08:30', '09:00', '09:30']
   );
 
-  // Sem regras cadastradas: domingo fechado, sábado apenas manhã (08:00-12:00)
+  // Sem regras cadastradas: nenhum horário padrão silencioso (domingo ou sábado)
   const sundaySlots = buildAvailableSlotSuggestions({
     dateYmd: '2026-12-20', // Domingo
     branchId: 'br-1',
@@ -235,8 +256,7 @@ test('Frente 3D: slotIntervalMinutes e expediente padrão de fim de semana alinh
     availabilityRules: [],
     timeBlocks: [],
   });
-  assert.equal(saturdaySlots[0]?.hora, '08:00');
-  assert.equal(saturdaySlots[saturdaySlots.length - 1]?.hora, '11:00');
+  assert.deepEqual(saturdaySlots, []);
 });
 
 test('Frente 3E: migration SQL e Edge Function preservam segurança, transferência segura e avisos Google', () => {

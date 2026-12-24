@@ -25,9 +25,20 @@ export interface N8nAvailableSlot {
 export interface FetchAvailableSlotsResponse {
   slots: N8nAvailableSlot[];
   mensagem: string;
+  code?: string;
   error?: string;
   googleEventsAvailable?: boolean;
+  requiresConfirmation?: boolean;
   googleWarning?: string;
+  autoSelectEnabled?: boolean;
+  autoSelected?: boolean;
+  selectionCriterion?: string;
+  selectedProfessional?: {
+    id: string;
+    fullName: string;
+    councilNumber?: string;
+    email?: string;
+  };
   source?: 'n8n' | 'edge';
 }
 
@@ -39,6 +50,7 @@ export interface TenantN8nConfig {
   clinicCnpj?: string;
   branchId?: string;
   professionalId?: string;
+  specialtyId?: string;
   serviceId?: string;
   durationMinutes?: number;
   timezone?: string;
@@ -106,6 +118,7 @@ async function fetchPublicAvailabilityFromEdge(
         professionalId: isUuid(tenantConfig?.professionalId)
           ? tenantConfig?.professionalId
           : undefined,
+        specialtyId: isUuid(tenantConfig?.specialtyId) ? tenantConfig?.specialtyId : undefined,
         serviceId: isUuid(tenantConfig?.serviceId) ? tenantConfig?.serviceId : undefined,
         dateYmd: dataSelecionada,
         durationMinutes: tenantConfig?.durationMinutes,
@@ -126,9 +139,28 @@ async function fetchPublicAvailabilityFromEdge(
 
     const googleEventsAvailable =
       typeof data?.googleEventsAvailable === 'boolean' ? data.googleEventsAvailable : undefined;
+    const requiresConfirmation =
+      typeof data?.requiresConfirmation === 'boolean' ? data.requiresConfirmation : undefined;
     const googleWarning =
       typeof data?.googleWarning === 'string' && data.googleWarning.trim()
         ? data.googleWarning.trim()
+        : undefined;
+    const code =
+      typeof data?.code === 'string' && data.code.trim() ? data.code.trim() : undefined;
+    const rawSelProf =
+      data?.selectedProfessional && typeof data.selectedProfessional === 'object'
+        ? (data.selectedProfessional as Record<string, unknown>)
+        : null;
+    const selectedProfessional =
+      rawSelProf && rawSelProf.id
+        ? {
+            id: String(rawSelProf.id),
+            fullName: String(rawSelProf.fullName || ''),
+            councilNumber: rawSelProf.councilNumber
+              ? String(rawSelProf.councilNumber)
+              : undefined,
+            email: rawSelProf.email ? String(rawSelProf.email) : undefined,
+          }
         : undefined;
 
     return {
@@ -137,10 +169,20 @@ async function fetchPublicAvailabilityFromEdge(
         typeof data?.mensagem === 'string' && data.mensagem
           ? data.mensagem
           : slots.length === 0
-            ? 'Nenhum horário disponível nesta data'
+            ? 'Nenhum horário disponível nesta data.'
             : '',
+      ...(code ? { code } : {}),
       ...(googleEventsAvailable !== undefined ? { googleEventsAvailable } : {}),
+      ...(requiresConfirmation !== undefined ? { requiresConfirmation } : {}),
       ...(googleWarning ? { googleWarning } : {}),
+      ...(typeof data?.autoSelectEnabled === 'boolean'
+        ? { autoSelectEnabled: data.autoSelectEnabled }
+        : {}),
+      ...(typeof data?.autoSelected === 'boolean' ? { autoSelected: data.autoSelected } : {}),
+      ...(typeof data?.selectionCriterion === 'string'
+        ? { selectionCriterion: data.selectionCriterion }
+        : {}),
+      ...(selectedProfessional ? { selectedProfessional } : {}),
       source: 'edge',
     };
   } catch {
@@ -197,6 +239,9 @@ export async function fetchAvailableSlots(
     if (isUuid(tenantConfig?.professionalId)) {
       urlObj.searchParams.set('professional_id', tenantConfig.professionalId);
     }
+    if (isUuid(tenantConfig?.specialtyId)) {
+      urlObj.searchParams.set('specialty_id', tenantConfig.specialtyId);
+    }
     if (isUuid(tenantConfig?.serviceId)) urlObj.searchParams.set('service_id', tenantConfig.serviceId);
     if (tenantConfig?.durationMinutes && tenantConfig.durationMinutes > 0) {
       urlObj.searchParams.set('duration_minutes', String(tenantConfig.durationMinutes));
@@ -215,7 +260,11 @@ export async function fetchAvailableSlots(
 
       return {
         slots: [],
-        mensagem: 'Não foi possível consultar os horários disponíveis no momento.',
+        requiresConfirmation: true,
+        googleEventsAvailable: false,
+        code: 'GOOGLE_UNAVAILABLE',
+        mensagem:
+          'Não foi possível consultar os horários disponíveis no momento. A agenda deverá aguardar confirmação.',
         error: `Erro HTTP ${response.status} ao consultar disponibilidade.`,
       };
     }
@@ -233,11 +282,34 @@ export async function fetchAvailableSlots(
       .filter((s) => Boolean(s.inicio && s.hora));
 
     const mensagem: string =
-      dados?.mensagem || (slots.length === 0 ? 'Nenhum horário disponível nesta data' : '');
+      dados?.mensagem || (slots.length === 0 ? 'Nenhum horário disponível nesta data.' : '');
 
     return {
       slots,
       mensagem,
+      ...(typeof dados?.code === 'string' ? { code: dados.code } : {}),
+      ...(typeof dados?.requiresConfirmation === 'boolean'
+        ? { requiresConfirmation: dados.requiresConfirmation }
+        : {}),
+      ...(typeof dados?.googleEventsAvailable === 'boolean'
+        ? { googleEventsAvailable: dados.googleEventsAvailable }
+        : {}),
+      ...(typeof dados?.googleWarning === 'string' && dados.googleWarning.trim()
+        ? { googleWarning: dados.googleWarning.trim() }
+        : {}),
+      ...(typeof dados?.autoSelected === 'boolean' ? { autoSelected: dados.autoSelected } : {}),
+      ...(dados?.selectedProfessional &&
+      typeof dados.selectedProfessional === 'object' &&
+      (dados.selectedProfessional as Record<string, unknown>).id
+        ? {
+            selectedProfessional: {
+              id: String((dados.selectedProfessional as Record<string, unknown>).id),
+              fullName: String(
+                (dados.selectedProfessional as Record<string, unknown>).fullName || ''
+              ),
+            },
+          }
+        : {}),
       source: 'n8n',
     };
   } catch (err) {
@@ -247,7 +319,11 @@ export async function fetchAvailableSlots(
     const msg = err instanceof Error ? err.message : 'Erro de conexão com o serviço de agenda.';
     return {
       slots: [],
-      mensagem: 'Não foi possível carregar os horários no momento. Tente novamente em instantes.',
+      requiresConfirmation: true,
+      googleEventsAvailable: false,
+      code: 'GOOGLE_UNAVAILABLE',
+      mensagem:
+        'Não foi possível carregar os horários no momento. A agenda deverá aguardar confirmação.',
       error: msg,
     };
   }

@@ -80,6 +80,9 @@ export const ClinicSettings: React.FC = () => {
   const [megaapiInstanceUrl, setMegaapiInstanceUrl] = useState(clinic.megaapiInstanceUrl || '');
   const [megaapiInstanceKey, setMegaapiInstanceKey] = useState(clinic.megaapiInstanceKey || '');
   const [megaapiToken, setMegaapiToken] = useState(clinic.megaapiToken || '');
+  const [autoSelectProfessional, setAutoSelectProfessional] = useState<boolean>(
+    Boolean(clinic.autoSelectProfessional)
+  );
   const [megaapiStatus, setMegaapiStatus] = useState<MegaapiConnectionResult | null>(null);
   const [isTestingMegaapi, setIsTestingMegaapi] = useState(false);
 
@@ -163,6 +166,7 @@ export const ClinicSettings: React.FC = () => {
     setMegaapiInstanceUrl(clinic.megaapiInstanceUrl || '');
     setMegaapiInstanceKey(clinic.megaapiInstanceKey || '');
     setMegaapiToken(clinic.megaapiToken || '');
+    setAutoSelectProfessional(Boolean(clinic.autoSelectProfessional));
 
     if (!isUploadingLogo) {
       setLogoUrl(clinic.logoUrl || '');
@@ -430,6 +434,7 @@ export const ClinicSettings: React.FC = () => {
       megaapiInstanceUrl: normalizeMegaapiBaseUrl(megaapiInstanceUrl),
       megaapiInstanceKey: megaapiInstanceKey.trim(),
       megaapiToken: megaapiToken.trim(),
+      autoSelectProfessional: Boolean(autoSelectProfessional),
     };
 
     const res = await StorageService.saveClinicToCloud(payload);
@@ -1349,6 +1354,46 @@ export const ClinicSettings: React.FC = () => {
             onChange={(e) => setInstitutionalBio(e.target.value)}
             className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500 leading-relaxed"
           />
+        </div>
+
+        {/* Regra de Agendamento: Seleção Automática de Profissional */}
+        <div className="pt-4 border-t border-slate-100">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200">
+            <div className="space-y-1 max-w-2xl">
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="auto-select-professional-toggle"
+                  className="text-xs font-bold text-slate-900 cursor-pointer"
+                >
+                  Seleção automática de profissional pela especialidade
+                </label>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                    autoSelectProfessional
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {autoSelectProfessional ? 'Habilitado' : 'Desabilitado (Padrão)'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                <strong>Desabilitado (padrão):</strong> a recepção e o portal exigem seleção manual do profissional antes de exibir horários.{' '}
+                <strong>Habilitado:</strong> o sistema escolhe automaticamente um profissional elegível com horário realmente livre (expediente aberto + Google Agenda livre + sem conflito no NexClin), priorizando o horário mais cedo do dia e menos atendimentos agendados, permitindo troca manual.
+              </p>
+            </div>
+
+            <label className="inline-flex items-center gap-2 cursor-pointer shrink-0 select-none">
+              <input
+                id="auto-select-professional-toggle"
+                type="checkbox"
+                checked={autoSelectProfessional}
+                onChange={(e) => setAutoSelectProfessional(e.target.checked)}
+                className="sr-only peer"
+              />
+              <span className="relative w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-sky-500 rounded-full peer peer-checked:bg-sky-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-5 after:w-5 after:shadow-xs after:transition-transform peer-checked:after:translate-x-5" />
+            </label>
+          </div>
         </div>
 
         <div className="pt-4 border-t border-slate-100 space-y-3">
