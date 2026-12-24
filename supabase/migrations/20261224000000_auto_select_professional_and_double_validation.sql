@@ -550,7 +550,8 @@ DECLARE
   v_clinic RECORD;
   v_auto_select_enabled BOOLEAN := false;
   v_branch RECORD;
-  v_service RECORD;
+  v_service public.services%ROWTYPE;
+  v_has_service BOOLEAN := false;
   v_prof RECORD;
   v_integration RECORD;
   v_gcal RECORD;
@@ -639,13 +640,14 @@ BEGIN
   END IF;
 
   IF p_service_id IS NOT NULL THEN
-    SELECT id, name, duration_minutes, price, default_professional_id, is_active
+    SELECT *
     INTO v_service
     FROM public.services
     WHERE id = p_service_id
       AND organization_id = v_org.id
     LIMIT 1;
-    IF v_service.id IS NULL THEN
+    v_has_service := FOUND;
+    IF NOT v_has_service OR v_service.id IS NULL THEN
       RETURN jsonb_build_object(
         'success', false,
         'code', 'SERVICE_NOT_FOUND',
@@ -805,7 +807,7 @@ BEGIN
         )
       )
       AND (
-        v_service.id IS NULL
+        NOT v_has_service
         OR NOT EXISTS (SELECT 1 FROM public.service_professionals sp WHERE sp.service_id = v_service.id)
         OR EXISTS (
           SELECT 1 FROM public.service_professionals sp
@@ -839,7 +841,7 @@ BEGIN
         'city', v_branch.city,
         'state', v_branch.state
       ) ELSE NULL END,
-      'service', CASE WHEN v_service.id IS NOT NULL THEN jsonb_build_object(
+      'service', CASE WHEN v_has_service THEN jsonb_build_object(
         'id', v_service.id,
         'name', v_service.name,
         'durationMinutes', v_service.duration_minutes,
@@ -896,7 +898,7 @@ BEGIN
     END IF;
   END IF;
 
-  IF v_service.id IS NOT NULL
+  IF v_has_service
      AND EXISTS (SELECT 1 FROM public.service_professionals sp WHERE sp.service_id = v_service.id)
      AND NOT EXISTS (
        SELECT 1 FROM public.service_professionals sp
@@ -1021,7 +1023,7 @@ BEGIN
       'email', v_prof.email,
       'isActive', v_prof.is_active
     ),
-    'service', CASE WHEN v_service.id IS NOT NULL THEN jsonb_build_object(
+    'service', CASE WHEN v_has_service THEN jsonb_build_object(
       'id', v_service.id,
       'name', v_service.name,
       'durationMinutes', v_service.duration_minutes,

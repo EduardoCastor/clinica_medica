@@ -134,3 +134,20 @@ test('SQL diagnóstica é estritamente somente leitura e direcionada a ihebxlhbr
   assert.match(DIAG_SQL_SRC, /user_branch_access/);
   assert.match(DIAG_SQL_SRC, /professional_availability_rules/);
 });
+
+test('Hotfix SQL evita erro "record v_service is not assigned yet" quando p_service_id é NULL', () => {
+  const hotfixSql = read('supabase/migrations/20261224010000_fix_unassigned_v_service_record.sql');
+  const mainMigSql = read(
+    'supabase/migrations/20261224000000_auto_select_professional_and_double_validation.sql'
+  );
+  assert.doesNotMatch(hotfixSql, /v_service\s+RECORD/i);
+  assert.match(hotfixSql, /v_service\s+public\.services%ROWTYPE/);
+  assert.match(hotfixSql, /v_has_service\s+BOOLEAN\s*:=\s*false/);
+  assert.match(hotfixSql, /v_has_org\s+BOOLEAN\s*:=\s*false/);
+  const hotfixExecutableSql = hotfixSql.replace(/--.*$/gm, '');
+  assert.doesNotMatch(hotfixExecutableSql, /\b(DROP\s+TABLE|TRUNCATE)\b/i);
+
+  assert.doesNotMatch(mainMigSql, /v_service\s+RECORD/i);
+  assert.match(mainMigSql, /v_service\s+public\.services%ROWTYPE/);
+  assert.match(mainMigSql, /v_has_service\s+BOOLEAN\s*:=\s*false/);
+});
