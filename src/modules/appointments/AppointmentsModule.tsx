@@ -35,6 +35,7 @@ import {
 import { StorageService } from '../../services/storage';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { FinancialCloudService } from '../../services/financialCloudService';
+import { ServicesCloudService } from '../../services/servicesCloudService';
 import {
   SpecialtiesCloudService,
   getProfessionalSpecialtyIds,
@@ -58,6 +59,7 @@ import {
 
 interface AppointmentsModuleProps {
   onNavigateToRecord?: (patient: Patient) => void;
+  onNavigateTab?: (tab: 'users' | 'services') => void;
 }
 
 type ViewPeriodMode = 'day' | 'week' | 'month' | 'all';
@@ -145,7 +147,10 @@ function getProfessionalTheme(profId?: string, profColor?: string) {
   return PROFESSIONAL_BADGE_THEMES[hash % PROFESSIONAL_BADGE_THEMES.length];
 }
 
-export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNavigateToRecord }) => {
+export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({
+  onNavigateToRecord,
+  onNavigateTab,
+}) => {
   const { activeBranchId, setActiveBranchId, branches, clinic, organization } = useTenant();
   const {
     currentUser,
@@ -163,6 +168,12 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
   const canOpenMedicalRecords = canViewMenu('medical_records') || canConsultMenu('medical_records');
   const canSeeFinancialStatus = canViewMenu('financial') || canConsultMenu('financial');
   const canBillAppointment = canSeeFinancialStatus && canCreateInMenu('financial');
+  const scheduleSettingsTarget: 'users' | 'services' | null =
+    currentRole === 'super_admin' || currentRole === 'clinic_admin' || canEditInMenu('users')
+      ? 'users'
+      : canEditInMenu('services')
+        ? 'services'
+        : null;
 
   const authorizedBranches = useMemo(() => {
     const orgBranches = isUuid(organization.id)
@@ -376,7 +387,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
       }
 
       if (!silent) setIsSyncing(true);
-      const [res, patRes, specRes] = await Promise.all([
+      const [res, patRes, specRes, profCloudRes] = await Promise.all([
         StorageService.fetchAppointmentsFromCloudDetailed(undefined, {
           organizationId: organization.id,
           branchId: shouldFilterByBranch ? effectiveBranchId : undefined,
@@ -389,6 +400,9 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
           organizationId: organization.id,
           includeInactive: false,
         }).catch(() => ({ specialties: StorageService.getSpecialties(organization.id) })),
+        ServicesCloudService.fetchActiveProfessionalsFromCloud({
+          organizationId: organization.id,
+        }).catch(() => ({ professionals: StorageService.getProfessionals(organization.id) })),
       ]);
       setSpecialties(specRes.specialties);
       setSyncError(res.error || null);
@@ -411,7 +425,11 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
         : orgFiltered;
 
       setAppointments(filteredByBranch);
-      setProfessionals(StorageService.getProfessionals(organization.id));
+      if (profCloudRes.professionals.length > 0) {
+        setProfessionals(profCloudRes.professionals);
+      } else {
+        setProfessionals(StorageService.getProfessionals(organization.id));
+      }
       void loadBillingMetadata();
       setLastSyncedAt(
         new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -1612,6 +1630,14 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({ onNaviga
         preselectedNotes={preselectedNotes}
         defaultOverbook={defaultOverbook}
         defaultDate={referenceDate}
+        onOpenScheduleSettings={
+          onNavigateTab && scheduleSettingsTarget
+            ? () => {
+                setIsFormOpen(false);
+                onNavigateTab(scheduleSettingsTarget);
+              }
+            : undefined
+        }
         onSaveSuccess={(warning) => {
           void loadAppointments(true);
           if (warning) {

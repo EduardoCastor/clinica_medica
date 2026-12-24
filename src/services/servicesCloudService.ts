@@ -475,6 +475,47 @@ export function evaluateLocalSlotAvailability(params: {
 /**
  * Gera sugestões de horários disponíveis na agenda local para a data, profissional e duração do procedimento.
  */
+export function getWeekdayForDateYmd(dateYmd: string): number {
+  const [y, m, d] = (dateYmd || '').split('-').map(Number);
+  if (!y || !m || !d) return -1;
+  return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).getUTCDay();
+}
+
+export function hasOverlappingAvailabilityRule(
+  candidate: {
+    id?: string;
+    dayOfWeek: number;
+    branchId?: string | null;
+    startTime: string;
+    endTime: string;
+    isActive?: boolean;
+  },
+  existingRules: Array<{
+    id?: string;
+    dayOfWeek: number;
+    branchId?: string | null;
+    startTime: string;
+    endTime: string;
+    isActive?: boolean;
+  }>
+): boolean {
+  if (candidate.isActive === false) return false;
+  const cStart = hmToMinutes(candidate.startTime);
+  const cEnd = hmToMinutes(candidate.endTime);
+  if (cEnd <= cStart) return false;
+  return existingRules.some((rule) => {
+    if (rule.isActive === false) return false;
+    if (candidate.id && rule.id && candidate.id === rule.id) return false;
+    if (Number(rule.dayOfWeek) !== Number(candidate.dayOfWeek)) return false;
+    const branchApplies =
+      !rule.branchId || !candidate.branchId || rule.branchId === candidate.branchId;
+    if (!branchApplies) return false;
+    const rStart = hmToMinutes(rule.startTime);
+    const rEnd = hmToMinutes(rule.endTime);
+    return cStart < rEnd && cEnd > rStart;
+  });
+}
+
 export function buildAvailableSlotSuggestions(params: {
   dateYmd: string;
   branchId?: string;
@@ -492,9 +533,8 @@ export function buildAvailableSlotSuggestions(params: {
   if (!params.dateYmd || !params.professionalId) return [];
   const duration = Math.max(1, Math.min(720, Math.round(params.durationMinutes || 30)));
 
-  const [y, m, d] = params.dateYmd.split('-').map(Number);
-  if (!y || !m || !d) return [];
-  const dow = new Date(y, m - 1, d).getDay();
+  const dow = getWeekdayForDateYmd(params.dateYmd);
+  if (dow < 0) return [];
 
   const profRules = params.availabilityRules.filter(
     (r) =>
@@ -1151,9 +1191,50 @@ export const ServicesCloudService = {
       const orgId = await resolveOrgUuid(input.organizationId);
       if (!orgId) return { success: false, error: 'Organização não encontrada.' };
 
+      const normalizedBranchId = isServiceUuid(input.branchId) ? input.branchId : null;
+      if (input.isActive !== false) {
+        const { data: sameDayRows } = await supabase
+          .from('professional_availability_rules')
+          .select('id, day_of_week, branch_id, start_time, end_time, is_active')
+          .eq('organization_id', orgId)
+          .eq('professional_id', input.professionalId)
+          .eq('day_of_week', input.dayOfWeek)
+          .eq('is_active', true);
+
+        const existingSameDay = ((sameDayRows || []) as Array<Record<string, unknown>>).map(
+          (r) => ({
+            id: String(r.id),
+            dayOfWeek: Number(r.day_of_week),
+            branchId: r.branch_id ? String(r.branch_id) : null,
+            startTime: String(r.start_time || '').slice(0, 5),
+            endTime: String(r.end_time || '').slice(0, 5),
+            isActive: r.is_active !== false,
+          })
+        );
+
+        if (
+          hasOverlappingAvailabilityRule(
+            {
+              id: input.id,
+              dayOfWeek: input.dayOfWeek,
+              branchId: normalizedBranchId,
+              startTime: input.startTime,
+              endTime: input.endTime,
+              isActive: true,
+            },
+            existingSameDay
+          )
+        ) {
+          return {
+            success: false,
+            error: `Já existe um período de atendimento sobreposto em ${WEEKDAY_LABELS[input.dayOfWeek] || 'neste dia'} (${input.startTime} – ${input.endTime}).`,
+          };
+        }
+      }
+
       const payload: Record<string, unknown> = {
         organization_id: orgId,
-        branch_id: isServiceUuid(input.branchId) ? input.branchId : null,
+        branch_id: normalizedBranchId,
         professional_id: input.professionalId,
         day_of_week: input.dayOfWeek,
         start_time: input.startTime,

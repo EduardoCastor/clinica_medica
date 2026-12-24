@@ -59,6 +59,16 @@ import {
 import { TeamCloudService, isUuid } from '../../services/teamCloudService';
 import { SpecialtyMultiSelector } from '../../components/SpecialtyMultiSelector';
 import {
+  EditableSchedulePeriod,
+  ProfessionalScheduleEditor,
+  makeScheduleLocalKey,
+} from '../../components/ProfessionalScheduleEditor';
+import {
+  ServicesCloudService,
+  WEEKDAY_LABELS,
+  hasOverlappingAvailabilityRule,
+} from '../../services/servicesCloudService';
+import {
   getProfessionalSpecialtyIds,
   getProfessionalSpecialtyNames,
 } from '../../services/specialtiesCloudService';
@@ -144,6 +154,10 @@ export const TeamManagement: React.FC = () => {
   const [profGoogleBusy, setProfGoogleBusy] = useState(false);
   const [profGoogleFeedback, setProfGoogleFeedback] = useState<string | null>(null);
   const [profGoogleError, setProfGoogleError] = useState<string | null>(null);
+  const [profSchedulePeriods, setProfSchedulePeriods] = useState<EditableSchedulePeriod[]>([]);
+  const [profInitialRuleIds, setProfInitialRuleIds] = useState<string[]>([]);
+  const [profScheduleLoading, setProfScheduleLoading] = useState(false);
+  const [profScheduleError, setProfScheduleError] = useState<string | null>(null);
 
   // Modal Criar Usuário
   const [createUserModalOpen, setCreateUserModalOpen] = useState(false);
@@ -327,6 +341,10 @@ export const TeamManagement: React.FC = () => {
     setProfBranchIds(branches[0]?.id ? [branches[0].id] : []);
     setProfLinkedUserId('');
     setProfIsActive(true);
+    setProfSchedulePeriods([]);
+    setProfInitialRuleIds([]);
+    setProfScheduleError(null);
+    setProfScheduleLoading(false);
     setProfModalOpen(true);
   };
 
@@ -414,6 +432,41 @@ export const TeamManagement: React.FC = () => {
     setProfBranchIds(prof.branchIds.length > 0 ? prof.branchIds : branches[0]?.id ? [branches[0].id] : []);
     setProfLinkedUserId(prof.userProfileId || '');
     setProfIsActive(prof.isActive !== false);
+    setProfSchedulePeriods([]);
+    setProfInitialRuleIds([]);
+    setProfScheduleError(null);
+    if (isSupabaseAuthMode && isUuid(cloudOrgId) && isUuid(prof.id)) {
+      setProfScheduleLoading(true);
+      void ServicesCloudService.fetchAvailabilityAndBlocksFromCloud({
+        organizationId: cloudOrgId,
+        professionalId: prof.id,
+      })
+        .then((schedRes) => {
+          if (schedRes.error) {
+            setProfScheduleError(schedRes.error);
+          }
+          const loaded: EditableSchedulePeriod[] = schedRes.rules.map((r) => ({
+            localKey: r.id || makeScheduleLocalKey(),
+            id: r.id,
+            dayOfWeek: r.dayOfWeek,
+            branchId: r.branchId ?? null,
+            startTime: r.startTime,
+            endTime: r.endTime,
+            breakStartTime: r.breakStartTime || '',
+            breakEndTime: r.breakEndTime || '',
+            slotIntervalMinutes:
+              r.slotIntervalMinutes != null ? String(r.slotIntervalMinutes) : '',
+            isActive: r.isActive !== false,
+          }));
+          setProfSchedulePeriods(loaded);
+          setProfInitialRuleIds(loaded.map((p) => p.id).filter((id): id is string => Boolean(id)));
+        })
+        .finally(() => {
+          setProfScheduleLoading(false);
+        });
+    } else {
+      setProfScheduleLoading(false);
+    }
     void loadGoogleCalendarsForProfessionalModal(prof);
     setProfModalOpen(true);
   };
@@ -451,6 +504,80 @@ export const TeamManagement: React.FC = () => {
       return;
     }
 
+    // Validar períodos de expediente antes de gravar
+    setProfScheduleError(null);
+    const toMins = (hm: string) => {
+      const [h, m] = (hm || '00:00').split(':').map(Number);
+      return (h || 0) * 60 + (m || 0);
+    };
+    const seenValidated: Array<{
+      id?: string;
+      dayOfWeek: number;
+      branchId?: string | null;
+      startTime: string;
+      endTime: string;
+      isActive?: boolean;
+    }> = [];
+    for (const period of profSchedulePeriods) {
+      const dayLabel = WEEKDAY_LABELS[period.dayOfWeek] || `Dia ${period.dayOfWeek}`;
+      if (toMins(period.endTime) <= toMins(period.startTime)) {
+        const msg = `Horário inválido em ${dayLabel}: término (${period.endTime}) deve ser posterior ao início (${period.startTime}).`;
+        setProfScheduleError(msg);
+        setFeedbackError(msg);
+        return;
+      }
+      if (
+        (period.breakStartTime && !period.breakEndTime) ||
+        (!period.breakStartTime && period.breakEndTime)
+      ) {
+        const msg = `Em ${dayLabel}, informe início e fim da pausa ou deixe ambos em branco.`;
+        setProfScheduleError(msg);
+        setFeedbackError(msg);
+        return;
+      }
+      if (period.breakStartTime && period.breakEndTime) {
+        const bs = toMins(period.breakStartTime);
+        const be = toMins(period.breakEndTime);
+        const s = toMins(period.startTime);
+        const e = toMins(period.endTime);
+        if (be <= bs || bs < s || be > e) {
+          const msg = `Em ${dayLabel}, a pausa (${period.breakStartTime}–${period.breakEndTime}) deve estar dentro do expediente (${period.startTime}–${period.endTime}).`;
+          setProfScheduleError(msg);
+          setFeedbackError(msg);
+          return;
+        }
+      }
+      if (
+        period.isActive &&
+        hasOverlappingAvailabilityRule(
+          {
+            id: period.id,
+            dayOfWeek: period.dayOfWeek,
+            branchId: period.branchId,
+            startTime: period.startTime,
+            endTime: period.endTime,
+            isActive: true,
+          },
+          seenValidated
+        )
+      ) {
+        const msg = `Períodos sobrepostos em ${dayLabel} (${period.startTime}–${period.endTime}). Ajuste os horários antes de salvar.`;
+        setProfScheduleError(msg);
+        setFeedbackError(msg);
+        return;
+      }
+      if (period.isActive) {
+        seenValidated.push({
+          id: period.id,
+          dayOfWeek: period.dayOfWeek,
+          branchId: period.branchId,
+          startTime: period.startTime,
+          endTime: period.endTime,
+          isActive: true,
+        });
+      }
+    }
+
     setIsSaving(true);
     try {
       if (isSupabaseAuthMode) {
@@ -475,6 +602,42 @@ export const TeamManagement: React.FC = () => {
           return;
         }
 
+        const savedProfId = editingProfId || res.professional?.id || '';
+        let scheduleWarning = '';
+        if (savedProfId && isUuid(savedProfId)) {
+          const keptIds = new Set(
+            profSchedulePeriods.map((p) => p.id).filter((id): id is string => Boolean(id))
+          );
+          const deletedIds = profInitialRuleIds.filter((id) => !keptIds.has(id));
+          for (const delId of deletedIds) {
+            const delRes = await ServicesCloudService.deleteAvailabilityRuleInCloud(delId);
+            if (!delRes.success && delRes.error) {
+              scheduleWarning = ` (Aviso expediente: ${delRes.error})`;
+            }
+          }
+          for (const period of profSchedulePeriods) {
+            const slotInt = period.slotIntervalMinutes.trim()
+              ? Number(period.slotIntervalMinutes)
+              : null;
+            const saveRuleRes = await ServicesCloudService.saveAvailabilityRuleToCloud({
+              id: period.id,
+              organizationId: cloudOrgId,
+              branchId: period.branchId,
+              professionalId: savedProfId,
+              dayOfWeek: period.dayOfWeek,
+              startTime: period.startTime,
+              endTime: period.endTime,
+              breakStartTime: period.breakStartTime || null,
+              breakEndTime: period.breakEndTime || null,
+              slotIntervalMinutes: slotInt,
+              isActive: period.isActive,
+            });
+            if (!saveRuleRes.success && saveRuleRes.error) {
+              scheduleWarning = ` (Aviso expediente: ${saveRuleRes.error})`;
+            }
+          }
+        }
+
         let googleAutoMsg = '';
         if (googleIntegrationInfo?.connectionStatus === 'connected') {
           const gSync = await GoogleCalendarService.syncOrganizationCalendars(cloudOrgId);
@@ -493,7 +656,9 @@ export const TeamManagement: React.FC = () => {
         setFeedbackSuccess(
           (editingProfId
             ? `Profissional ${profName.trim()} atualizado com sucesso.`
-            : `Profissional ${profName.trim()} cadastrado com sucesso.`) + googleAutoMsg
+            : `Profissional ${profName.trim()} cadastrado com sucesso.`) +
+            googleAutoMsg +
+            scheduleWarning
         );
       } else if (isDevSimulationMode) {
         const profObj: Professional = {
@@ -2118,7 +2283,7 @@ export const TeamManagement: React.FC = () => {
           ===================================================================== */}
       {profModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4 my-6">
+          <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 space-y-4 my-6 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-base font-bold text-slate-900">
                 {editingProfId ? 'Editar Profissional de Saúde' : 'Cadastrar Profissional de Saúde'}
@@ -2267,6 +2432,15 @@ export const TeamManagement: React.FC = () => {
                   Profissional ativo na agenda e atendimentos
                 </span>
               </label>
+
+              <ProfessionalScheduleEditor
+                periods={profSchedulePeriods}
+                onChange={setProfSchedulePeriods}
+                branches={branches}
+                defaultBranchId={profBranchIds.length === 1 ? profBranchIds[0] : null}
+                isLoading={profScheduleLoading}
+                errorMessage={profScheduleError}
+              />
 
               {editingProfId && isSupabaseAuthMode && (
                 <div className="p-3.5 rounded-xl bg-sky-50/60 border border-sky-200 space-y-2.5">

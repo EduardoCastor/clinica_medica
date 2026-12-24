@@ -287,9 +287,14 @@ function computeSlots(params: {
     if (!Number.isNaN(s) && !Number.isNaN(e) && e > s) busy.push({ startMs: s, endMs: e });
   }
 
-  // Conflitos de agendamentos consideram TODAS as filiais do profissional
+  // Conflitos de agendamentos consideram TODAS as filiais do profissional (ignora cancelados e reservas expiradas)
+  const nowMsForFilter = Date.now();
   for (const a of params.appointments) {
     if (String(a.status || '') === 'cancelled') continue;
+    if (String(a.googleSyncStatus || '') === 'pending_reservation' && a.reservationExpiresAt) {
+      const expMs = Date.parse(String(a.reservationExpiresAt));
+      if (!Number.isNaN(expMs) && expMs < nowMsForFilter) continue;
+    }
     const s = Date.parse(String(a.startTime || ''));
     const e = Date.parse(String(a.endTime || ''));
     if (!Number.isNaN(s) && !Number.isNaN(e) && e > s) busy.push({ startMs: s, endMs: e });
@@ -871,12 +876,13 @@ async function callerCanAccessBranch(
   }
   if (!caller.profileId) return false;
   if (caller.defaultBranchId && caller.defaultBranchId === branchId) return true;
-  const { data: branchRows } = await adminClient
-    .from('user_branches')
+  const { data: branchRows, error: branchErr } = await adminClient
+    .from('user_branch_access')
     .select('branch_id')
     .eq('organization_id', organizationId)
     .eq('user_profile_id', caller.profileId);
-  if (!branchRows || branchRows.length === 0) return true;
+  if (branchErr) return false;
+  if (!branchRows || branchRows.length === 0) return false;
   return branchRows.some((b) => String(b.branch_id) === branchId);
 }
 

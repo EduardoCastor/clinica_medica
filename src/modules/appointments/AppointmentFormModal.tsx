@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   X,
   Calendar,
@@ -42,6 +42,7 @@ import {
 import { useTenant } from '../../contexts/TenantContext';
 import { fetchAvailableSlots, N8nAvailableSlot } from '../../services/n8nService';
 import { formatCpf, formatPhone } from '../../services/brazilianFormatters';
+import { GoogleCalendarService } from '../../services/googleCalendarService';
 
 interface AppointmentFormModalProps {
   isOpen: boolean;
@@ -52,6 +53,7 @@ interface AppointmentFormModalProps {
   preselectedNotes?: string;
   defaultOverbook?: boolean;
   defaultDate?: string;
+  onOpenScheduleSettings?: () => void;
   onSaveSuccess: (googleSyncWarning?: string) => void;
 }
 
@@ -69,6 +71,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   preselectedNotes,
   defaultOverbook = false,
   defaultDate,
+  onOpenScheduleSettings,
   onSaveSuccess,
 }) => {
   const { branches, activeBranchId, clinic, organization } = useTenant();
@@ -131,6 +134,10 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [googleCalStatusByProf, setGoogleCalStatusByProf] = useState<
+    Record<string, string>
+  >({});
+  const loadSlotsSeqRef = useRef(0);
 
   const autoSelectEnabled = Boolean(clinic.autoSelectProfessional);
 
@@ -180,9 +187,8 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       setIsOverbook(Boolean(existingAppointment.isOverbook));
       setSendToN8n(false);
     } else {
-      const initialSrv = activeServicesInit[0] || latestServices[0];
       const profResolution = resolveProfessionalSelectionOnServiceChange(
-        initialSrv,
+        undefined,
         latestProfs,
         preselectedProfessionalId || '',
         defaultBranch,
@@ -194,7 +200,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       setPatientMode(latestPatients.length > 0 ? 'existing' : 'new');
       setBranchId(defaultBranch);
       setPatientId(preselectedIsActive ? preselectedPatientId || '' : latestPatients[0]?.id || '');
-      setServiceId(initialSrv?.id || '');
+      setServiceId('');
       setProfessionalId(
         preselectedProfessionalId &&
           profResolution.compatibleProfessionals.some((p) => p.id === preselectedProfessionalId)
@@ -204,7 +210,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       setRoomId(rooms[0]?.id || '');
       setDate(defaultDate || getLocalTodayIso());
       setTime('09:00');
-      setDurationMinutes(initialSrv?.durationMinutes || 30);
+      setDurationMinutes(30);
       setStatus('scheduled');
       setAppointmentType('presencial');
       setNotes(preselectedNotes || '');
@@ -244,11 +250,22 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
         organizationId: organization.id,
         includeInactive: false,
       }),
-    ]).then(([patRes, profResCloud, srvRes, schedRes, aptRes, specRes]) => {
+      GoogleCalendarService.fetchStatus(organization.id).catch(() => ({
+        integration: null,
+        professionalCalendars: [],
+        syncLogs: [],
+      })),
+    ]).then(([patRes, profResCloud, srvRes, schedRes, aptRes, specRes, googleRes]) => {
       if (cancelled) return;
       if (specRes.specialties.length > 0) {
         setSpecialties(specRes.specialties);
       }
+
+      const calMap: Record<string, string> = {};
+      for (const cal of googleRes.professionalCalendars || []) {
+        calMap[cal.professionalId] = cal.syncStatus || 'linked';
+      }
+      setGoogleCalStatusByProf(calMap);
 
       const freshProfs =
         profResCloud.professionals.length > 0 ? profResCloud.professionals : latestProfs;
@@ -266,7 +283,11 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
         const activeSrvs = srvRes.services.filter((s) => s.isActive !== false);
         if (!existingAppointment) {
           setServiceId((prevSrvId) => {
-            const kept = activeSrvs.find((s) => s.id === prevSrvId) || activeSrvs[0];
+            if (!prevSrvId) {
+              // Sem procedimento pré-selecionado: mantém todos os profissionais ativos visíveis
+              return '';
+            }
+            const kept = activeSrvs.find((s) => s.id === prevSrvId);
             if (kept) {
               setDurationMinutes(kept.durationMinutes);
               const profRes = resolveProfessionalSelectionOnServiceChange(
@@ -281,27 +302,18 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
               );
               return kept.id;
             }
-            return prevSrvId;
+            return '';
           });
         }
       } else if (!existingAppointment && profResCloud.professionals.length > 0) {
-        const profRes = resolveProfessionalSelectionOnServiceChange(
-          activeServicesInit[0] || latestServices[0],
-          freshProfs,
-          preselectedProfessionalId || '',
-          defaultBranch,
-          { requireExplicitSelection: true, autoSelectEnabled: false }
-        );
         setProfessionalId((prevP) =>
-          prevP && profRes.compatibleProfessionals.some((p) => p.id === prevP) ? prevP : ''
+          prevP && freshProfs.some((p) => p.id === prevP) ? prevP : ''
         );
       }
 
       setAvailabilityRules(schedRes.rules);
       setTimeBlocks(schedRes.blocks);
-      if (aptRes.appointments.length > 0) {
-        setCloudAppointments(aptRes.appointments);
-      }
+      setCloudAppointments(aptRes.appointments);
 
       if (!existingAppointment) {
         if (activeList.length > 0) {
@@ -513,6 +525,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
 
   const loadSlots = async (targetDate: string) => {
     if (!targetDate) return;
+    const reqSeq = ++loadSlotsSeqRef.current;
     setSlotsLoading(true);
     setSlotsInfo('');
     setGoogleWarning('');
@@ -528,6 +541,7 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
           organizationId: organization.id,
         }),
       ]);
+      if (reqSeq !== loadSlotsSeqRef.current) return;
       setCloudAppointments(aptRes.appointments);
       setAvailabilityRules(schedRes.rules);
       setTimeBlocks(schedRes.blocks);
@@ -549,12 +563,13 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
           branchId,
           professionalId: professionalId || undefined,
           specialtyId: specialtyFilter !== 'all' ? specialtyFilter : undefined,
-          serviceId,
+          serviceId: serviceId || undefined,
           durationMinutes,
           timezone: organization.timezone,
-          // Na seleção automática ou quando não há webhook customizado, prioriza Edge Function (validação dupla real)
-          preferEdge: !professionalId || !clinic.n8nWebhookDisponibilidade,
+          // Prioriza Edge Function autenticada (validação dupla real contra regras + Google Agenda)
+          preferEdge: true,
         });
+        if (reqSeq !== loadSlotsSeqRef.current) return;
 
         setAvailabilityCode(res.code || '');
 
@@ -602,7 +617,9 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
         );
       }
     } finally {
-      setSlotsLoading(false);
+      if (reqSeq === loadSlotsSeqRef.current) {
+        setSlotsLoading(false);
+      }
     }
   };
 
@@ -643,8 +660,8 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       return;
     }
 
-    if (selectableServices.length > 0 && !selectedService) {
-      setErrorMessage('Selecione um procedimento para calcular a duração do atendimento.');
+    if (selectableServices.length > 0 && serviceId && !selectedService) {
+      setErrorMessage('O procedimento selecionado não foi encontrado. Selecione outro procedimento.');
       return;
     }
 
@@ -958,9 +975,11 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                 onChange={(e) => handleSelectService(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
-                {selectableServices.length === 0 && (
-                  <option value="">Nenhum procedimento ativo cadastrado</option>
-                )}
+                <option value="">
+                  {selectableServices.length === 0
+                    ? 'Nenhum procedimento ativo cadastrado'
+                    : 'Todos os profissionais / Selecione o procedimento...'}
+                </option>
                 {selectableServices.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name} ({s.durationMinutes} min)
@@ -1003,11 +1022,20 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                       : 'Selecione o profissional...'}
                   </option>
                 )}
-                {filteredCompatibleProfessionals.map((pr) => (
-                  <option key={pr.id} value={pr.id}>
-                    {pr.fullName} ({pr.councilNumber})
-                  </option>
-                ))}
+                {filteredCompatibleProfessionals.map((pr) => {
+                  const gStatus = googleCalStatusByProf[pr.id];
+                  const gLabel =
+                    gStatus === 'synced'
+                      ? ' • Google OK'
+                      : gStatus
+                        ? ` • Google: ${gStatus}`
+                        : ' • Sem Google';
+                  return (
+                    <option key={pr.id} value={pr.id}>
+                      {pr.fullName} ({pr.councilNumber}){gLabel}
+                    </option>
+                  );
+                })}
               </select>
               {isAutoSelectedCurrent && (
                 <p className="text-[10px] text-emerald-700 mt-1">
@@ -1026,7 +1054,10 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                   type="date"
                   required
                   value={date}
-                  onChange={(e) => setDate(e.target.value)}
+                  onChange={(e) => {
+                    invalidateAvailability();
+                    setDate(e.target.value);
+                  }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
               </div>
@@ -1065,9 +1096,20 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
             {!slotValidation.available && (
               <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 text-xs text-rose-800">
                 <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                <div>
+                <div className="flex-1 space-y-1">
                   <strong className="font-bold block">Horário Indisponível</strong>
                   <span>{slotValidation.reason}</span>
+                  {slotValidation.code === 'NO_SCHEDULE_CONFIGURED' && onOpenScheduleSettings && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={onOpenScheduleSettings}
+                        className="mt-1 inline-flex items-center gap-1 font-bold text-sky-700 hover:text-sky-900 underline"
+                      >
+                        Configurar expediente do profissional
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1126,10 +1168,21 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
                   ))}
                 </div>
               ) : (
-                <p className="text-[11px] text-slate-600">
-                  {slotsInfo ||
-                    'Nenhum horário livre encontrado para esta data e duração com as regras de expediente/bloqueios atuais.'}
-                </p>
+                <div className="text-[11px] text-slate-600 space-y-1">
+                  <p>
+                    {slotsInfo ||
+                      'Nenhum horário livre encontrado para esta data e duração com as regras de expediente/bloqueios atuais.'}
+                  </p>
+                  {availabilityCode === 'NO_SCHEDULE_CONFIGURED' && onOpenScheduleSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenScheduleSettings}
+                      className="font-bold text-sky-700 hover:text-sky-900 underline"
+                    >
+                      Abrir Equipe & Profissionais para configurar dias e horários
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>

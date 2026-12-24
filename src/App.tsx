@@ -385,7 +385,10 @@ const MainAppContent: React.FC = () => {
                         />
                       )}
                       {activeClinicTab === 'appointments' && (
-                        <AppointmentsModule onNavigateToRecord={handleNavigateToRecord} />
+                        <AppointmentsModule
+                          onNavigateToRecord={handleNavigateToRecord}
+                          onNavigateTab={handleTabChange}
+                        />
                       )}
                       {activeClinicTab === 'services' && <ServicesModule />}
                       {activeClinicTab === 'specialties' && <SpecialtiesModule />}

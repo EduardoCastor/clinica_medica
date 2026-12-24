@@ -50,7 +50,7 @@ export const ServicesModule: React.FC = () => {
   const [activeSubTab, setActiveSubTab] = useState<'catalog' | 'schedule'>('catalog');
   const [services, setServices] = useState<Service[]>(() => StorageService.getServices());
   const [professionals, setProfessionals] = useState<Professional[]>(() =>
-    StorageService.getProfessionals().filter((p) => p.isActive !== false)
+    StorageService.getProfessionals(organization.id).filter((p) => p.isActive !== false)
   );
   const [availabilityRules, setAvailabilityRules] = useState<ProfessionalAvailabilityRule[]>([]);
   const [timeBlocks, setTimeBlocks] = useState<ProfessionalTimeBlock[]>([]);
@@ -109,13 +109,18 @@ export const ServicesModule: React.FC = () => {
     setIsLoading(true);
     setBannerError('');
     try {
-      const latestProfs = StorageService.getProfessionals().filter((p) => p.isActive !== false);
-      setProfessionals(latestProfs);
+      const cachedProfs = StorageService.getProfessionals(organization.id).filter(
+        (p) => p.isActive !== false
+      );
+      setProfessionals(cachedProfs);
       setSelectedScheduleProfId((prev) =>
-        prev && latestProfs.some((p) => p.id === prev) ? prev : latestProfs[0]?.id || ''
+        prev && cachedProfs.some((p) => p.id === prev) ? prev : cachedProfs[0]?.id || ''
       );
 
-      const [srvRes, schedRes, specRes] = await Promise.all([
+      const [profResCloud, srvRes, schedRes, specRes] = await Promise.all([
+        ServicesCloudService.fetchActiveProfessionalsFromCloud({
+          organizationId: organization.id,
+        }),
         ServicesCloudService.fetchServicesWithProfessionalsFromCloud({
           organizationId: organization.id,
           includeInactive: true,
@@ -129,6 +134,13 @@ export const ServicesModule: React.FC = () => {
           includeInactive: true,
         }),
       ]);
+
+      const freshProfs =
+        profResCloud.professionals.length > 0 ? profResCloud.professionals : cachedProfs;
+      setProfessionals(freshProfs);
+      setSelectedScheduleProfId((prev) =>
+        prev && freshProfs.some((p) => p.id === prev) ? prev : freshProfs[0]?.id || ''
+      );
 
       setSpecialties(specRes.specialties);
       if (srvRes.error) {
@@ -902,8 +914,9 @@ export const ServicesModule: React.FC = () => {
 
               <div className="space-y-2">
                 {selectedProfRules.length === 0 ? (
-                  <p className="text-xs text-slate-400 italic py-4 text-center">
-                    Nenhuma regra semanal cadastrada (horário padrão livre das 08:00 às 18:00).
+                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl py-3 px-3 text-center">
+                    Nenhuma regra semanal cadastrada. Enquanto não houver horários ativos, o profissional aparecerá como{' '}
+                    <strong>“Profissional sem agenda aberta para o período desejado”</strong>.
                   </p>
                 ) : (
                   selectedProfRules.map((rule) => (

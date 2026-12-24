@@ -5535,25 +5535,6 @@ export const StorageService = {
             };
           }
         }
-      } else if (!isUuid(input.existingAppointmentId)) {
-        const { data: srvRow } = await supabase
-          .from('services')
-          .select('id, name, duration_minutes, price, is_active')
-          .eq('organization_id', supaOrgId)
-          .eq('is_active', true)
-          .order('name', { ascending: true })
-          .limit(1)
-          .maybeSingle();
-        if (srvRow?.id) {
-          supaServiceId = String(srvRow.id);
-          resolvedServiceRow = {
-            id: supaServiceId,
-            name: String(srvRow.name || 'Consulta'),
-            duration_minutes: Number(srvRow.duration_minutes || 30),
-            price: Number(srvRow.price || 0),
-            is_active: true,
-          };
-        }
       }
 
       const supaRoomId = isUuid(input.roomId) ? input.roomId : undefined;
