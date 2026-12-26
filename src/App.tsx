@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { TenantProvider, useTenant } from './contexts/TenantContext';
 import { Navbar } from './components/Navbar';
@@ -504,6 +505,7 @@ export default function App() {
     <TenantProvider>
       <AuthProvider>
         <MainAppContent />
+        <Analytics />
       </AuthProvider>
     </TenantProvider>
   );
