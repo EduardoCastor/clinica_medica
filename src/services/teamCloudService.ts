@@ -21,6 +21,7 @@ import {
   ALL_USER_ROLES,
   DEFAULT_ROLE_PERMISSIONS,
   MENU_DEFINITIONS,
+  normalizeAdditionalRoles,
   resolveEffectivePermissions,
 } from './rbacConfig';
 import { mapDbOrgRowToOrganization } from './saasCloudService';
@@ -310,8 +311,23 @@ function mapUserPermissionsRows(
 function mapUserProfileRow(
   row: Record<string, unknown>,
   authorizedBranchIds: string[],
-  userPermRows: Array<Record<string, unknown>>
+  userPermRows: Array<Record<string, unknown>>,
+  additionalRoleValues?: unknown[]
 ): UserProfile {
+  const primaryRole = (row.role_code as UserRole) || 'receptionist';
+  const rawExtraRoles: UserRole[] = Array.isArray(additionalRoleValues)
+    ? additionalRoleValues
+        .map((item) => {
+          if (typeof item === 'string') return item.trim() as UserRole;
+          if (item && typeof item === 'object' && 'role_code' in item) {
+            return String((item as Record<string, unknown>).role_code || '').trim() as UserRole;
+          }
+          return '' as UserRole;
+        })
+        .filter((r): r is UserRole => Boolean(r) && ALL_USER_ROLES.includes(r))
+    : [];
+  const additionalRoles = normalizeAdditionalRoles(primaryRole, rawExtraRoles);
+
   return {
     id: String(row.id),
     userId: row.user_id ? String(row.user_id) : undefined,
@@ -327,7 +343,8 @@ function mapUserProfileRow(
     email: String(row.email || ''),
     phone: String(row.phone || ''),
     avatarUrl: row.avatar_url ? String(row.avatar_url) : undefined,
-    role: (row.role_code as UserRole) || 'receptionist',
+    role: primaryRole,
+    additionalRoles,
     isActive: row.is_active !== false,
     permissions: mapUserPermissionsRows(userPermRows),
     createdAt: row.created_at ? String(row.created_at) : undefined,
@@ -813,7 +830,15 @@ export const TeamCloudService = {
           ? (payload.role_permissions as Array<Record<string, unknown>>)
           : [];
 
-        const profile = mapUserProfileRow(profRow, authBranches, userPermRows);
+        const additionalRoleRows = Array.isArray(payload.additional_roles)
+          ? payload.additional_roles
+          : [];
+        const profile = mapUserProfileRow(
+          profRow,
+          authBranches,
+          userPermRows,
+          additionalRoleRows
+        );
         profile.lastSignInAt = session.user.last_sign_in_at;
         profile.emailConfirmedAt = session.user.email_confirmed_at;
 
@@ -821,7 +846,8 @@ export const TeamCloudService = {
         const effectivePermissions = resolveEffectivePermissions(
           profile.role,
           roleTemplates,
-          profile.permissions
+          profile.permissions,
+          profile.additionalRoles
         );
 
         const orgObj = payload.organization
@@ -938,31 +964,47 @@ export const TeamCloudService = {
     }
 
     const orgId = profRow.organization_id ? String(profRow.organization_id) : null;
-    const [orgRes, clinicRes, branchRes, authBranchRes, rolePermRes, userPermRes] = await Promise.all([
-      orgId
-        ? supabase.from('organizations').select('*').eq('id', orgId).maybeSingle()
-        : Promise.resolve({ data: null }),
-      orgId
-        ? supabase.from('clinics').select('*').eq('organization_id', orgId).limit(1).maybeSingle()
-        : Promise.resolve({ data: null }),
-      orgId
-        ? supabase.from('branches').select('*').eq('organization_id', orgId).order('is_headquarters', { ascending: false })
-        : Promise.resolve({ data: [] }),
-      supabase.from('user_branch_access').select('branch_id').eq('user_profile_id', profRow.id),
-      orgId
-        ? supabase
-            .from('role_permissions')
-            .select('*')
-            .or(`organization_id.is.null,organization_id.eq.${orgId}`)
-        : supabase.from('role_permissions').select('*').is('organization_id', null),
-      supabase.from('user_menu_permissions').select('*').eq('user_profile_id', profRow.id),
-    ]);
+    const [orgRes, clinicRes, branchRes, authBranchRes, rolePermRes, userPermRes, userRolesRes] =
+      await Promise.all([
+        orgId
+          ? supabase.from('organizations').select('*').eq('id', orgId).maybeSingle()
+          : Promise.resolve({ data: null }),
+        orgId
+          ? supabase.from('clinics').select('*').eq('organization_id', orgId).limit(1).maybeSingle()
+          : Promise.resolve({ data: null }),
+        orgId
+          ? supabase
+              .from('branches')
+              .select('*')
+              .eq('organization_id', orgId)
+              .order('is_headquarters', { ascending: false })
+          : Promise.resolve({ data: [] }),
+        supabase.from('user_branch_access').select('branch_id').eq('user_profile_id', profRow.id),
+        orgId
+          ? supabase
+              .from('role_permissions')
+              .select('*')
+              .or(`organization_id.is.null,organization_id.eq.${orgId}`)
+          : supabase.from('role_permissions').select('*').is('organization_id', null),
+        supabase.from('user_menu_permissions').select('*').eq('user_profile_id', profRow.id),
+        orgId
+          ? supabase
+              .from('user_profile_roles')
+              .select('role_code')
+              .eq('user_profile_id', profRow.id)
+              .eq('organization_id', orgId)
+          : Promise.resolve({ data: [], error: null }),
+      ]);
 
     const authBranchIds = (authBranchRes.data || []).map((r) => String((r as Record<string, unknown>).branch_id));
     const userPermRows = (userPermRes.data || []) as Array<Record<string, unknown>>;
     const rolePermRows = (rolePermRes.data || []) as Array<Record<string, unknown>>;
+    const extraRoleRows =
+      !userRolesRes.error && Array.isArray(userRolesRes.data)
+        ? (userRolesRes.data as Array<Record<string, unknown>>)
+        : [];
 
-    const profile = mapUserProfileRow(profRow, authBranchIds, userPermRows);
+    const profile = mapUserProfileRow(profRow, authBranchIds, userPermRows, extraRoleRows);
     profile.lastSignInAt = session.user.last_sign_in_at;
     profile.emailConfirmedAt = session.user.email_confirmed_at;
 
@@ -970,7 +1012,8 @@ export const TeamCloudService = {
     const effectivePermissions = resolveEffectivePermissions(
       profile.role,
       roleTemplates,
-      profile.permissions
+      profile.permissions,
+      profile.additionalRoles
     );
 
     const orgObj = orgRes.data ? mapOrganizationRow(orgRes.data as Record<string, unknown>) : undefined;
@@ -1038,6 +1081,7 @@ export const TeamCloudService = {
         usersRes,
         userBranchesRes,
         userMenuPermsRes,
+        userRolesRes,
         rolePermsRes,
         auditRes,
         profGoogleCalsRes,
@@ -1067,6 +1111,10 @@ export const TeamCloudService = {
           .order('created_at', { ascending: true }),
         supabase.from('user_branch_access').select('*').eq('organization_id', orgId),
         supabase.from('user_menu_permissions').select('*').eq('organization_id', orgId),
+        supabase
+          .from('user_profile_roles')
+          .select('user_profile_id, role_code')
+          .eq('organization_id', orgId),
         supabase
           .from('role_permissions')
           .select('*')
@@ -1202,6 +1250,10 @@ export const TeamCloudService = {
 
       const userBranchRows = (userBranchesRes.data || []) as Array<Record<string, unknown>>;
       const userPermRows = (userMenuPermsRes.data || []) as Array<Record<string, unknown>>;
+      const userRoleRows =
+        !userRolesRes.error && Array.isArray(userRolesRes.data)
+          ? (userRolesRes.data as Array<Record<string, unknown>>)
+          : [];
       const users: UserProfile[] = (usersRes.data || []).map((row) => {
         const r = row as Record<string, unknown>;
         const pid = String(r.id);
@@ -1209,7 +1261,8 @@ export const TeamCloudService = {
           .filter((ub) => String(ub.user_profile_id) === pid)
           .map((ub) => String(ub.branch_id));
         const perms = userPermRows.filter((up) => String(up.user_profile_id) === pid);
-        return mapUserProfileRow(r, authBranches, perms);
+        const extraRoles = userRoleRows.filter((ur) => String(ur.user_profile_id) === pid);
+        return mapUserProfileRow(r, authBranches, perms, extraRoles);
       });
 
       const roleTemplates =
@@ -1535,6 +1588,7 @@ export const TeamCloudService = {
     email: string;
     phone: string;
     role: UserRole;
+    additionalRoles?: UserRole[];
     defaultBranchId?: string | null;
     authorizedBranchIds: string[];
     isActive: boolean;
@@ -1553,6 +1607,8 @@ export const TeamCloudService = {
       return { success: false, error: orgErr || 'Organização não localizada.' };
     }
 
+    const cleanAdditionalRoles = normalizeAdditionalRoles(payload.role, payload.additionalRoles);
+
     const res = await invokeAdminEdgeFunction<{
       success?: boolean;
       authMode?: string;
@@ -1564,6 +1620,7 @@ export const TeamCloudService = {
       email: payload.email.trim().toLowerCase(),
       phone: payload.phone.trim(),
       role: payload.role,
+      additionalRoles: cleanAdditionalRoles,
       defaultBranchId: isUuid(payload.defaultBranchId) ? payload.defaultBranchId : null,
       authorizedBranchIds: payload.authorizedBranchIds.filter(isUuid),
       isActive: payload.isActive,
@@ -1589,6 +1646,7 @@ export const TeamCloudService = {
     fullName: string;
     phone: string;
     role: UserRole;
+    additionalRoles?: UserRole[];
     defaultBranchId?: string | null;
     authorizedBranchIds: string[];
     isActive: boolean;
@@ -1600,7 +1658,7 @@ export const TeamCloudService = {
       return { success: false, error: 'Usuário inválido ou conexão com o servidor indisponível.' };
     }
 
-    const { error } = await supabase.rpc('medsync_save_user_rbac', {
+    const rpcParams: Record<string, unknown> = {
       p_target_profile_id: payload.targetProfileId,
       p_full_name: payload.fullName.trim(),
       p_phone: payload.phone.trim(),
@@ -1609,7 +1667,16 @@ export const TeamCloudService = {
       p_is_active: payload.isActive,
       p_authorized_branch_ids: payload.authorizedBranchIds.filter(isUuid),
       p_menu_permissions: payload.menuPermissions,
-    });
+    };
+
+    if (payload.additionalRoles !== undefined) {
+      rpcParams.p_additional_roles = normalizeAdditionalRoles(
+        payload.role,
+        payload.additionalRoles
+      );
+    }
+
+    const { error } = await supabase.rpc('medsync_save_user_rbac', rpcParams);
 
     if (error) {
       return {

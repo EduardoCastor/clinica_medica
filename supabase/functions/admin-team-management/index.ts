@@ -316,9 +316,39 @@ Deno.serve(async (req: Request) => {
   const callerRole = String(callerProfile.role_code);
   const callerOrgId = callerProfile.organization_id ? String(callerProfile.organization_id) : null;
 
+  // Carregar funções acumuladas do solicitante (tolerante caso a migration ainda não tenha rodado)
+  const callerAllRolesSet = new Set<string>([callerRole]);
+  if (callerOrgId) {
+    const { data: callerExtraRoles, error: callerExtraErr } = await adminClient
+      .from('user_profile_roles')
+      .select('role_code')
+      .eq('user_profile_id', callerProfile.id)
+      .eq('organization_id', callerOrgId);
+    if (!callerExtraErr && Array.isArray(callerExtraRoles)) {
+      for (const row of callerExtraRoles) {
+        const rc = String((row as Record<string, unknown>).role_code || '').trim();
+        if (rc && rc !== 'super_admin') callerAllRolesSet.add(rc);
+      }
+    }
+  }
+  const callerIsSuperAdmin = callerRole === 'super_admin';
+  const callerIsClinicAdmin = callerAllRolesSet.has('clinic_admin');
+  const callerIsBranchAdminOnly =
+    !callerIsSuperAdmin && !callerIsClinicAdmin && callerAllRolesSet.has('branch_admin');
+
+  const VALID_TENANT_ROLES = new Set([
+    'clinic_admin',
+    'branch_admin',
+    'doctor',
+    'physiotherapist',
+    'receptionist',
+    'financial',
+    'patient',
+  ]);
+
   // Verificar permissão para gerenciar equipe diretamente no perfil ativo na organização
   const canManageUsers = async (): Promise<boolean> => {
-    if (callerRole === 'super_admin' || callerRole === 'clinic_admin') return true;
+    if (callerIsSuperAdmin || callerIsClinicAdmin) return true;
     if (!callerOrgId) return false;
     const { data: userPerm } = await adminClient
       .from('user_menu_permissions')
@@ -329,24 +359,27 @@ Deno.serve(async (req: Request) => {
     if (userPerm && userPerm.is_custom_override !== false) {
       return Boolean(userPerm.can_create || userPerm.can_edit || userPerm.can_admin);
     }
-    const { data: rolePerm } = await adminClient
+    const rolesToCheck = Array.from(callerAllRolesSet).filter((r) => r !== 'super_admin');
+    if (rolesToCheck.length === 0) return false;
+    const { data: rolePerms } = await adminClient
       .from('role_permissions')
-      .select('can_create, can_edit, can_admin')
-      .eq('organization_id', callerOrgId)
-      .eq('role_code', callerRole)
+      .select('role_code, organization_id, can_create, can_edit, can_admin')
+      .in('role_code', rolesToCheck)
       .eq('menu_key', 'users')
-      .maybeSingle();
-    if (rolePerm) {
-      return Boolean(rolePerm.can_create || rolePerm.can_edit || rolePerm.can_admin);
+      .or(`organization_id.is.null,organization_id.eq.${callerOrgId}`);
+    if (!Array.isArray(rolePerms) || rolePerms.length === 0) return false;
+    for (const rc of rolesToCheck) {
+      const orgOverride = rolePerms.find(
+        (rp) => String(rp.role_code) === rc && rp.organization_id === callerOrgId
+      );
+      const effective =
+        orgOverride ||
+        rolePerms.find((rp) => String(rp.role_code) === rc && rp.organization_id === null);
+      if (effective && (effective.can_create || effective.can_edit || effective.can_admin)) {
+        return true;
+      }
     }
-    const { data: globalPerm } = await adminClient
-      .from('role_permissions')
-      .select('can_create, can_edit, can_admin')
-      .is('organization_id', null)
-      .eq('role_code', callerRole)
-      .eq('menu_key', 'users')
-      .maybeSingle();
-    return Boolean(globalPerm?.can_create || globalPerm?.can_edit || globalPerm?.can_admin);
+    return false;
   };
 
   try {
@@ -435,7 +468,10 @@ Deno.serve(async (req: Request) => {
       const fullName = String(payload.fullName || '').trim();
       const email = String(payload.email || '').trim().toLowerCase();
       const phone = String(payload.phone || '').trim();
-      const roleCode = String(payload.role || 'receptionist');
+      const roleCode = String(payload.role || 'receptionist').trim();
+      const rawAdditionalRoles = Array.isArray(payload.additionalRoles)
+        ? payload.additionalRoles.map((r) => String(r || '').trim()).filter(Boolean)
+        : [];
       const requestedOrgId = String(payload.organizationId || callerOrgId);
       const defaultBranchId = payload.defaultBranchId ? String(payload.defaultBranchId) : null;
       const authorizedBranchIds = Array.isArray(payload.authorizedBranchIds)
@@ -461,13 +497,29 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      if (roleCode === 'super_admin') {
+      if (roleCode === 'super_admin' || rawAdditionalRoles.includes('super_admin')) {
         return jsonResponse(
           { error: 'Elevação de privilégio bloqueada: papel super_admin é exclusivo da plataforma SaaS.' },
           403
         );
       }
-      if (callerRole === 'branch_admin' && (roleCode === 'clinic_admin' || roleCode === 'branch_admin')) {
+      if (!VALID_TENANT_ROLES.has(roleCode)) {
+        return jsonResponse({ error: `Papel principal inválido: ${roleCode}` }, 400);
+      }
+      const cleanAdditionalRoles = Array.from(
+        new Set(rawAdditionalRoles.filter((r) => r !== roleCode))
+      );
+      for (const extraRole of cleanAdditionalRoles) {
+        if (!VALID_TENANT_ROLES.has(extraRole)) {
+          return jsonResponse({ error: `Papel adicional inválido: ${extraRole}` }, 400);
+        }
+      }
+
+      const allRequestedRoles = [roleCode, ...cleanAdditionalRoles];
+      if (
+        callerIsBranchAdminOnly &&
+        (allRequestedRoles.includes('clinic_admin') || allRequestedRoles.includes('branch_admin'))
+      ) {
         return jsonResponse(
           { error: 'Administrador de filial não pode cadastrar outros administradores.' },
           403
@@ -648,6 +700,18 @@ Deno.serve(async (req: Request) => {
         );
       }
 
+      // 3b) Registrar funções acumuladas em public.user_profile_roles
+      if (allRequestedRoles.length > 0) {
+        await adminClient.from('user_profile_roles').insert(
+          allRequestedRoles.map((rc) => ({
+            organization_id: requestedOrgId,
+            user_profile_id: insertedProfile.id,
+            role_code: rc,
+            created_by: callerProfile.id,
+          }))
+        );
+      }
+
       // 4) Filiais autorizadas
       const uniqueBranches = Array.from(
         new Set([...authorizedBranchIds, ...(defaultBranchId ? [defaultBranchId] : [])])
@@ -704,6 +768,7 @@ Deno.serve(async (req: Request) => {
           actor_name: callerProfile.full_name,
           created_email: email,
           role_code: roleCode,
+          additional_roles: cleanAdditionalRoles,
           auth_mode: accountCreatedMode,
           reused_existing_auth: !createdNewAuthUser,
           authorized_branch_ids: uniqueBranches,
@@ -713,6 +778,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({
         success: true,
         profile: insertedProfile,
+        additionalRoles: cleanAdditionalRoles,
         authMode: accountCreatedMode,
         reusedExistingAuth: !createdNewAuthUser,
       });

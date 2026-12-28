@@ -13,6 +13,7 @@ import {
   DEFAULT_ROLE_PERMISSIONS,
   PermissionAction,
   resolveEffectivePermissions,
+  rolesInclude,
 } from '../services/rbacConfig';
 import {
   AuthorizedOrganizationSummary,
@@ -619,8 +620,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (ctx.branches && ctx.branches.length > 0) {
           StorageService.replaceBranchesCache(ctx.branches);
           if (
-            ctx.profile.role !== 'super_admin' &&
-            ctx.profile.role !== 'clinic_admin' &&
+            !rolesInclude(ctx.profile.role, ctx.profile.additionalRoles, 'super_admin') &&
+            !rolesInclude(ctx.profile.role, ctx.profile.additionalRoles, 'clinic_admin') &&
             ctx.profile.defaultBranchId
           ) {
             const currentBranch = StorageService.getActiveBranchId();
@@ -767,8 +768,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (isSupabaseAuthMode && cloudEffectivePerms) {
       return cloudEffectivePerms;
     }
-    return resolveEffectivePermissions(currentRole, roleTemplates, currentUser.permissions);
-  }, [isSupabaseAuthMode, cloudEffectivePerms, currentRole, roleTemplates, currentUser.permissions]);
+    return resolveEffectivePermissions(
+      currentRole,
+      roleTemplates,
+      currentUser.permissions,
+      currentUser.additionalRoles
+    );
+  }, [
+    isSupabaseAuthMode,
+    cloudEffectivePerms,
+    currentRole,
+    roleTemplates,
+    currentUser.permissions,
+    currentUser.additionalRoles,
+  ]);
 
   const registerFirstAccessSuperAdmin = async ({
     fullName,

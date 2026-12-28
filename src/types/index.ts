@@ -379,6 +379,7 @@ export interface UserProfile {
   phone: string;
   avatarUrl?: string;
   role: UserRole;
+  additionalRoles?: UserRole[];
   isActive: boolean;
   permissions?: Partial<Record<MenuKey, UserMenuPermissionRecord>>;
   createdAt?: string;

@@ -3,6 +3,7 @@ import {
   MenuPermissionSet,
   RolePermissionTemplate,
   UserMenuPermissionRecord,
+  UserProfile,
   UserRole,
 } from '../types';
 
@@ -243,7 +244,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, RolePermissionTemplate> 
     specialties: FULL_ACCESS,
     call_panel: FULL_ACCESS,
     patients: perm({ canView: true, canConsult: true, canCreate: true, canEdit: true, canAdmin: true }),
-    medical_records: perm({ canView: true, canConsult: true }),
+    // O papel administrativo isoladamente não concede acesso automático a prontuários clínicos.
+    // O acesso clínico decorre de função clínica acumulada (ex.: médico) ou permissão explícita válida.
+    medical_records: NONE,
     communication: FULL_ACCESS,
     financial: perm({ canView: true, canConsult: true, canCreate: true, canEdit: true, canAdmin: true }),
     users: perm({ canView: true, canConsult: true, canCreate: true, canEdit: true, canAdmin: true }),
@@ -348,12 +351,138 @@ export function buildEmptyPermissionsMap(): Record<MenuKey, UserMenuPermissionRe
   return result;
 }
 
+export const CLINICAL_ROLES: UserRole[] = ['doctor', 'physiotherapist'];
+
+export const ADMINISTRATIVE_ROLES: UserRole[] = ['clinic_admin', 'branch_admin'];
+
+export const ASSIGNABLE_TENANT_ROLES: UserRole[] = ALL_USER_ROLES.filter(
+  (r) => r !== 'super_admin'
+);
+
+export function getAllUserRoles(
+  primaryRole: UserRole,
+  additionalRoles?: UserRole[]
+): UserRole[] {
+  const unique: UserRole[] = [primaryRole];
+  if (Array.isArray(additionalRoles)) {
+    for (const r of additionalRoles) {
+      if (!r || r === 'super_admin' || unique.includes(r)) continue;
+      if (ALL_USER_ROLES.includes(r)) {
+        unique.push(r);
+      }
+    }
+  }
+  return unique;
+}
+
+export function normalizeAdditionalRoles(
+  primaryRole: UserRole,
+  additionalRoles?: UserRole[]
+): UserRole[] {
+  if (!Array.isArray(additionalRoles)) return [];
+  const result: UserRole[] = [];
+  for (const r of additionalRoles) {
+    if (!r || r === primaryRole || r === 'super_admin' || result.includes(r)) continue;
+    if (ALL_USER_ROLES.includes(r)) {
+      result.push(r);
+    }
+  }
+  return result;
+}
+
+export function userHasRole(
+  user: Pick<UserProfile, 'role' | 'additionalRoles'> | null | undefined,
+  targetRole: UserRole
+): boolean {
+  if (!user) return false;
+  return getAllUserRoles(user.role, user.additionalRoles).includes(targetRole);
+}
+
+export function rolesInclude(
+  primaryRole: UserRole,
+  additionalRoles: UserRole[] | undefined,
+  targetRole: UserRole
+): boolean {
+  return getAllUserRoles(primaryRole, additionalRoles).includes(targetRole);
+}
+
+export function userHasAnyClinicalRole(
+  primaryRole: UserRole,
+  additionalRoles?: UserRole[]
+): boolean {
+  return getAllUserRoles(primaryRole, additionalRoles).some((r) =>
+    CLINICAL_ROLES.includes(r)
+  );
+}
+
+export function buildUnionRoleTemplate(
+  roles: UserRole[],
+  roleTemplates?: Partial<Record<UserRole, RolePermissionTemplate>>
+): RolePermissionTemplate {
+  const result = {} as RolePermissionTemplate;
+  const safeRoles = roles.length > 0 ? roles : (['patient'] as UserRole[]);
+
+  for (const def of MENU_DEFINITIONS) {
+    const merged: MenuPermissionSet = { ...NONE };
+    for (const r of safeRoles) {
+      const template =
+        roleTemplates?.[r] || DEFAULT_ROLE_PERMISSIONS[r] || DEFAULT_ROLE_PERMISSIONS.patient;
+      const set = template[def.key] || NONE;
+      merged.canView = merged.canView || Boolean(set.canView);
+      merged.canConsult = merged.canConsult || Boolean(set.canConsult);
+      merged.canCreate = merged.canCreate || Boolean(set.canCreate);
+      merged.canEdit = merged.canEdit || Boolean(set.canEdit);
+      merged.canDelete = def.supportsDelete && (merged.canDelete || Boolean(set.canDelete));
+      merged.canAdmin = def.supportsAdmin && (merged.canAdmin || Boolean(set.canAdmin));
+    }
+    result[def.key] = merged;
+  }
+
+  return result;
+}
+
+export function countActiveClinicAdmins(users: UserProfile[]): number {
+  return users.filter(
+    (u) => u.isActive !== false && rolesInclude(u.role, u.additionalRoles, 'clinic_admin')
+  ).length;
+}
+
+export function wouldRemoveLastClinicAdmin(
+  users: UserProfile[],
+  targetUserId: string,
+  nextPrimaryRole: UserRole,
+  nextAdditionalRoles: UserRole[] | undefined,
+  nextIsActive: boolean
+): boolean {
+  const target = users.find((u) => u.id === targetUserId);
+  if (!target) return false;
+
+  const wasActiveClinicAdmin =
+    target.isActive !== false &&
+    rolesInclude(target.role, target.additionalRoles, 'clinic_admin');
+  if (!wasActiveClinicAdmin) return false;
+
+  const remainsActiveClinicAdmin =
+    nextIsActive && rolesInclude(nextPrimaryRole, nextAdditionalRoles, 'clinic_admin');
+  if (remainsActiveClinicAdmin) return false;
+
+  const otherActiveAdmins = users.filter(
+    (u) =>
+      u.id !== targetUserId &&
+      u.isActive !== false &&
+      rolesInclude(u.role, u.additionalRoles, 'clinic_admin')
+  );
+  return otherActiveAdmins.length === 0;
+}
+
 export function resolveEffectivePermissions(
   role: UserRole,
   roleTemplates?: Partial<Record<UserRole, RolePermissionTemplate>>,
-  userOverrides?: Partial<Record<MenuKey, UserMenuPermissionRecord>>
+  userOverrides?: Partial<Record<MenuKey, UserMenuPermissionRecord>>,
+  additionalRoles?: UserRole[]
 ): Record<MenuKey, UserMenuPermissionRecord> {
-  const baseTemplate = roleTemplates?.[role] || DEFAULT_ROLE_PERMISSIONS[role] || DEFAULT_ROLE_PERMISSIONS.patient;
+  const allRoles = getAllUserRoles(role, additionalRoles);
+  const baseTemplate = buildUnionRoleTemplate(allRoles, roleTemplates);
   const result = {} as Record<MenuKey, UserMenuPermissionRecord>;
 
   for (const def of MENU_DEFINITIONS) {
@@ -414,15 +543,20 @@ export function resolveEffectivePermissions(
 }
 
 /**
- * Ao alterar o papel de um usuário, aplica as permissões padrão do novo papel
- * preservando apenas as exceções individuais explicitamente configuradas (isCustomOverride === true).
+ * Ao alterar os papéis de um usuário (papel principal e/ou funções acumuladas),
+ * aplica a união das permissões padrão dos papéis preservando apenas as exceções
+ * individuais explicitamente configuradas (isCustomOverride === true).
  */
 export function applyRoleChangePreservingOverrides(
   newRole: UserRole,
   currentPermissions: Partial<Record<MenuKey, UserMenuPermissionRecord>> | undefined,
-  roleTemplates?: Partial<Record<UserRole, RolePermissionTemplate>>
+  roleTemplates?: Partial<Record<UserRole, RolePermissionTemplate>>,
+  additionalRoles?: UserRole[]
 ): Record<MenuKey, UserMenuPermissionRecord> {
-  const newTemplate = roleTemplates?.[newRole] || DEFAULT_ROLE_PERMISSIONS[newRole];
+  const newTemplate = buildUnionRoleTemplate(
+    getAllUserRoles(newRole, additionalRoles),
+    roleTemplates
+  );
   const next = {} as Record<MenuKey, UserMenuPermissionRecord>;
 
   for (const def of MENU_DEFINITIONS) {
@@ -448,13 +582,18 @@ export function applyRoleChangePreservingOverrides(
     }
   }
 
-  return resolveEffectivePermissions(newRole, roleTemplates, next);
+  return resolveEffectivePermissions(newRole, roleTemplates, next, additionalRoles);
 }
 
-export function canActorAssignRole(actorRole: UserRole, targetRole: UserRole): boolean {
-  if (actorRole === 'super_admin') return true;
-  if (actorRole === 'clinic_admin') return targetRole !== 'super_admin';
-  if (actorRole === 'branch_admin') {
+export function canActorAssignRole(
+  actorRole: UserRole,
+  targetRole: UserRole,
+  actorAdditionalRoles?: UserRole[]
+): boolean {
+  const allActorRoles = getAllUserRoles(actorRole, actorAdditionalRoles);
+  if (allActorRoles.includes('super_admin')) return true;
+  if (allActorRoles.includes('clinic_admin')) return targetRole !== 'super_admin';
+  if (allActorRoles.includes('branch_admin')) {
     return (
       targetRole !== 'super_admin' &&
       targetRole !== 'clinic_admin' &&
@@ -467,10 +606,29 @@ export function canActorAssignRole(actorRole: UserRole, targetRole: UserRole): b
 export function sanitizePermissionsForActor(
   actorRole: UserRole,
   actorEffectivePermissions: Record<MenuKey, UserMenuPermissionRecord>,
-  targetPermissions: Record<MenuKey, UserMenuPermissionRecord>
+  targetPermissions: Record<MenuKey, UserMenuPermissionRecord>,
+  actorAdditionalRoles?: UserRole[]
 ): Record<MenuKey, UserMenuPermissionRecord> {
-  if (actorRole === 'super_admin') {
-    return targetPermissions;
+  const allActorRoles = getAllUserRoles(actorRole, actorAdditionalRoles);
+  // Super Admin e Administrador da Clínica (principal ou acumulado) gerenciam
+  // permissões dentro da própria organização (incluindo autogerenciamento e
+  // permissões clínicas decorrentes de função acumulada ou atribuição explícita).
+  if (allActorRoles.includes('super_admin') || allActorRoles.includes('clinic_admin')) {
+    const normalized = {} as Record<MenuKey, UserMenuPermissionRecord>;
+    for (const def of MENU_DEFINITIONS) {
+      const target = targetPermissions[def.key];
+      normalized[def.key] = {
+        menuKey: def.key,
+        canView: Boolean(target?.canView),
+        canConsult: Boolean(target?.canConsult),
+        canCreate: Boolean(target?.canCreate),
+        canEdit: Boolean(target?.canEdit),
+        canDelete: Boolean(def.supportsDelete && target?.canDelete),
+        canAdmin: Boolean(def.supportsAdmin && target?.canAdmin),
+        isCustomOverride: Boolean(target?.isCustomOverride),
+      };
+    }
+    return normalized;
   }
 
   const sanitized = {} as Record<MenuKey, UserMenuPermissionRecord>;

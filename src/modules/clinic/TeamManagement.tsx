@@ -46,15 +46,22 @@ import { StorageService } from '../../services/storage';
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
 import {
+  ADMINISTRATIVE_ROLES,
   ALL_USER_ROLES,
   DEFAULT_ROLE_PERMISSIONS,
   MENU_DEFINITIONS,
   PermissionAction,
   ROLE_METADATA,
   applyRoleChangePreservingOverrides,
+  buildUnionRoleTemplate,
   canActorAssignRole,
+  getAllUserRoles,
+  normalizeAdditionalRoles,
   resolveEffectivePermissions,
+  rolesInclude,
   sanitizePermissionsForActor,
+  userHasAnyClinicalRole,
+  wouldRemoveLastClinicAdmin,
 } from '../../services/rbacConfig';
 import { TeamCloudService, isUuid } from '../../services/teamCloudService';
 import { SpecialtyMultiSelector } from '../../components/SpecialtyMultiSelector';
@@ -165,6 +172,7 @@ export const TeamManagement: React.FC = () => {
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserPhone, setNewUserPhone] = useState('');
   const [newUserRole, setNewUserRole] = useState<UserRole>('receptionist');
+  const [newUserAdditionalRoles, setNewUserAdditionalRoles] = useState<UserRole[]>([]);
   const [newUserDefaultBranchId, setNewUserDefaultBranchId] = useState<string>('');
   const [newUserAuthorizedBranches, setNewUserAuthorizedBranches] = useState<string[]>([]);
   const [newUserIsActive, setNewUserIsActive] = useState(true);
@@ -181,6 +189,7 @@ export const TeamManagement: React.FC = () => {
   const [editUserName, setEditUserName] = useState('');
   const [editUserPhone, setEditUserPhone] = useState('');
   const [editUserRole, setEditUserRole] = useState<UserRole>('receptionist');
+  const [editUserAdditionalRoles, setEditUserAdditionalRoles] = useState<UserRole[]>([]);
   const [editUserDefaultBranchId, setEditUserDefaultBranchId] = useState<string>('');
   const [editUserAuthorizedBranches, setEditUserAuthorizedBranches] = useState<string[]>([]);
   const [editUserIsActive, setEditUserIsActive] = useState(true);
@@ -200,13 +209,18 @@ export const TeamManagement: React.FC = () => {
 
   const [selectedUserIdForPerms, setSelectedUserIdForPerms] = useState<string>('');
   const [userRbacRoleDraft, setUserRbacRoleDraft] = useState<UserRole>('receptionist');
+  const [userRbacAdditionalRolesDraft, setUserRbacAdditionalRolesDraft] = useState<UserRole[]>([]);
   const [userRbacPermsDraft, setUserRbacPermsDraft] = useState<
     Record<MenuKey, UserMenuPermissionRecord>
   >(() => resolveEffectivePermissions('receptionist'));
 
-  const canCreateTeam = currentRole === 'super_admin' || canCreateInMenu('users');
-  const canEditTeam = currentRole === 'super_admin' || canEditInMenu('users');
-  const canAdminTeam = currentRole === 'super_admin' || canAdminMenu('users');
+  const actorAdditionalRoles = currentUser.additionalRoles;
+  const actorIsClinicAdmin = rolesInclude(currentRole, actorAdditionalRoles, 'clinic_admin');
+  const actorCanManageAllPerms = currentRole === 'super_admin' || actorIsClinicAdmin;
+
+  const canCreateTeam = actorCanManageAllPerms || canCreateInMenu('users');
+  const canEditTeam = actorCanManageAllPerms || canEditInMenu('users');
+  const canAdminTeam = actorCanManageAllPerms || canAdminMenu('users');
 
   const clearFeedback = () => {
     setFeedbackSuccess(null);
@@ -229,11 +243,15 @@ export const TeamManagement: React.FC = () => {
         if (defaultTarget) {
           setSelectedUserIdForPerms(defaultTarget.id);
           setUserRbacRoleDraft(defaultTarget.role);
+          setUserRbacAdditionalRolesDraft(
+            normalizeAdditionalRoles(defaultTarget.role, defaultTarget.additionalRoles)
+          );
           setUserRbacPermsDraft(
             resolveEffectivePermissions(
               defaultTarget.role,
               res.roleTemplates,
-              defaultTarget.permissions
+              defaultTarget.permissions,
+              defaultTarget.additionalRoles
             )
           );
         }
@@ -260,10 +278,12 @@ export const TeamManagement: React.FC = () => {
   }, [selectedRoleForTemplate, roleTemplates]);
 
   const selectUserForPermissions = (user: UserProfile) => {
+    const extra = normalizeAdditionalRoles(user.role, user.additionalRoles);
     setSelectedUserIdForPerms(user.id);
     setUserRbacRoleDraft(user.role);
+    setUserRbacAdditionalRolesDraft(extra);
     setUserRbacPermsDraft(
-      resolveEffectivePermissions(user.role, roleTemplates, user.permissions)
+      resolveEffectivePermissions(user.role, roleTemplates, user.permissions, extra)
     );
   };
 
@@ -354,8 +374,7 @@ export const TeamManagement: React.FC = () => {
     setSelectedReassociateCalendarId(prof?.googleCalendar?.calendarId || '');
     if (!isSupabaseAuthMode || !isUuid(cloudOrgId)) return;
     if (
-      (currentRole === 'super_admin' ||
-        currentRole === 'clinic_admin' ||
+      (actorCanManageAllPerms ||
         canAdminMenu('settings') ||
         canEditInMenu('settings')) &&
       googleIntegrationInfo?.connectionStatus === 'connected'
@@ -728,6 +747,7 @@ export const TeamManagement: React.FC = () => {
     setNewUserEmail('');
     setNewUserPhone('');
     setNewUserRole('receptionist');
+    setNewUserAdditionalRoles([]);
     const firstBranchId = branches[0]?.id || '';
     setNewUserDefaultBranchId(firstBranchId);
     setNewUserAuthorizedBranches(firstBranchId ? [firstBranchId] : []);
@@ -744,7 +764,7 @@ export const TeamManagement: React.FC = () => {
     const currentRow = newUserCustomPerms[menuKey];
     const nextVal = !currentRow[action];
 
-    if (nextVal && currentRole !== 'super_admin' && !actorEffectivePermissions[menuKey]?.[action]) {
+    if (nextVal && !actorCanManageAllPerms && !actorEffectivePermissions[menuKey]?.[action]) {
       setFeedbackError('Você não pode conceder uma permissão maior do que o seu próprio acesso.');
       return;
     }
@@ -779,8 +799,13 @@ export const TeamManagement: React.FC = () => {
       return;
     }
 
-    if (!canActorAssignRole(currentRole, newUserRole)) {
-      setFeedbackError('Você não possui permissão para atribuir este papel.');
+    const cleanAdditionalRoles = normalizeAdditionalRoles(newUserRole, newUserAdditionalRoles);
+    const allNewRoles = getAllUserRoles(newUserRole, cleanAdditionalRoles);
+    const forbiddenRole = allNewRoles.find(
+      (r) => !canActorAssignRole(currentRole, r, actorAdditionalRoles)
+    );
+    if (forbiddenRole) {
+      setFeedbackError(`Você não possui permissão para atribuir o papel "${ROLE_METADATA[forbiddenRole].label}".`);
       return;
     }
 
@@ -802,7 +827,13 @@ export const TeamManagement: React.FC = () => {
       actorEffectivePermissions,
       showNewUserCustomPerms
         ? newUserCustomPerms
-        : resolveEffectivePermissions(newUserRole, roleTemplates)
+        : resolveEffectivePermissions(
+            newUserRole,
+            roleTemplates,
+            undefined,
+            cleanAdditionalRoles
+          ),
+      actorAdditionalRoles
     );
     const initialPerms = Object.values(sanitizedPerms);
 
@@ -815,6 +846,7 @@ export const TeamManagement: React.FC = () => {
           email: newUserEmail.trim().toLowerCase(),
           phone: newUserPhone.trim(),
           role: newUserRole,
+          additionalRoles: cleanAdditionalRoles,
           defaultBranchId: newUserDefaultBranchId || null,
           authorizedBranchIds: newUserAuthorizedBranches,
           isActive: newUserIsActive,
@@ -851,6 +883,7 @@ export const TeamManagement: React.FC = () => {
           email: newUserEmail.trim().toLowerCase(),
           phone: newUserPhone.trim(),
           role: newUserRole,
+          additionalRoles: cleanAdditionalRoles,
           isActive: newUserIsActive,
           permissions: sanitizedPerms,
           createdAt: new Date().toISOString(),
@@ -874,10 +907,12 @@ export const TeamManagement: React.FC = () => {
 
   const openEditUserModal = (user: UserProfile) => {
     clearFeedback();
+    const extra = normalizeAdditionalRoles(user.role, user.additionalRoles);
     setEditingUser(user);
     setEditUserName(user.fullName);
     setEditUserPhone(user.phone);
     setEditUserRole(user.role);
+    setEditUserAdditionalRoles(extra);
     setEditUserDefaultBranchId(user.defaultBranchId || branches[0]?.id || '');
     setEditUserAuthorizedBranches(
       user.authorizedBranchIds && user.authorizedBranchIds.length > 0
@@ -888,7 +923,7 @@ export const TeamManagement: React.FC = () => {
     );
     setEditUserIsActive(user.isActive !== false);
     setEditUserPermsDraft(
-      resolveEffectivePermissions(user.role, roleTemplates, user.permissions)
+      resolveEffectivePermissions(user.role, roleTemplates, user.permissions, extra)
     );
   };
 
@@ -897,15 +932,43 @@ export const TeamManagement: React.FC = () => {
     if (!editingUser) return;
     clearFeedback();
 
-    if (!canActorAssignRole(currentRole, editUserRole) && editUserRole !== editingUser.role) {
-      setFeedbackError('Você não tem permissão para atribuir o papel selecionado.');
+    const cleanAdditionalRoles = normalizeAdditionalRoles(editUserRole, editUserAdditionalRoles);
+    const prevAllRoles = getAllUserRoles(editingUser.role, editingUser.additionalRoles);
+    const nextAllRoles = getAllUserRoles(editUserRole, cleanAdditionalRoles);
+
+    const forbiddenNewRole = nextAllRoles.find(
+      (r) => !prevAllRoles.includes(r) && !canActorAssignRole(currentRole, r, actorAdditionalRoles)
+    );
+    if (forbiddenNewRole) {
+      setFeedbackError(`Você não tem permissão para atribuir o papel "${ROLE_METADATA[forbiddenNewRole].label}".`);
+      return;
+    }
+
+    if (editingUser.id === currentUser.id && !editUserIsActive) {
+      setFeedbackError('Você não pode desativar o próprio usuário em sessão ativa.');
+      return;
+    }
+
+    if (
+      wouldRemoveLastClinicAdmin(
+        users,
+        editingUser.id,
+        editUserRole,
+        cleanAdditionalRoles,
+        editUserIsActive
+      )
+    ) {
+      setFeedbackError(
+        'Proteção administrativa: não é permitido remover ou desativar o último Administrador da Clínica ativo.'
+      );
       return;
     }
 
     const sanitizedPerms = sanitizePermissionsForActor(
       currentRole,
       actorEffectivePermissions,
-      editUserPermsDraft
+      editUserPermsDraft,
+      actorAdditionalRoles
     );
     const permList = Object.values(sanitizedPerms);
 
@@ -917,6 +980,7 @@ export const TeamManagement: React.FC = () => {
           fullName: editUserName.trim(),
           phone: editUserPhone.trim(),
           role: editUserRole,
+          additionalRoles: cleanAdditionalRoles,
           defaultBranchId: editUserDefaultBranchId || null,
           authorizedBranchIds: editUserAuthorizedBranches,
           isActive: editUserIsActive,
@@ -945,6 +1009,7 @@ export const TeamManagement: React.FC = () => {
           fullName: editUserName.trim(),
           phone: editUserPhone.trim(),
           role: editUserRole,
+          additionalRoles: cleanAdditionalRoles,
           defaultBranchId: editUserDefaultBranchId || undefined,
           authorizedBranchIds: editUserAuthorizedBranches,
           isActive: editUserIsActive,
@@ -956,7 +1021,7 @@ export const TeamManagement: React.FC = () => {
           action: 'change_permission',
           entity: 'user_profiles',
           entityId: updated.id,
-          details: `Alterou usuário ${updated.fullName} para papel ${updated.role} (Ativo: ${updated.isActive})`,
+          details: `Alterou usuário ${updated.fullName} para papéis ${nextAllRoles.join(', ')} (Ativo: ${updated.isActive})`,
         });
         setUsers(StorageService.getUsers());
         setAuditLogs(StorageService.getAuditLogs());
@@ -977,17 +1042,28 @@ export const TeamManagement: React.FC = () => {
       return;
     }
     const nextActive = user.isActive === false;
+    if (
+      !nextActive &&
+      wouldRemoveLastClinicAdmin(users, user.id, user.role, user.additionalRoles, false)
+    ) {
+      setFeedbackError(
+        'Proteção administrativa: não é permitido desativar o último Administrador da Clínica ativo.'
+      );
+      return;
+    }
+
     setIsSaving(true);
     try {
       if (isSupabaseAuthMode && isUuid(user.id)) {
         const perms = Object.values(
-          resolveEffectivePermissions(user.role, roleTemplates, user.permissions)
+          resolveEffectivePermissions(user.role, roleTemplates, user.permissions, user.additionalRoles)
         );
         const res = await TeamCloudService.saveUserAndPermissionsToCloud({
           targetProfileId: user.id,
           fullName: user.fullName,
           phone: user.phone,
           role: user.role,
+          additionalRoles: normalizeAdditionalRoles(user.role, user.additionalRoles),
           defaultBranchId: user.defaultBranchId || null,
           authorizedBranchIds: user.authorizedBranchIds || [],
           isActive: nextActive,
@@ -1047,8 +1123,8 @@ export const TeamManagement: React.FC = () => {
     const currentRow = userRbacPermsDraft[menuKey];
     const nextVal = !currentRow[action];
 
-    // Impede não-super_admin de conceder permissão superior à própria
-    if (nextVal && currentRole !== 'super_admin' && !actorEffectivePermissions[menuKey]?.[action]) {
+    // Delegados sem papel clinic_admin/super_admin não podem conceder permissão superior à própria
+    if (nextVal && !actorCanManageAllPerms && !actorEffectivePermissions[menuKey]?.[action]) {
       setFeedbackError('Você não pode conceder uma permissão maior do que o seu próprio acesso.');
       return;
     }
@@ -1077,9 +1153,11 @@ export const TeamManagement: React.FC = () => {
   };
 
   const revertMenuRowToRoleDefault = (menuKey: MenuKey) => {
-    const base =
-      roleTemplates[userRbacRoleDraft]?.[menuKey] ||
-      DEFAULT_ROLE_PERMISSIONS[userRbacRoleDraft][menuKey];
+    const unionTemplate = buildUnionRoleTemplate(
+      getAllUserRoles(userRbacRoleDraft, userRbacAdditionalRolesDraft),
+      roleTemplates
+    );
+    const base = unionTemplate[menuKey];
     setUserRbacPermsDraft((prev) => ({
       ...prev,
       [menuKey]: {
@@ -1091,10 +1169,18 @@ export const TeamManagement: React.FC = () => {
   };
 
   const applyFullRoleTemplateToUserDraft = () => {
-    const clean = resolveEffectivePermissions(userRbacRoleDraft, roleTemplates, undefined);
+    const clean = resolveEffectivePermissions(
+      userRbacRoleDraft,
+      roleTemplates,
+      undefined,
+      userRbacAdditionalRolesDraft
+    );
     setUserRbacPermsDraft(clean);
+    const roleNames = getAllUserRoles(userRbacRoleDraft, userRbacAdditionalRolesDraft)
+      .map((r) => ROLE_METADATA[r].shortLabel)
+      .join(' + ');
     setFeedbackSuccess(
-      `Padrão do papel "${ROLE_METADATA[userRbacRoleDraft].label}" aplicado na pré-visualização. Clique em Salvar Permissões para confirmar.`
+      `Padrão combinado (${roleNames}) aplicado na pré-visualização. Clique em Salvar Permissões para confirmar.`
     );
   };
 
@@ -1102,15 +1188,46 @@ export const TeamManagement: React.FC = () => {
     if (!selectedPermUser) return;
     clearFeedback();
 
-    if (!canActorAssignRole(currentRole, userRbacRoleDraft) && userRbacRoleDraft !== selectedPermUser.role) {
-      setFeedbackError('Você não tem permissão para atribuir este papel.');
+    const cleanAdditionalRoles = normalizeAdditionalRoles(
+      userRbacRoleDraft,
+      userRbacAdditionalRolesDraft
+    );
+    const prevAllRoles = getAllUserRoles(selectedPermUser.role, selectedPermUser.additionalRoles);
+    const nextAllRoles = getAllUserRoles(userRbacRoleDraft, cleanAdditionalRoles);
+
+    const forbiddenRole = nextAllRoles.find(
+      (r) => !prevAllRoles.includes(r) && !canActorAssignRole(currentRole, r, actorAdditionalRoles)
+    );
+    if (forbiddenRole) {
+      setFeedbackError(`Você não tem permissão para atribuir o papel "${ROLE_METADATA[forbiddenRole].label}".`);
+      return;
+    }
+
+    if (
+      wouldRemoveLastClinicAdmin(
+        users,
+        selectedPermUser.id,
+        userRbacRoleDraft,
+        cleanAdditionalRoles,
+        selectedPermUser.isActive !== false
+      )
+    ) {
+      setFeedbackError(
+        'Proteção administrativa: não é permitido remover o papel Administrador da Clínica do último administrador ativo.'
+      );
       return;
     }
 
     const sanitized = sanitizePermissionsForActor(
       currentRole,
       actorEffectivePermissions,
-      resolveEffectivePermissions(userRbacRoleDraft, roleTemplates, userRbacPermsDraft)
+      resolveEffectivePermissions(
+        userRbacRoleDraft,
+        roleTemplates,
+        userRbacPermsDraft,
+        cleanAdditionalRoles
+      ),
+      actorAdditionalRoles
     );
 
     setIsSaving(true);
@@ -1121,6 +1238,7 @@ export const TeamManagement: React.FC = () => {
           fullName: selectedPermUser.fullName,
           phone: selectedPermUser.phone,
           role: userRbacRoleDraft,
+          additionalRoles: cleanAdditionalRoles,
           defaultBranchId: selectedPermUser.defaultBranchId || null,
           authorizedBranchIds: selectedPermUser.authorizedBranchIds || [],
           isActive: selectedPermUser.isActive,
@@ -1138,12 +1256,13 @@ export const TeamManagement: React.FC = () => {
           await refreshSessionProfile();
         }
         setFeedbackSuccess(
-          `Permissões e papel de ${selectedPermUser.fullName} salvos e registrados na auditoria.`
+          `Permissões e funções de ${selectedPermUser.fullName} salvos e registrados na auditoria.`
         );
       } else if (isDevSimulationMode) {
         const updated: UserProfile = {
           ...selectedPermUser,
           role: userRbacRoleDraft,
+          additionalRoles: cleanAdditionalRoles,
           permissions: sanitized,
           updatedAt: new Date().toISOString(),
         };
@@ -1152,7 +1271,7 @@ export const TeamManagement: React.FC = () => {
           action: 'change_permission',
           entity: 'user_menu_permissions',
           entityId: updated.id,
-          details: `Permissões atualizadas para ${updated.fullName} (Papel: ${updated.role})`,
+          details: `Permissões atualizadas para ${updated.fullName} (Funções: ${nextAllRoles.join(', ')})`,
         });
         setUsers(StorageService.getUsers());
         setAuditLogs(StorageService.getAuditLogs());
@@ -1170,7 +1289,7 @@ export const TeamManagement: React.FC = () => {
 
     const currentRow = roleTemplateDraft[menuKey];
     const nextVal = !currentRow[action];
-    if (nextVal && currentRole !== 'super_admin' && !actorEffectivePermissions[menuKey]?.[action]) {
+    if (nextVal && !actorCanManageAllPerms && !actorEffectivePermissions[menuKey]?.[action]) {
       setFeedbackError('Você não pode incluir no papel uma permissão acima da sua própria.');
       return;
     }
@@ -1701,18 +1820,27 @@ export const TeamManagement: React.FC = () => {
                           {u.email}
                         </td>
                         <td className="py-3 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded border font-semibold text-[11px] ${
-                              roleMeta?.badgeClass || 'bg-slate-100 text-slate-800 border-slate-200'
-                            }`}
-                          >
-                            {roleMeta?.shortLabel || u.role}
-                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {getAllUserRoles(u.role, u.additionalRoles).map((r) => {
+                              const meta = ROLE_METADATA[r];
+                              return (
+                                <span
+                                  key={r}
+                                  className={`px-2 py-0.5 rounded border font-semibold text-[11px] ${
+                                    meta?.badgeClass || 'bg-slate-100 text-slate-800 border-slate-200'
+                                  }`}
+                                >
+                                  {meta?.shortLabel || r}
+                                </span>
+                              );
+                            })}
+                          </div>
                         </td>
                         <td className="py-3 px-4 text-slate-600">
                           <span className="block truncate max-w-[180px]">{defaultBranchName}</span>
                           <span className="text-[10px] text-slate-400">
-                            {u.role === 'super_admin' || u.role === 'clinic_admin'
+                            {rolesInclude(u.role, u.additionalRoles, 'super_admin') ||
+                            rolesInclude(u.role, u.additionalRoles, 'clinic_admin')
                               ? 'Acesso global à clínica'
                               : `${authCount} filial(is) vinculada(s)`}
                           </span>
@@ -1870,15 +1998,25 @@ export const TeamManagement: React.FC = () => {
                             : 'bg-white border-slate-200 hover:bg-slate-50'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-start justify-between gap-2">
                           <span className="font-bold text-xs text-slate-900 truncate">
                             {u.fullName}
+                            {u.id === currentUser.id && (
+                              <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 font-semibold">
+                                Você
+                              </span>
+                            )}
                           </span>
-                          <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${roleMeta?.badgeClass}`}
-                          >
-                            {roleMeta?.shortLabel}
-                          </span>
+                          <div className="flex flex-wrap justify-end gap-1 shrink-0">
+                            {getAllUserRoles(u.role, u.additionalRoles).map((r) => (
+                              <span
+                                key={r}
+                                className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${ROLE_METADATA[r]?.badgeClass}`}
+                              >
+                                {ROLE_METADATA[r]?.shortLabel}
+                              </span>
+                            ))}
+                          </div>
                         </div>
                         <div className="flex items-center justify-between mt-1 text-[11px] text-slate-500">
                           <span className="truncate">{u.email}</span>
@@ -1894,17 +2032,22 @@ export const TeamManagement: React.FC = () => {
                 </div>
               </div>
 
-              {/* Matriz 9 Menus × 6 Ações */}
+              {/* Matriz Menus × 6 Ações */}
               <div className="lg:col-span-8 space-y-4">
                 {selectedPermUser ? (
                   <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
                       <div>
-                        <h3 className="text-sm font-bold text-slate-900">
-                          Configuração RBAC: {selectedPermUser.fullName}
+                        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                          <span>Configuração RBAC: {selectedPermUser.fullName}</span>
+                          {selectedPermUser.id === currentUser.id && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 font-semibold">
+                              Seu perfil
+                            </span>
+                          )}
                         </h3>
                         <p className="text-[11px] text-slate-500">
-                          {selectedPermUser.email} · Escolha o papel base e personalize exceções individuais por menu.
+                          {selectedPermUser.email} · Combine funções administrativas e profissionais e ajuste exceções individuais por menu.
                         </p>
                       </div>
 
@@ -1917,15 +2060,27 @@ export const TeamManagement: React.FC = () => {
                           }
                           onChange={(e) => {
                             const nextRole = e.target.value as UserRole;
+                            const nextExtra = normalizeAdditionalRoles(
+                              nextRole,
+                              userRbacAdditionalRolesDraft
+                            );
                             setUserRbacRoleDraft(nextRole);
+                            setUserRbacAdditionalRolesDraft(nextExtra);
                             setUserRbacPermsDraft((prev) =>
-                              applyRoleChangePreservingOverrides(nextRole, prev, roleTemplates)
+                              applyRoleChangePreservingOverrides(
+                                nextRole,
+                                prev,
+                                roleTemplates,
+                                nextExtra
+                              )
                             );
                           }}
                           className="px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white"
                         >
                           {ALL_USER_ROLES.filter(
-                            (r) => canActorAssignRole(currentRole, r) || r === selectedPermUser.role
+                            (r) =>
+                              canActorAssignRole(currentRole, r, actorAdditionalRoles) ||
+                              r === selectedPermUser.role
                           ).map((r) => (
                             <option key={r} value={r}>
                               {ROLE_METADATA[r].label}
@@ -1939,10 +2094,137 @@ export const TeamManagement: React.FC = () => {
                           className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg flex items-center gap-1"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
-                          <span>Aplicar Padrão do Papel</span>
+                          <span>Aplicar Padrão das Funções</span>
                         </button>
                       </div>
                     </div>
+
+                    {/* Funções acumuladas */}
+                    {selectedPermUser.role !== 'super_admin' && (
+                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider">
+                            Funções Acumuladas na Organização
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            O usuário soma automaticamente as permissões de todas as funções marcadas.
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                          <div className="space-y-1.5">
+                            <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                              Administrativas
+                            </span>
+                            <div className="flex flex-wrap gap-2">
+                              {ADMINISTRATIVE_ROLES.filter(
+                                (r) =>
+                                  r !== userRbacRoleDraft &&
+                                  (canActorAssignRole(currentRole, r, actorAdditionalRoles) ||
+                                    userRbacAdditionalRolesDraft.includes(r))
+                              ).map((r) => {
+                                const checked = userRbacAdditionalRolesDraft.includes(r);
+                                return (
+                                  <label
+                                    key={r}
+                                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition ${
+                                      checked
+                                        ? 'bg-sky-50 border-sky-300 text-sky-900 font-semibold'
+                                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      disabled={!canAdminTeam}
+                                      checked={checked}
+                                      onChange={() => {
+                                        const nextExtra = checked
+                                          ? userRbacAdditionalRolesDraft.filter((item) => item !== r)
+                                          : [...userRbacAdditionalRolesDraft, r];
+                                        setUserRbacAdditionalRolesDraft(nextExtra);
+                                        setUserRbacPermsDraft((prev) =>
+                                          applyRoleChangePreservingOverrides(
+                                            userRbacRoleDraft,
+                                            prev,
+                                            roleTemplates,
+                                            nextExtra
+                                          )
+                                        );
+                                      }}
+                                      className="rounded text-sky-600"
+                                    />
+                                    <span>{ROLE_METADATA[r].shortLabel}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                              Profissionais / Operacionais
+                            </span>
+                            <div className="flex flex-wrap gap-2">
+                              {ALL_USER_ROLES.filter(
+                                (r) =>
+                                  r !== 'super_admin' &&
+                                  !ADMINISTRATIVE_ROLES.includes(r) &&
+                                  r !== userRbacRoleDraft &&
+                                  (canActorAssignRole(currentRole, r, actorAdditionalRoles) ||
+                                    userRbacAdditionalRolesDraft.includes(r))
+                              ).map((r) => {
+                                const checked = userRbacAdditionalRolesDraft.includes(r);
+                                return (
+                                  <label
+                                    key={r}
+                                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer transition ${
+                                      checked
+                                        ? 'bg-blue-50 border-blue-300 text-blue-900 font-semibold'
+                                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      disabled={!canAdminTeam}
+                                      checked={checked}
+                                      onChange={() => {
+                                        const nextExtra = checked
+                                          ? userRbacAdditionalRolesDraft.filter((item) => item !== r)
+                                          : [...userRbacAdditionalRolesDraft, r];
+                                        setUserRbacAdditionalRolesDraft(nextExtra);
+                                        setUserRbacPermsDraft((prev) =>
+                                          applyRoleChangePreservingOverrides(
+                                            userRbacRoleDraft,
+                                            prev,
+                                            roleTemplates,
+                                            nextExtra
+                                          )
+                                        );
+                                      }}
+                                      className="rounded text-blue-600"
+                                    />
+                                    <span>{ROLE_METADATA[r].shortLabel}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+
+                        {rolesInclude(userRbacRoleDraft, userRbacAdditionalRolesDraft, 'clinic_admin') &&
+                          !userHasAnyClinicalRole(userRbacRoleDraft, userRbacAdditionalRolesDraft) && (
+                            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                              A função Administrador da Clínica não concede acesso automático a prontuários clínicos. Para atendimento médico, acumule uma função clínica (ex.: Médico) ou conceda permissão explícita abaixo.
+                            </p>
+                          )}
+
+                        {rolesInclude(userRbacRoleDraft, userRbacAdditionalRolesDraft, 'clinic_admin') &&
+                          userHasAnyClinicalRole(userRbacRoleDraft, userRbacAdditionalRolesDraft) && (
+                            <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                              Este usuário acumula gestão administrativa e função clínica. O acesso a prontuários decorre da função clínica vinculada, respeitando organização e filiais.
+                            </p>
+                          )}
+                      </div>
+                    )}
 
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs">
@@ -1986,7 +2268,7 @@ export const TeamManagement: React.FC = () => {
                                     (col.key === 'canDelete' ? def.supportsDelete : true) &&
                                     (col.key === 'canAdmin' ? def.supportsAdmin : true);
                                   const actorAllowed =
-                                    currentRole === 'super_admin' ||
+                                    actorCanManageAllPerms ||
                                     Boolean(actorEffectivePermissions[def.key]?.[col.key]);
                                   const lockedSuperEssential =
                                     isSuperTarget &&
@@ -2196,8 +2478,8 @@ export const TeamManagement: React.FC = () => {
             const branchProfs = professionals.filter((p) => p.branchIds.includes(branch.id));
             const branchUsers = users.filter(
               (u) =>
-                u.role === 'super_admin' ||
-                u.role === 'clinic_admin' ||
+                rolesInclude(u.role, u.additionalRoles, 'super_admin') ||
+                rolesInclude(u.role, u.additionalRoles, 'clinic_admin') ||
                 u.defaultBranchId === branch.id ||
                 u.authorizedBranchIds?.includes(branch.id)
             );
@@ -2764,22 +3046,75 @@ export const TeamManagement: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Papel / Perfil *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Papel Principal *</label>
                   <select
                     value={newUserRole}
                     onChange={(e) => {
                       const nextRole = e.target.value as UserRole;
+                      const nextExtra = normalizeAdditionalRoles(nextRole, newUserAdditionalRoles);
                       setNewUserRole(nextRole);
-                      setNewUserCustomPerms(resolveEffectivePermissions(nextRole, roleTemplates));
+                      setNewUserAdditionalRoles(nextExtra);
+                      setNewUserCustomPerms(
+                        resolveEffectivePermissions(nextRole, roleTemplates, undefined, nextExtra)
+                      );
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg font-semibold"
                   >
-                    {ALL_USER_ROLES.filter((r) => canActorAssignRole(currentRole, r)).map((r) => (
+                    {ALL_USER_ROLES.filter((r) =>
+                      canActorAssignRole(currentRole, r, actorAdditionalRoles)
+                    ).map((r) => (
                       <option key={r} value={r}>
                         {ROLE_METADATA[r].label}
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Funções Acumuladas (opcional)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {ALL_USER_ROLES.filter(
+                    (r) =>
+                      r !== 'super_admin' &&
+                      r !== newUserRole &&
+                      canActorAssignRole(currentRole, r, actorAdditionalRoles)
+                  ).map((r) => {
+                    const checked = newUserAdditionalRoles.includes(r);
+                    return (
+                      <label
+                        key={r}
+                        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                          checked
+                            ? 'bg-sky-50 border-sky-300 text-sky-900 font-semibold'
+                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const nextExtra = checked
+                              ? newUserAdditionalRoles.filter((item) => item !== r)
+                              : [...newUserAdditionalRoles, r];
+                            setNewUserAdditionalRoles(nextExtra);
+                            setNewUserCustomPerms(
+                              resolveEffectivePermissions(
+                                newUserRole,
+                                roleTemplates,
+                                undefined,
+                                nextExtra
+                              )
+                            );
+                          }}
+                          className="rounded text-sky-600"
+                        />
+                        <span>{ROLE_METADATA[r].shortLabel}</span>
+                      </label>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2934,7 +3269,7 @@ export const TeamManagement: React.FC = () => {
                                     (col.key === 'canDelete' ? def.supportsDelete : true) &&
                                     (col.key === 'canAdmin' ? def.supportsAdmin : true);
                                   const actorAllowed =
-                                    currentRole === 'super_admin' ||
+                                    actorCanManageAllPerms ||
                                     Boolean(actorEffectivePermissions[def.key]?.[col.key]);
                                   return (
                                     <td key={col.key} className="py-1.5 px-1.5 text-center">
@@ -3055,21 +3390,34 @@ export const TeamManagement: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Papel / Perfil</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Papel Principal</label>
                   <select
                     value={editUserRole}
-                    disabled={editingUser.id === currentUser.id && currentRole !== 'super_admin'}
+                    disabled={
+                      !canAdminTeam && !canEditTeam
+                        ? true
+                        : editingUser.role === 'super_admin' && currentRole !== 'super_admin'
+                    }
                     onChange={(e) => {
                       const nextRole = e.target.value as UserRole;
+                      const nextExtra = normalizeAdditionalRoles(nextRole, editUserAdditionalRoles);
                       setEditUserRole(nextRole);
+                      setEditUserAdditionalRoles(nextExtra);
                       setEditUserPermsDraft((prev) =>
-                        applyRoleChangePreservingOverrides(nextRole, prev, roleTemplates)
+                        applyRoleChangePreservingOverrides(
+                          nextRole,
+                          prev,
+                          roleTemplates,
+                          nextExtra
+                        )
                       );
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg font-semibold"
                   >
                     {ALL_USER_ROLES.filter(
-                      (r) => canActorAssignRole(currentRole, r) || r === editingUser.role
+                      (r) =>
+                        canActorAssignRole(currentRole, r, actorAdditionalRoles) ||
+                        r === editingUser.role
                     ).map((r) => (
                       <option key={r} value={r}>
                         {ROLE_METADATA[r].label}
@@ -3078,6 +3426,62 @@ export const TeamManagement: React.FC = () => {
                   </select>
                 </div>
               </div>
+
+              {editingUser.role !== 'super_admin' && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Funções Acumuladas na Organização
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {ALL_USER_ROLES.filter(
+                      (r) =>
+                        r !== 'super_admin' &&
+                        r !== editUserRole &&
+                        (canActorAssignRole(currentRole, r, actorAdditionalRoles) ||
+                          editUserAdditionalRoles.includes(r))
+                    ).map((r) => {
+                      const checked = editUserAdditionalRoles.includes(r);
+                      return (
+                        <label
+                          key={r}
+                          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                            checked
+                              ? 'bg-sky-50 border-sky-300 text-sky-900 font-semibold'
+                              : 'bg-slate-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              const nextExtra = checked
+                                ? editUserAdditionalRoles.filter((item) => item !== r)
+                                : [...editUserAdditionalRoles, r];
+                              setEditUserAdditionalRoles(nextExtra);
+                              setEditUserPermsDraft((prev) =>
+                                applyRoleChangePreservingOverrides(
+                                  editUserRole,
+                                  prev,
+                                  roleTemplates,
+                                  nextExtra
+                                )
+                              );
+                            }}
+                            className="rounded text-sky-600"
+                          />
+                          <span>{ROLE_METADATA[r].shortLabel}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {rolesInclude(editUserRole, editUserAdditionalRoles, 'clinic_admin') &&
+                    !userHasAnyClinicalRole(editUserRole, editUserAdditionalRoles) && (
+                      <p className="mt-1.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                        Sem função clínica acumulada, o administrador não recebe acesso automático a prontuários clínicos.
+                      </p>
+                    )}
+                </div>
+              )}
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Filial Padrão</label>
@@ -3130,7 +3534,9 @@ export const TeamManagement: React.FC = () => {
                   className="rounded text-emerald-600"
                 />
                 <span className="font-semibold text-slate-800">
-                  Usuário ativo (desmarcar bloqueia o login imediatamente)
+                  {editingUser.id === currentUser.id
+                    ? 'Usuário ativo (não é permitido desativar a própria conta em sessão ativa)'
+                    : 'Usuário ativo (desmarcar bloqueia o login imediatamente)'}
                 </span>
               </label>
 
@@ -3173,7 +3579,12 @@ export const TeamManagement: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-slate-700">
-              <p><strong>Papel:</strong> {ROLE_METADATA[viewingUser.role]?.label}</p>
+              <p>
+                <strong>Funções:</strong>{' '}
+                {getAllUserRoles(viewingUser.role, viewingUser.additionalRoles)
+                  .map((r) => ROLE_METADATA[r]?.label || r)
+                  .join(' + ')}
+              </p>
               <p><strong>Status:</strong> {viewingUser.isActive !== false ? 'Ativo' : 'Inativo'}</p>
               <p><strong>Telefone:</strong> {viewingUser.phone || '—'}</p>
               <p>
@@ -3191,7 +3602,8 @@ export const TeamManagement: React.FC = () => {
                   const eff = resolveEffectivePermissions(
                     viewingUser.role,
                     roleTemplates,
-                    viewingUser.permissions
+                    viewingUser.permissions,
+                    viewingUser.additionalRoles
                   )[def.key];
                   return (
                     <span
