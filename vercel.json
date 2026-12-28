@@ -4,10 +4,33 @@
   "buildCommand": "BUILD_TARGET=vercel VITE_BASE_PATH=/ npm run build",
   "outputDirectory": "dist",
   "installCommand": "npm ci",
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "nexclin.com.br"
+        }
+      ],
+      "destination": "https://www.nexclin.com.br/:path*",
+      "statusCode": 301
+    }
+  ],
   "rewrites": [
     {
-      "source": "/(.*)",
-      "destination": "/index.html"
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "destination": "/site.html"
+    },
+    {
+      "source": "/((?!assets/|robots\\.txt$|sitemap\\.xml$|site\\.html$|app\\.html$|icon\\.svg$|404\\.html$|favicon\\.ico$).*)",
+      "destination": "/app.html"
     }
   ],
   "headers": [
@@ -17,6 +40,212 @@
         {
           "key": "Cache-Control",
           "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/robots.txt",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600"
+        }
+      ]
+    },
+    {
+      "source": "/sitemap.xml",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/xml; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600"
+        }
+      ]
+    },
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Link",
+          "value": "<https://www.nexclin.com.br/>; rel=\"canonical\""
+        }
+      ]
+    },
+    {
+      "source": "/site.html",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Link",
+          "value": "<https://www.nexclin.com.br/>; rel=\"canonical\""
+        }
+      ]
+    },
+    {
+      "source": "/((?!assets/|icon\\.svg$|robots\\.txt$|sitemap\\.xml$).*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "app.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/((?!assets/|icon\\.svg$|robots\\.txt$|sitemap\\.xml$).*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "admin.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/login/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/acesso/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/app/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/clinica/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/reset-password/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/redefinir-senha/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/painel-atendimento/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/app.html",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
         }
       ]
     }

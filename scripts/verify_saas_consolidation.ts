@@ -1231,13 +1231,15 @@ async function runTests() {
       'appConfig.ts deve definir marca NexClin, slogan oficial e domínios nexclin.com.br / app.nexclin.com.br / admin.nexclin.com.br'
     );
 
+    const viteConfigCode = fs.readFileSync(path.join(root, 'vite.config.ts'), 'utf8');
     assert.equal(
       indexHtmlCode.includes('<title>NexClin — A nova maneira de fazer gestão de Clínicas Médicas</title>') &&
-        indexHtmlCode.includes('https://nexclin.com.br') &&
+        indexHtmlCode.includes('NEXCLIN_SEO_SLOT') &&
+        viteConfigCode.includes('https://www.nexclin.com.br/') &&
         metadataCode.includes('NexClin') &&
         metadataCode.includes('A nova maneira de fazer gestão de Clínicas Médicas.'),
       true,
-      'index.html e metadata.json devem conter título, slogan e OpenGraph oficiais do NexClin'
+      'index.html, vite.config.ts e metadata.json devem conter título, slogan e canonical oficial https://www.nexclin.com.br/ isolado para o site institucional'
     );
 
     // Roteamento multi-tenant para domínios NexClin + preservação Newton Mureb

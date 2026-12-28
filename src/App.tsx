@@ -37,6 +37,7 @@ import { isAttendanceDisplayPath } from './services/attendanceQueueUtils';
 import { MENU_DEFINITIONS } from './services/rbacConfig';
 import { useAttendanceAutoStartWatcher } from './hooks/useAttendanceAutoStartWatcher';
 import { APP_BRAND, APP_DOMAINS } from './config/appConfig';
+import { syncNexClinHeadSeo } from './services/seoHead';
 
 import { Patient } from './types';
 import { ShieldCheck, LogOut, Database, X, Lock, Loader2 } from 'lucide-react';
@@ -185,6 +186,15 @@ const MainAppContent: React.FC = () => {
     organizationId: organization.id,
     branchId: activeBranchId,
   });
+
+  useEffect(() => {
+    if (isStandaloneDisplayRoute || isStandaloneResetPasswordRoute) {
+      syncNexClinHeadSeo('CLINIC_APP');
+      return;
+    }
+    if (isResolvingDomain) return;
+    syncNexClinHeadSeo(currentMode);
+  }, [currentMode, isResolvingDomain, isStandaloneDisplayRoute, isStandaloneResetPasswordRoute]);
 
   if (isStandaloneDisplayRoute) {
     return <PublicAttendanceDisplayPage />;
