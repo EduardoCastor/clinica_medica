@@ -46,6 +46,18 @@ export const HELP_ARTICLES_PART_2: HelpArticle[] = [
     expectedResult:
       'Os procedimentos e especialidades ficam disponíveis no formulário de agendamento, no site institucional e no faturamento de origem clínica.',
     relatedSlugs: ['cadastrar-profissional-de-saude', 'como-agendar-consulta'],
+    media: [
+      {
+        type: 'image',
+        id: 'services-specialties-guide',
+        src: '/images/help/servicos/especialidades-e-procedimentos.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        alt: 'Ilustração da tela Procedimentos e Serviços com diagrama de vínculo entre especialidade, duração e profissional habilitado',
+        caption: 'Relação entre Especialidades Médicas, duração dos Procedimentos e profissionais habilitados na filial.',
+      },
+    ],
     order: 1,
   },
 
@@ -96,6 +108,23 @@ export const HELP_ARTICLES_PART_2: HelpArticle[] = [
     expectedResult:
       'A recepção e os profissionais acompanham a fila em tempo real e a TV da sala de espera exibe o paciente chamado.',
     relatedSlugs: ['como-agendar-consulta', 'navegar-pelo-menu-e-filiais'],
+    media: [
+      {
+        type: 'image',
+        id: 'dashboard-attendance-panel-guide',
+        src: '/images/help/gestao/dashboard-e-painel-chamada.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração combinando indicadores do Dashboard, prévia da tela pública de TV do Painel de Chamada e controles da fila',
+        caption: 'Indicadores do dia, prévia da TV pública (/painel-atendimento) e controles operacionais da fila de espera.',
+        annotations: [
+          { number: 1, xPercent: 90, yPercent: 17, label: 'Atalho para abrir a tela pública de TV da recepção' },
+          { number: 2, xPercent: 90, yPercent: 75, label: 'Controles para chamar, rechamar ou concluir atendimentos da fila' },
+        ],
+      },
+    ],
     order: 1,
   },
   {
@@ -147,6 +176,24 @@ export const HELP_ARTICLES_PART_2: HelpArticle[] = [
     expectedResult:
       'As movimentações financeiras ficam organizadas por filial, status e categoria para acompanhamento da gestão.',
     relatedSlugs: ['gerenciar-servicos-e-especialidades', 'dashboard-e-painel-de-chamada'],
+    media: [
+      {
+        type: 'image',
+        id: 'financial-module-guide',
+        src: '/images/help/gestao/modulo-financeiro.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração do Módulo Financeiro com abas Recebimentos, Despesas e Categorias, cartões de resumo e lançamentos fictícios',
+        caption: 'Visão de receitas, despesas, categorias e baixas auditadas com nota sobre o escopo validado do módulo.',
+        annotations: [
+          { number: 1, xPercent: 90, yPercent: 17, label: 'Botão para registrar um novo lançamento financeiro' },
+          { number: 2, xPercent: 44, yPercent: 25, label: 'Aba "Categorias" para padronizar receitas e despesas' },
+          { number: 3, xPercent: 91, yPercent: 54, label: 'Ação de baixa ou visualização detalhada de cada lançamento' },
+        ],
+      },
+    ],
     order: 1,
   },
   {
@@ -202,6 +249,18 @@ export const HELP_ARTICLES_PART_2: HelpArticle[] = [
     expectedResult:
       'Com a instância conectada, a clínica consegue enviar mensagens e acompanhar lembretes automáticos com variáveis preenchidas.',
     relatedSlugs: ['como-agendar-consulta', 'gerenciar-pacientes'],
+    media: [
+      {
+        type: 'image',
+        id: 'whatsapp-megaapi-guide',
+        src: '/images/help/gestao/central-whatsapp-megaapi.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        alt: 'Ilustração da Central WhatsApp com configuração Megaapi (Host, Instance Key, Token) e prévia de lembrete com variáveis dinâmicas',
+        caption: 'Configuração da instância externa Megaapi e exemplo de mensagem preenchida com as variáveis dinâmicas do NexClin.',
+      },
+    ],
     order: 2,
   },
 
@@ -250,6 +309,23 @@ export const HELP_ARTICLES_PART_2: HelpArticle[] = [
     expectedResult:
       'O site público da clínica fica atualizado com a identidade visual própria, separado do site comercial www.nexclin.com.br e da Central de Ajuda.',
     relatedSlugs: ['configurar-subdominio-e-dominio-proprio'],
+    media: [
+      {
+        type: 'image',
+        id: 'clinic-website-editor-guide',
+        src: '/images/help/site-clinica/editor-site-institucional.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração do editor visual do Site Institucional da clínica com as seis abas de configuração e prévia ao lado',
+        caption: 'Editor white-label organizado em seis abas com pré-visualização da identidade própria da clínica.',
+        annotations: [
+          { number: 1, xPercent: 26, yPercent: 25, label: 'Seis abas de personalização: Identidade, Banner, Serviços, Equipe, SEO e Domínio' },
+          { number: 2, xPercent: 90, yPercent: 17, label: 'Clique em "Pré-visualizar site" antes de publicar alterações' },
+        ],
+      },
+    ],
     order: 1,
   },
   {
@@ -301,6 +377,18 @@ export const HELP_ARTICLES_PART_2: HelpArticle[] = [
     expectedResult:
       'Após a validação DNS e SSL, o site público da clínica responde diretamente no subdomínio ou domínio personalizado.',
     relatedSlugs: ['editar-site-institucional-da-clinica'],
+    media: [
+      {
+        type: 'image',
+        id: 'clinic-subdomain-custom-domain-guide',
+        src: '/images/help/site-clinica/subdominio-e-dominio-proprio.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        alt: 'Diagrama comparando subdomínio automático NexClin e domínio próprio com DNS/SSL, além dos domínios reservados da plataforma',
+        caption: 'Comparativo entre subdomínio automático e domínio personalizado com a separação dos hosts reservados do ecossistema NexClin.',
+      },
+    ],
     order: 1,
   },
 
@@ -349,6 +437,24 @@ export const HELP_ARTICLES_PART_2: HelpArticle[] = [
     expectedResult:
       'Cada integrante da equipe visualiza e opera apenas os módulos e ações compatíveis com seu papel na clínica.',
     relatedSlugs: ['acumulo-de-funcoes-e-autogestao-admin', 'isolamento-multi-tenant-e-assinatura'],
+    media: [
+      {
+        type: 'image',
+        id: 'users-permissions-matrix-guide',
+        src: '/images/help/administracao/equipe-permissoes-e-multipapel.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração da matriz de permissões por módulo em Equipe e Permissões com as seis ações independentes e destaque de sigilo do prontuário',
+        caption: 'Matriz de permissões com controle granular das seis ações (Ver, Cons., Incl., Edit., Excl., Adm.) por módulo.',
+        annotations: [
+          { number: 1, xPercent: 38, yPercent: 24, label: 'Selecione a aba "Usuários do Sistema"' },
+          { number: 2, xPercent: 73, yPercent: 41, label: 'Marque apenas as ações necessárias por módulo (Ver, Cons., Incl., Edit., Excl., Adm.)' },
+          { number: 3, xPercent: 88, yPercent: 84, label: 'Salve para aplicar imediatamente ao menu e às validações do servidor' },
+        ],
+      },
+    ],
     order: 1,
   },
   {
@@ -400,6 +506,18 @@ export const HELP_ARTICLES_PART_2: HelpArticle[] = [
     expectedResult:
       'O sócio ou gestor que também atende pacientes consegue administrar a clínica e acessar o prontuário com a mesma conta.',
     relatedSlugs: ['cadastrar-usuarios-e-gerenciar-permissoes', 'prontuario-eletronico-evolucao-e-anamnese'],
+    media: [
+      {
+        type: 'image',
+        id: 'multi-role-admin-doctor-guide',
+        src: '/images/help/administracao/acumulo-funcoes-admin-medico.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        alt: 'Diagrama demonstrando a união aditiva das funções Administrador e Médica em um único usuário com travas de segurança preservadas',
+        caption: 'Exemplo de acúmulo de funções (Administrador + Médica) preservando sigilo clínico e travas contra escalação de privilégio.',
+      },
+    ],
     featured: true,
     order: 2,
   },
@@ -486,6 +604,18 @@ export const HELP_ARTICLES_PART_2: HelpArticle[] = [
     expectedResult:
       'Após corrigir o vínculo, expediente ou integração, os profissionais e horários disponíveis voltam a aparecer imediatamente na tela de agendamento.',
     relatedSlugs: ['configurar-expediente-e-agenda-do-profissional', 'configurar-selecao-automatica-e-google-calendar', 'como-agendar-consulta'],
+    media: [
+      {
+        type: 'image',
+        id: 'troubleshooting-no-slots-guide',
+        src: '/images/help/solucoes-problemas/diagnostico-agenda-sem-horarios.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        alt: 'Checklist visual em quatro etapas para diagnosticar profissional ausente ou agenda sem horários disponíveis no NexClin',
+        caption: 'Checklist rápido em 4 passos para identificar causas de ausência de profissionais ou horários livres na agenda.',
+      },
+    ],
     featured: true,
     order: 1,
   },

@@ -384,3 +384,118 @@ test('Site comercial divulga treinamento presencial sob consulta e Central de Aj
   assert.doesNotMatch(clinicPreview, /Implantação assistida e treinamento presencial/);
   assert.doesNotMatch(clinicPreview, /Consultar treinamento presencial/);
 });
+
+test('Todas as ilustrações da Central de Ajuda existem, são 1280x720, sem placeholders e com legendas compatíveis', () => {
+  const expectedFolders = [
+    'primeiros-passos',
+    'configuracao-clinica',
+    'profissionais',
+    'pacientes',
+    'agendamentos',
+    'atendimento-clinico',
+    'servicos',
+    'gestao',
+    'site-clinica',
+    'administracao',
+    'solucoes-problemas',
+  ];
+
+  const publicHelpDir = path.join(ROOT, 'public', 'images', 'help');
+  assert.equal(fs.existsSync(publicHelpDir), true, 'Diretório public/images/help deve existir');
+
+  const referencedPaths = new Set<string>();
+  let articlesWithMedia = 0;
+
+  for (const article of PUBLISHED_HELP_ARTICLES) {
+    const allMedia = [
+      ...(article.media || []),
+      ...article.steps.flatMap((step) => (step.media ? [step.media] : [])),
+      ...(article.sections || []).flatMap((sec) => (sec.media ? [sec.media] : [])),
+    ];
+
+    if (allMedia.some((m) => m.type === 'image')) {
+      articlesWithMedia += 1;
+    }
+
+    for (const item of allMedia) {
+      if (item.type !== 'image') continue;
+      assert.ok(item.src && item.src.startsWith('/images/help/'), `Imagem sem src válido em ${article.slug}`);
+      assert.equal(item.captureGuide, undefined, `Placeholder residual encontrado em ${article.slug}/${item.id}`);
+      assert.equal(item.width, 1280, `width inválido em ${article.slug}/${item.id}`);
+      assert.equal(item.height, 720, `height inválido em ${article.slug}/${item.id}`);
+      assert.equal(item.isIllustrative, true, `Falta flag isIllustrative em ${article.slug}/${item.id}`);
+      assert.ok(item.alt.length >= 20, `alt muito curto em ${article.slug}/${item.id}`);
+      assert.ok(item.caption.length >= 15, `caption muito curta em ${article.slug}/${item.id}`);
+
+      const relFromPublic = item.src.replace(/^\/+/, '');
+      const absPath = path.join(ROOT, 'public', relFromPublic);
+      assert.equal(fs.existsSync(absPath), true, `Arquivo não encontrado: ${absPath}`);
+      referencedPaths.add(relFromPublic);
+
+      const svg = fs.readFileSync(absPath, 'utf8');
+      assert.match(svg, /^(?:<\?xml[^>]*\?>\s*)?<svg\b[^>]*width="1280"[^>]*height="720"/);
+      assert.match(svg, /<\/svg>\s*$/);
+      assert.match(svg, /fictíci/i, `SVG deve informar uso de dados fictícios: ${relFromPublic}`);
+      const svgWithoutComments = svg.replace(/<!--[\s\S]*?-->/g, '');
+      assert.doesNotMatch(
+        svgWithoutComments,
+        /&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/,
+        `Entidade XML & não escapada em ${relFromPublic}`
+      );
+
+      // Conferir paridade entre legendas e marcadores numerados embutidos no SVG
+      const bakedPinMatches = [...svg.matchAll(/filter="url\(#pinShadow\)"/g)];
+      if (item.pinsBakedIn) {
+        assert.equal(
+          item.annotations?.length || 0,
+          bakedPinMatches.length,
+          `Quantidade de annotations diverge dos pinos em ${relFromPublic}`
+        );
+      } else {
+        assert.equal(
+          bakedPinMatches.length,
+          0,
+          `SVG com pinos embutidos deve marcar pinsBakedIn: true em ${article.slug}/${item.id}`
+        );
+      }
+    }
+  }
+
+  assert.equal(articlesWithMedia, 21);
+  assert.equal(referencedPaths.size, 21);
+
+  for (const folder of expectedFolders) {
+    const folderPath = path.join(publicHelpDir, folder);
+    assert.equal(fs.existsSync(folderPath), true, `Pasta ausente: public/images/help/${folder}`);
+    const svgs = fs.readdirSync(folderPath).filter((f) => f.endsWith('.svg'));
+    assert.ok(svgs.length >= 1, `Pasta vazia: public/images/help/${folder}`);
+    for (const file of svgs) {
+      const rel = path.posix.join('images', 'help', folder, file);
+      assert.equal(referencedPaths.has(rel), true, `Arquivo SVG não referenciado em artigo: ${rel}`);
+    }
+  }
+});
+
+test('vercel.json serve /images/help/*.svg diretamente sem cair em fallback SPA', () => {
+  const vercel = JSON.parse(read('vercel.json')) as VercelConfig;
+  const sampleImg = '/images/help/agendamentos/agenda-e-novo-agendamento.svg';
+
+  for (const host of [
+    'ajuda.nexclin.com.br',
+    'www.nexclin.com.br',
+    'app.nexclin.com.br',
+    'clinica-teste.nexclin.com.br',
+  ]) {
+    const res = simulateVercel(vercel, host, sampleImg);
+    assert.equal(res.rewrite, null, `Host ${host} não deve reescrever ${sampleImg}`);
+    assert.equal(res.headers['Cache-Control'], 'public, max-age=604800');
+  }
+
+  // Fallback SPA continua funcionando normalmente para rotas da Central de Ajuda e do app
+  assert.equal(
+    simulateVercel(vercel, 'ajuda.nexclin.com.br', '/categoria/agenda-e-agendamentos').rewrite,
+    '/help.html'
+  );
+  assert.equal(simulateVercel(vercel, 'app.nexclin.com.br', '/agenda').rewrite, '/app.html');
+});
+

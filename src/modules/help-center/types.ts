@@ -12,12 +12,18 @@ export interface HelpImageAnnotation {
 export interface HelpImageMedia {
   type: 'image';
   id: string;
-  /** Caminho real em public/assets/help/*.png quando a captura existir. Deixe omitido até gerar a captura real. */
+  /** Caminho estático em public/images/help/<modulo>/*.svg (resolvido com BASE_URL). */
   src?: string;
   alt: string;
   caption: string;
-  /** Orientação objetiva de qual tela real do NexClin deve ser capturada. */
-  captureGuide: string;
+  /** Orientação opcional caso um item ainda aguarde captura futura. */
+  captureGuide?: string;
+  width?: number;
+  height?: number;
+  /** Identifica ilustrações demonstrativas criadas com dados fictícios. */
+  isIllustrative?: boolean;
+  /** Quando verdadeiro, os marcadores numerados já estão embutidos na imagem SVG. */
+  pinsBakedIn?: boolean;
   annotations?: HelpImageAnnotation[];
 }
 

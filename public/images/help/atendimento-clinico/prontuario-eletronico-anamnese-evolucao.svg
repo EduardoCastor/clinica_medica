@@ -1,0 +1,267 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="Tela do Prontuário Eletrônico com abas de anamnese, evolução e linha do tempo">
+  <title>Tela do Prontuário Eletrônico com abas de anamnese, evolução e linha do tempo</title>
+  <desc>Tela do Prontuário Eletrônico com abas de anamnese, evolução e linha do tempo</desc>
+  <defs>
+    <linearGradient id="nexLogoGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="55%" stop-color="#0369a1"/>
+      <stop offset="100%" stop-color="#0f766e"/>
+    </linearGradient>
+    <linearGradient id="darkHeaderGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#082f49"/>
+    </linearGradient>
+    <linearGradient id="lightBgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="55%" stop-color="#f0f9ff"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+    <filter id="pinShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.28"/>
+    </filter>
+    <marker id="arrowSky" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#0369a1"/>
+    </marker>
+    <marker id="arrowSlate" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <style>
+    .t { font-family: Plus Jakarta Sans, Liberation Sans, DejaVu Sans, system-ui, sans-serif; }
+    .m { font-family: JetBrains Mono, Liberation Mono, DejaVu Sans Mono, monospace; }
+  </style>
+
+  
+  <rect x="0" y="0" width="1280" height="720" fill="#f1f5f9"/>
+  <rect x="16" y="14" width="1248" height="692" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" filter="url(#cardShadow)"/>
+  <!-- Browser chrome -->
+  <path d="M16 28 a14 14 0 0 1 14 -14 h1220 a14 14 0 0 1 14 14 v26 h-1248 z" fill="#e2e8f0"/>
+  <circle cx="38" cy="34" r="5" fill="#94a3b8"/>
+  <circle cx="54" cy="34" r="5" fill="#94a3b8"/>
+  <circle cx="70" cy="34" r="5" fill="#94a3b8"/>
+  <rect x="180" y="22" width="600" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="196" y="38" class="m" font-size="11.5" fill="#475569">https://app.nexclin.com.br</text>
+  <!-- Top Navbar -->
+  <rect x="16" y="54" width="1248" height="52" fill="#ffffff"/>
+  <line x1="16" y1="106" x2="1264" y2="106" stroke="#e2e8f0" stroke-width="1"/>
+  
+  <g>
+    
+  <g transform="translate(32, 64)">
+    <rect width="32" height="32" rx="9" fill="url(#nexLogoGrad)"/>
+    <svg x="0" y="0" width="32" height="32" viewBox="0 0 32 32">
+      <rect x="4" y="4" width="24" height="24" rx="6" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="1.5"/>
+      <path d="M10 21.5V10.5L16 17.2L22 10.5V21.5" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M16 7.8V12.2M13.8 10H18.2" fill="none" stroke="#7DD3FC" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+  </g>
+    <text x="74" y="79.36" class="t" font-size="17" font-weight="800" fill="#0f172a">Nex<tspan fill="#0369a1">Clin</tspan></text>
+    <text x="74" y="90.88" class="t" font-size="10.5" font-weight="500" fill="#64748b">Clínica Modelo NexClin</text>
+  </g>
+  <!-- Branch selector -->
+  <rect x="740" y="65" width="196" height="30" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="756" y="84" class="t" font-size="11.5" font-weight="600" fill="#0f172a">Filial: Unidade Matriz</text>
+  <text x="920" y="84" class="t" font-size="11" fill="#64748b">▾</text>
+  <!-- User badge -->
+  <rect x="950" y="65" width="294" height="30" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <circle cx="968" cy="80" r="10" fill="#0369a1"/>
+  <text x="968" y="84" text-anchor="middle" class="t" font-size="9.5" font-weight="700" fill="#ffffff">MO</text>
+  <text x="986" y="84" class="t" font-size="11" font-weight="600" fill="#334155">Dra. Mariana Oliveira · Admin + Médica</text>
+  <!-- Sidebar -->
+  <rect x="16" y="106" width="218" height="584" fill="#ffffff"/>
+  <line x1="234" y1="106" x2="234" y2="690" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="40" y="124" class="t" font-size="9.5" font-weight="700" fill="#94a3b8" letter-spacing="0.6">MENU OPERACIONAL</text>
+  
+      <g>
+        <rect x="28" y="132" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="141.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="152" class="t" font-size="11.5" font-weight="600" fill="#475569">Dashboard</text>
+      </g>
+      <g>
+        <rect x="28" y="168" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="177.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="188" class="t" font-size="11.5" font-weight="600" fill="#475569">Agenda de Consultas</text>
+      </g>
+      <g>
+        <rect x="28" y="204" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="213.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="224" class="t" font-size="11.5" font-weight="600" fill="#475569">Procedimentos e Serviços</text>
+      </g>
+      <g>
+        <rect x="28" y="240" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="249.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="260" class="t" font-size="11.5" font-weight="600" fill="#475569">Especialidades Médicas</text>
+      </g>
+      <g>
+        <rect x="28" y="276" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="285.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="296" class="t" font-size="11.5" font-weight="600" fill="#475569">Painel de Chamada</text>
+      </g>
+      <g>
+        <rect x="28" y="312" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="321.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="332" class="t" font-size="11.5" font-weight="600" fill="#475569">Gestão de Pacientes</text>
+      </g>
+      <g>
+        <rect x="28" y="348" width="194" height="31" rx="8" fill="#f0f9ff" stroke="#bae6fd" stroke-width="1"/>
+        <rect x="40" y="357.5" width="12" height="12" rx="3" fill="#0284c7"/>
+        <text x="60" y="368" class="t" font-size="11.5" font-weight="700" fill="#0369a1">Prontuário Eletrônico</text>
+      </g>
+      <g>
+        <rect x="28" y="384" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="393.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="404" class="t" font-size="11.5" font-weight="600" fill="#475569">Central WhatsApp</text>
+      </g>
+      <g>
+        <rect x="28" y="420" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="429.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="440" class="t" font-size="11.5" font-weight="600" fill="#475569">Módulo Financeiro</text>
+      </g>
+      <g>
+        <rect x="28" y="456" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="465.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="476" class="t" font-size="11.5" font-weight="600" fill="#475569">Equipe &amp; Permissões</text>
+      </g>
+      <g>
+        <rect x="28" y="492" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="501.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="512" class="t" font-size="11.5" font-weight="600" fill="#475569">Clínica &amp; Filiais</text>
+      </g>
+      <g>
+        <rect x="28" y="528" width="194" height="31" rx="8" fill="transparent" stroke="transparent" stroke-width="1"/>
+        <rect x="40" y="537.5" width="12" height="12" rx="3" fill="#cbd5e1"/>
+        <text x="60" y="548" class="t" font-size="11.5" font-weight="600" fill="#475569">Site Institucional</text>
+      </g>
+  <!-- Sidebar Clinic card -->
+  <rect x="28" y="576" width="194" height="86" rx="12" fill="#0f172a"/>
+  
+  <g>
+    
+  <g transform="translate(40, 588)">
+    <rect width="24" height="24" rx="7" fill="url(#nexLogoGrad)"/>
+    <svg x="0" y="0" width="24" height="24" viewBox="0 0 32 32">
+      <rect x="4" y="4" width="24" height="24" rx="6" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="1.5"/>
+      <path d="M10 21.5V10.5L16 17.2L22 10.5V21.5" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M16 7.8V12.2M13.8 10H18.2" fill="none" stroke="#7DD3FC" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+  </g>
+    <text x="74" y="604.08" class="t" font-size="18" font-weight="800" fill="#ffffff">Nex<tspan fill="#38bdf8">Clin</tspan></text>
+    
+  </g>
+  <line x1="40" y1="620" x2="210" y2="620" stroke="#334155"/>
+  <text x="40" y="637" class="m" font-size="9.5" font-weight="600" fill="#7dd3fc">CNPJ 00.000.000/0001-00</text>
+  <text x="40" y="652" class="t" font-size="9.5" fill="#cbd5e1">Dra. Mariana Oliveira · CRM-SP 000123</text>
+  <!-- Main Area -->
+  <g>
+    
+  <text x="258" y="136" class="t" font-size="20" font-weight="800" fill="#0f172a">Prontuário Eletrônico</text>
+  <text x="258" y="156" class="t" font-size="11.5" fill="#64748b">Paciente: Ana Carolina Souza · Dados demonstrativos fictícios · Sigilo clínico ativo</text>
+  
+    <rect x="1062" y="120" width="178" height="34" rx="9" fill="#0369a1"/>
+    <text x="1151" y="141" text-anchor="middle" class="t" font-size="11.5" font-weight="700" fill="#ffffff">Salvar evolução</text>
+  <line x1="258" y1="168" x2="1240" y2="168" stroke="#e2e8f0"/>
+    <!-- Patient header strip -->
+    <rect x="258" y="182" width="982" height="44" rx="10" fill="#f0f9ff" stroke="#bae6fd"/>
+    <text x="278" y="208" class="t" font-size="12" font-weight="700" fill="#0f172a">Ana Carolina Souza</text>
+    <text x="430" y="208" class="m" font-size="11" fill="#475569">CPF 000.000.001-00 · 35 anos · Alergias: nenhuma relatada (exemplo)</text>
+    <text x="1220" y="208" text-anchor="end" class="t" font-size="11" font-weight="700" fill="#0369a1">Acesso autorizado: Função Médica</text>
+    <!-- 7 real tabs -->
+    <g transform="translate(258, 240)">
+      <rect x="0" y="0" width="110" height="32" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+        <text x="55" y="20" text-anchor="middle" class="t" font-size="11" font-weight="700" fill="#475569">Anamnese</text><rect x="118" y="0" width="112" height="32" rx="8" fill="#0284c7" stroke="#0284c7"/>
+        <text x="174" y="20" text-anchor="middle" class="t" font-size="11" font-weight="700" fill="#ffffff">Evoluções</text><rect x="238" y="0" width="134" height="32" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+        <text x="305" y="20" text-anchor="middle" class="t" font-size="11" font-weight="700" fill="#475569">Antropometria</text><rect x="380" y="0" width="118" height="32" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+        <text x="439" y="20" text-anchor="middle" class="t" font-size="11" font-weight="700" fill="#475569">Prescrições</text><rect x="506" y="0" width="108" height="32" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+        <text x="560" y="20" text-anchor="middle" class="t" font-size="11" font-weight="700" fill="#475569">Atestados</text><rect x="622" y="0" width="96" height="32" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+        <text x="670" y="20" text-anchor="middle" class="t" font-size="11" font-weight="700" fill="#475569">Exames</text><rect x="726" y="0" width="140" height="32" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+        <text x="796" y="20" text-anchor="middle" class="t" font-size="11" font-weight="700" fill="#475569">Linha do Tempo</text>
+    </g>
+    <!-- Evolution content -->
+    <rect x="258" y="288" width="664" height="370" rx="14" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="282" y="318" class="t" font-size="13.5" font-weight="700" fill="#0f172a">Registro de Evolução Clínica (SOAP ou Evolução Livre)</text>
+    <!-- Vitals strip -->
+    <g transform="translate(282, 334)">
+      
+        <rect x="0" y="0" width="114" height="48" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="12" y="18" class="t" font-size="10" font-weight="700" fill="#64748b">PA</text>
+        <text x="12" y="37" class="m" font-size="12" font-weight="700" fill="#0f172a">120/80 mmHg</text>
+      
+        <rect x="124" y="0" width="114" height="48" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="136" y="18" class="t" font-size="10" font-weight="700" fill="#64748b">FC</text>
+        <text x="136" y="37" class="m" font-size="12" font-weight="700" fill="#0f172a">72 bpm</text>
+      
+        <rect x="248" y="0" width="114" height="48" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="260" y="18" class="t" font-size="10" font-weight="700" fill="#64748b">Temp.</text>
+        <text x="260" y="37" class="m" font-size="12" font-weight="700" fill="#0f172a">36,5 °C</text>
+      
+        <rect x="372" y="0" width="114" height="48" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="384" y="18" class="t" font-size="10" font-weight="700" fill="#64748b">SpO₂</text>
+        <text x="384" y="37" class="m" font-size="12" font-weight="700" fill="#0f172a">98%</text>
+      
+        <rect x="496" y="0" width="114" height="48" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="508" y="18" class="t" font-size="10" font-weight="700" fill="#64748b">Peso</text>
+        <text x="508" y="37" class="m" font-size="12" font-weight="700" fill="#0f172a">68 kg</text>
+      
+    </g>
+    <text x="282" y="408" class="t" font-size="11" font-weight="700" fill="#334155">S / O / A / P — Evolução demonstrativa</text>
+    <rect x="282" y="418" width="616" height="162" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="298" y="444" class="t" font-size="11.5" fill="#334155">• Subjetivo: Paciente comparece para consulta de rotina preventiva (texto fictício).</text>
+    <text x="298" y="468" class="t" font-size="11.5" fill="#334155">• Objetivo: Sinais vitais estáveis conforme aferição de exemplo registrada acima.</text>
+    <text x="298" y="492" class="t" font-size="11.5" fill="#334155">• Avaliação: Quadro clínico simulado sem achados de urgência.</text>
+    <text x="298" y="516" class="t" font-size="11.5" fill="#334155">• Plano: Orientações gerais de acompanhamento e retorno programado.</text>
+    <text x="298" y="556" class="t" font-size="10.5" fill="#64748b">Anexos opcionais · Retificações registradas via adendo auditável</text>
+    <rect x="748" y="596" width="150" height="36" rx="9" fill="#0f766e"/>
+    <text x="823" y="618" text-anchor="middle" class="t" font-size="11.5" font-weight="700" fill="#ffffff">Adicionar Adendo</text>
+    <!-- Right sidebar: Timeline preview -->
+    <rect x="940" y="288" width="300" height="370" rx="14" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="964" y="318" class="t" font-size="13" font-weight="700" fill="#0f172a">Histórico / Linha do Tempo</text>
+    
+        <line x1="974" y1="362" x2="974" y2="410" stroke="#cbd5e1" stroke-width="1.5"/>
+        <circle cx="974" cy="358" r="6" fill="#0284c7"/>
+        <text x="992" y="358" class="m" font-size="10" font-weight="700" fill="#0369a1">12/01/2027</text>
+        <text x="992" y="376" class="t" font-size="12" font-weight="700" fill="#0f172a">Evolução Clínica</text>
+        <text x="992" y="393" class="t" font-size="10.5" fill="#64748b">Dra. Mariana Oliveira</text>
+        <line x1="974" y1="436" x2="974" y2="484" stroke="#cbd5e1" stroke-width="1.5"/>
+        <circle cx="974" cy="432" r="6" fill="#0284c7"/>
+        <text x="992" y="432" class="m" font-size="10" font-weight="700" fill="#0369a1">10/11/2026</text>
+        <text x="992" y="450" class="t" font-size="12" font-weight="700" fill="#0f172a">Anamnese estruturada</text>
+        <text x="992" y="467" class="t" font-size="10.5" fill="#64748b">Dra. Mariana Oliveira</text>
+        <line x1="974" y1="510" x2="974" y2="558" stroke="#cbd5e1" stroke-width="1.5"/>
+        <circle cx="974" cy="506" r="6" fill="#0284c7"/>
+        <text x="992" y="506" class="m" font-size="10" font-weight="700" fill="#0369a1">10/11/2026</text>
+        <text x="992" y="524" class="t" font-size="12" font-weight="700" fill="#0f172a">Antropometria</text>
+        <text x="992" y="541" class="t" font-size="10.5" fill="#64748b">Medidas registradas</text>
+        <line x1="974" y1="584" x2="974" y2="632" stroke="#cbd5e1" stroke-width="1.5"/>
+        <circle cx="974" cy="580" r="6" fill="#0284c7"/>
+        <text x="992" y="580" class="m" font-size="10" font-weight="700" fill="#0369a1">12/10/2026</text>
+        <text x="992" y="598" class="t" font-size="12" font-weight="700" fill="#0f172a">Pedido de exame</text>
+        <text x="992" y="615" class="t" font-size="10.5" fill="#64748b">Rotina laboratorial</text>
+    
+  
+  <g filter="url(#pinShadow)" transform="translate(426, 236)">
+    <circle r="14" fill="#0369a1" stroke="#ffffff" stroke-width="2.5"/>
+    <text x="0" y="5" text-anchor="middle" class="t" font-size="13" font-weight="800" fill="#ffffff">1</text>
+  </g>
+    
+  
+  <g filter="url(#pinShadow)" transform="translate(823, 592)">
+    <circle r="14" fill="#0369a1" stroke="#ffffff" stroke-width="2.5"/>
+    <text x="0" y="5" text-anchor="middle" class="t" font-size="13" font-weight="800" fill="#ffffff">2</text>
+  </g>
+    
+  
+  <g filter="url(#pinShadow)" transform="translate(1090, 286)">
+    <circle r="14" fill="#0369a1" stroke="#ffffff" stroke-width="2.5"/>
+    <text x="0" y="5" text-anchor="middle" class="t" font-size="13" font-weight="800" fill="#ffffff">3</text>
+  </g>
+  </g>
+  <!-- Subtle illustrative watermark bar -->
+  <g transform="translate(1000, 692)">
+    <rect x="0" y="0" width="268" height="20" rx="6" fill="#0f172a" fill-opacity="0.06"/>
+    <text x="134" y="13.5" text-anchor="middle" class="t" font-size="10.5" font-weight="600" fill="#475569">Demonstração ilustrativa · Dados fictícios</text>
+  </g>
+</svg>

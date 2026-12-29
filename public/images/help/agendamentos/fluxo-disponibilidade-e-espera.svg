@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-label="Fluxo de disponibilidade fail-closed e Lista de Espera">
+  <title>Fluxo de disponibilidade fail-closed e Lista de Espera</title>
+  <desc>Fluxo de disponibilidade fail-closed e Lista de Espera</desc>
+  <defs>
+    <linearGradient id="nexLogoGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="55%" stop-color="#0369a1"/>
+      <stop offset="100%" stop-color="#0f766e"/>
+    </linearGradient>
+    <linearGradient id="darkHeaderGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#082f49"/>
+    </linearGradient>
+    <linearGradient id="lightBgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="55%" stop-color="#f0f9ff"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+    <filter id="pinShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.28"/>
+    </filter>
+    <marker id="arrowSky" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#0369a1"/>
+    </marker>
+    <marker id="arrowSlate" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,1 L9,5 L0,9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <style>
+    .t { font-family: Plus Jakarta Sans, Liberation Sans, DejaVu Sans, system-ui, sans-serif; }
+    .m { font-family: JetBrains Mono, Liberation Mono, DejaVu Sans Mono, monospace; }
+  </style>
+
+  <rect width="1280" height="720" fill="#f8fafc"/>
+  <rect x="24" y="20" width="1232" height="680" rx="18" fill="#ffffff" stroke="#e2e8f0" filter="url(#cardShadow)"/>
+  
+  <g>
+    
+  <g transform="translate(56, 46)">
+    <rect width="32" height="32" rx="9" fill="url(#nexLogoGrad)"/>
+    <svg x="0" y="0" width="32" height="32" viewBox="0 0 32 32">
+      <rect x="4" y="4" width="24" height="24" rx="6" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="1.5"/>
+      <path d="M10 21.5V10.5L16 17.2L22 10.5V21.5" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M16 7.8V12.2M13.8 10H18.2" fill="none" stroke="#7DD3FC" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+  </g>
+    <text x="98" y="67.44" class="t" font-size="18" font-weight="800" fill="#0f172a">Nex<tspan fill="#0369a1">Clin</tspan></text>
+    
+  </g>
+  <text x="200" y="69" class="t" font-size="12" font-weight="600" fill="#64748b">· Fluxo de disponibilidade fail-closed e Lista de Espera</text>
+  <line x1="56" y1="94" x2="1224" y2="94" stroke="#e2e8f0"/>
+  <text x="56" y="132" class="t" font-size="22" font-weight="800" fill="#0f172a">Como o NexClin decide quais horários exibir ao agendar</text>
+  <text x="56" y="156" class="t" font-size="12.5" fill="#475569">Validação conservadora: nenhum horário é oferecido como livre sem confirmação real.</text>
+  <!-- Row 1: Decision pipeline -->
+  <g transform="translate(56, 196)">
+    <rect x="0" y="0" width="246" height="148" rx="14" fill="#f0f9ff" stroke="#bae6fd"/>
+    <text x="20" y="30" class="t" font-size="11" font-weight="700" fill="#0369a1">PASSO 1</text>
+    <text x="20" y="56" class="t" font-size="15" font-weight="800" fill="#0f172a">Expediente do Médico</text>
+    <text x="20" y="82" class="t" font-size="11.5" fill="#334155">O profissional possui turno</text>
+    <text x="20" y="99" class="t" font-size="11.5" fill="#334155">ativo nesse dia da semana</text>
+    <text x="20" y="116" class="t" font-size="11.5" fill="#334155">na filial selecionada?</text>
+    <line x1="246" y1="74" x2="292" y2="74" stroke="#0369a1" stroke-width="2.5" marker-end="url(#arrowSky)"/>
+    <rect x="300" y="0" width="246" height="148" rx="14" fill="#f0f9ff" stroke="#bae6fd"/>
+    <text x="320" y="30" class="t" font-size="11" font-weight="700" fill="#0369a1">PASSO 2</text>
+    <text x="320" y="56" class="t" font-size="15" font-weight="800" fill="#0f172a">Reservas NexClin</text>
+    <text x="320" y="82" class="t" font-size="11.5" fill="#334155">Remove consultas confirmadas</text>
+    <text x="320" y="99" class="t" font-size="11.5" fill="#334155">e reservas temporárias ativas</text>
+    <text x="320" y="116" class="t" font-size="11.5" fill="#334155">considerando a duração.</text>
+    <line x1="546" y1="74" x2="592" y2="74" stroke="#0369a1" stroke-width="2.5" marker-end="url(#arrowSky)"/>
+    <rect x="600" y="0" width="246" height="148" rx="14" fill="#f0f9ff" stroke="#bae6fd"/>
+    <text x="620" y="30" class="t" font-size="11" font-weight="700" fill="#0369a1">PASSO 3</text>
+    <text x="620" y="56" class="t" font-size="15" font-weight="800" fill="#0f172a">Google Calendar</text>
+    <text x="620" y="82" class="t" font-size="11.5" fill="#334155">Quando ativo, valida bloqueios</text>
+    <text x="620" y="99" class="t" font-size="11.5" fill="#334155">e compromissos externos na</text>
+    <text x="620" y="116" class="t" font-size="11.5" fill="#334155">subagenda do profissional.</text>
+    <line x1="846" y1="74" x2="892" y2="74" stroke="#0369a1" stroke-width="2.5" marker-end="url(#arrowSky)"/>
+    <rect x="900" y="0" width="268" height="148" rx="14" fill="#ecfdf5" stroke="#86efac"/>
+    <text x="920" y="30" class="t" font-size="11" font-weight="700" fill="#047857">RESULTADO LIVRE</text>
+    <text x="920" y="56" class="t" font-size="15" font-weight="800" fill="#065f46">Exibe horários</text>
+    <text x="920" y="82" class="t" font-size="11.5" fill="#065f46">Ex.: 09:00 · 10:00 · 14:00</text>
+    <text x="920" y="106" class="t" font-size="11.5" fill="#065f46">Pronto para agendamento</text>
+    <text x="920" y="123" class="t" font-size="11.5" fill="#065f46">com dupla confirmação.</text>
+  </g>
+  <!-- Branch down to fail-closed & waitlist -->
+  <line x1="423" y1="344" x2="423" y2="412" stroke="#64748b" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowSlate)"/>
+  <line x1="723" y1="344" x2="723" y2="412" stroke="#64748b" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowSlate)"/>
+  <!-- Fail-closed box -->
+  <rect x="56" y="424" width="540" height="222" rx="14" fill="#fffbeb" stroke="#fde68a"/>
+  <text x="80" y="458" class="t" font-size="12" font-weight="800" fill="#92400e">Se não houver agenda aberta ou Google falhar (Fail-Closed)</text>
+  <rect x="80" y="476" width="492" height="58" rx="10" fill="#ffffff" stroke="#fde68a"/>
+  <text x="100" y="502" class="t" font-size="12" font-weight="700" fill="#78350f">"Profissional sem agenda aberta para o período desejado."</text>
+  <text x="100" y="520" class="t" font-size="11" fill="#92400e">Nenhum horário local é exibido falsamente como confirmado.</text>
+  <text x="80" y="566" class="t" font-size="11.5" fill="#78350f">Ações recomendadas:</text>
+  <text x="80" y="588" class="t" font-size="11.5" fill="#92400e">• Revisar dias e turnos no cadastro do profissional.</text>
+  <text x="80" y="608" class="t" font-size="11.5" fill="#92400e">• Conferir conexão Google Agenda em Integrações Avançadas.</text>
+  <text x="80" y="628" class="t" font-size="11.5" fill="#92400e">• Registrar o paciente na Lista de Espera ao lado.</text>
+  <!-- Waitlist box -->
+  <line x1="596" y1="535" x2="652" y2="535" stroke="#0369a1" stroke-width="2.5" marker-end="url(#arrowSky)"/>
+  <rect x="660" y="424" width="564" height="222" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="684" y="458" class="t" font-size="12.5" font-weight="800" fill="#0f172a">Lista de Espera e Cancelamentos (Unidade Matriz)</text>
+  
+      <rect x="684" y="478" width="516" height="40" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+      <text x="700" y="502" class="t" font-size="11.5" font-weight="700" fill="#0f172a">Beatriz Lima Rocha</text>
+      <text x="880" y="502" class="t" font-size="10.5" fill="#64748b">Preferência: Manhã · Cardiologia</text>
+      <text x="1184" y="502" text-anchor="end" class="t" font-size="10.5" font-weight="700" fill="#0369a1">Aguardando vaga</text>
+      <rect x="684" y="528" width="516" height="40" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+      <text x="700" y="552" class="t" font-size="11.5" font-weight="700" fill="#0f172a">Lucas Ferreira Mendes</text>
+      <text x="880" y="552" class="t" font-size="10.5" fill="#64748b">Preferência: Tarde · Clínica Geral</text>
+      <text x="1184" y="552" text-anchor="end" class="t" font-size="10.5" font-weight="700" fill="#0369a1">Aguardando vaga</text>
+      <rect x="684" y="578" width="516" height="40" rx="8" fill="#ecfdf5" stroke="#86efac"/>
+      <text x="700" y="602" class="t" font-size="11.5" font-weight="700" fill="#0f172a">Ana Carolina Souza</text>
+      <text x="880" y="602" class="t" font-size="10.5" fill="#64748b">Cancelamento 12/01 · 10:00</text>
+      <text x="1184" y="602" text-anchor="end" class="t" font-size="10.5" font-weight="700" fill="#047857">Vaga liberada → Agendar</text>
+
+  <!-- Subtle illustrative watermark bar -->
+  <g transform="translate(1000, 692)">
+    <rect x="0" y="0" width="268" height="20" rx="6" fill="#0f172a" fill-opacity="0.06"/>
+    <text x="134" y="13.5" text-anchor="middle" class="t" font-size="10.5" font-weight="600" fill="#475569">Demonstração ilustrativa · Dados fictícios</text>
+  </g>
+</svg>

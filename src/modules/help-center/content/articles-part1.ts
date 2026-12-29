@@ -79,9 +79,19 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
       {
         type: 'image',
         id: 'login-screen-guide',
-        alt: 'Tela de login do NexClin em app.nexclin.com.br',
-        caption: 'Tela de acesso da clínica com campos de e-mail, senha e link de recuperação.',
-        captureGuide: 'Capturar tela real de app.nexclin.com.br/login sem exibir dados reais de clientes.',
+        src: '/images/help/primeiros-passos/login-nexclin.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração da tela de login do NexClin em app.nexclin.com.br com campos de e-mail, senha e botão Entrar na Clínica',
+        caption: 'Tela de acesso operacional da clínica em app.nexclin.com.br/login.',
+        annotations: [
+          { number: 1, xPercent: 14, yPercent: 5, label: 'Confirme o endereço app.nexclin.com.br/login na barra do navegador' },
+          { number: 2, xPercent: 35, yPercent: 44, label: 'Preencha o e-mail corporativo ou cadastrado pelo administrador' },
+          { number: 3, xPercent: 65, yPercent: 51, label: 'Use "Esqueci minha senha" caso precise redefinir o acesso' },
+          { number: 4, xPercent: 65, yPercent: 64, label: 'Clique em "Entrar na Clínica" para carregar seu ambiente' },
+        ],
       },
     ],
     featured: true,
@@ -143,6 +153,24 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
       },
     ],
     relatedSlugs: ['acessar-o-nexclin-e-criar-conta', 'solucao-problemas-de-acesso-e-permissoes'],
+    media: [
+      {
+        type: 'image',
+        id: 'reset-password-flow-guide',
+        src: '/images/help/primeiros-passos/redefinir-senha.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração do fluxo em quatro etapas e da tela de redefinição de senha em app.nexclin.com.br/reset-password',
+        caption: 'Fluxo de recuperação e tela para criação da nova senha com requisitos mínimos de segurança.',
+        annotations: [
+          { number: 1, xPercent: 35, yPercent: 50, label: 'Informe e confirme a nova senha' },
+          { number: 2, xPercent: 35, yPercent: 71, label: 'Confira os requisitos mínimos de segurança exibidos na tela' },
+          { number: 3, xPercent: 65, yPercent: 84, label: 'Salve a nova senha para retornar ao login' },
+        ],
+      },
+    ],
     featured: true,
     order: 2,
   },
@@ -189,6 +217,24 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
     expectedResult:
       'Você consegue localizar rapidamente cada módulo da rotina e operar sempre na filial correta.',
     relatedSlugs: ['configurar-clinica-filiais-e-salas', 'cadastrar-usuarios-e-gerenciar-permissoes'],
+    media: [
+      {
+        type: 'image',
+        id: 'menu-and-branches-guide',
+        src: '/images/help/primeiros-passos/menu-e-filiais.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração da interface principal do NexClin destacando o menu lateral operacional e o seletor de filial ativa no topo',
+        caption: 'Menu lateral agrupando os módulos autorizados e seletor de filial ativa na barra superior.',
+        annotations: [
+          { number: 1, xPercent: 18, yPercent: 21, label: 'Menu lateral com os módulos liberados para o seu perfil' },
+          { number: 2, xPercent: 58, yPercent: 11, label: 'Identificação da organização e contexto atual' },
+          { number: 3, xPercent: 74, yPercent: 11, label: 'Seletor de filial ativa — confira antes de agendar ou lançar registros' },
+        ],
+      },
+    ],
     order: 1,
   },
 
@@ -267,9 +313,18 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
       {
         type: 'image',
         id: 'clinic-settings-units',
-        alt: 'Aba Clínica e Unidades em Clínica e Filiais',
-        caption: 'Gestão de dados jurídicos, matriz, filiais e regra de compartilhamento de pacientes.',
-        captureGuide: 'Capturar Clínica & Filiais → Clínica & Unidades com dados fictícios de demonstração.',
+        src: '/images/help/configuracao-clinica/clinica-e-filiais.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração da aba Clínica e Unidades exibindo dados institucionais, matriz, filial, salas e regras Modelo A e Modelo B',
+        caption: 'Gestão de dados jurídicos, matriz, filiais, consultórios e política de compartilhamento de pacientes.',
+        annotations: [
+          { number: 1, xPercent: 26, yPercent: 25, label: 'Aba "Clínica & Unidades" dentro de Clínica & Filiais' },
+          { number: 2, xPercent: 90, yPercent: 66, label: 'Botão para cadastrar uma nova filial' },
+          { number: 3, xPercent: 40, yPercent: 76, label: 'Definição da regra de compartilhamento de pacientes (Modelo A ou B)' },
+        ],
       },
     ],
     order: 1,
@@ -327,6 +382,24 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
     expectedResult:
       'A tela de agendamento passa a respeitar a política de seleção escolhida pela clínica e as subagendas dos profissionais podem ser sincronizadas.',
     relatedSlugs: ['configurar-expediente-e-agenda-do-profissional', 'como-agendar-consulta'],
+    media: [
+      {
+        type: 'image',
+        id: 'auto-select-google-calendar-guide',
+        src: '/images/help/configuracao-clinica/selecao-automatica-e-google-calendar.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração da aba Integrações Avançadas com opção de seleção automática de profissional e fluxo OAuth 2.0 do Google Agenda',
+        caption: 'Preferência de seleção automática (Desabilitado por padrão) e conexão OAuth 2.0 por clínica com subagendas individuais.',
+        annotations: [
+          { number: 1, xPercent: 39, yPercent: 25, label: 'Acesse a aba "Integrações Avançadas"' },
+          { number: 2, xPercent: 92, yPercent: 38, label: 'Chave para habilitar ou manter desabilitada a seleção automática' },
+          { number: 3, xPercent: 88, yPercent: 57, label: 'Conexão da conta Google da clínica para sincronizar subagendas individuais' },
+        ],
+      },
+    ],
     featured: true,
     order: 1,
   },
@@ -383,6 +456,24 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
     expectedResult:
       'O profissional ativo e vinculado aparece corretamente na seleção da agenda nas filiais e procedimentos habilitados.',
     relatedSlugs: ['configurar-expediente-e-agenda-do-profissional', 'gerenciar-servicos-e-especialidades', 'acumulo-de-funcoes-e-autogestao-admin'],
+    media: [
+      {
+        type: 'image',
+        id: 'professional-registration-guide',
+        src: '/images/help/profissionais/cadastro-profissional.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração da aba Profissionais de Saúde exibindo cartões fictícios com CRM, especialidades, filiais e procedimentos habilitados',
+        caption: 'Listagem de profissionais de saúde com conselho, especialidades, filiais atendidas e atalho para expediente.',
+        annotations: [
+          { number: 1, xPercent: 42, yPercent: 25, label: 'Aba "Profissionais de Saúde" dentro de Equipe & Permissões' },
+          { number: 2, xPercent: 90, yPercent: 17, label: 'Botão para incluir um novo profissional no corpo clínico' },
+          { number: 3, xPercent: 30, yPercent: 79, label: 'Acesso rápido para editar dados cadastrais e expediente semanal' },
+        ],
+      },
+    ],
     order: 1,
   },
   {
@@ -439,6 +530,25 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
     expectedResult:
       'Os horários livres correspondentes ao expediente e à duração do procedimento passam a aparecer no agendamento.',
     relatedSlugs: ['como-agendar-consulta', 'resolver-sem-horarios-e-profissionais-ocultos'],
+    media: [
+      {
+        type: 'image',
+        id: 'professional-schedule-editor-guide',
+        src: '/images/help/profissionais/expediente-profissional.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração do editor de expediente semanal do profissional com seleção de dias, turnos, intervalos e botão Salvar expediente',
+        caption: 'Grade semanal de atendimento para configurar dias úteis, turnos, pausas e liberar horários na agenda.',
+        annotations: [
+          { number: 1, xPercent: 74, yPercent: 27, label: 'Atalho para preencher rapidamente de segunda a sexta' },
+          { number: 2, xPercent: 24, yPercent: 35, label: 'Marque cada dia da semana em que o profissional atende na unidade' },
+          { number: 3, xPercent: 45, yPercent: 35, label: 'Defina horários de início e fim de cada turno e intervalo' },
+          { number: 4, xPercent: 90, yPercent: 17, label: 'Salve o expediente para atualizar imediatamente os horários livres' },
+        ],
+      },
+    ],
     featured: true,
     order: 1,
   },
@@ -495,6 +605,24 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
     expectedResult:
       'O paciente fica disponível imediatamente para agendamento, prontuário (para perfis clínicos autorizados), financeiro e automações de WhatsApp.',
     relatedSlugs: ['configurar-clinica-filiais-e-salas', 'como-agendar-consulta', 'prontuario-eletronico-evolucao-e-anamnese'],
+    media: [
+      {
+        type: 'image',
+        id: 'patients-management-guide',
+        src: '/images/help/pacientes/gestao-pacientes.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração da tela Gestão de Pacientes com barra de busca, filtro de status, base compartilhada e ações rápidas fictícias',
+        caption: 'Gestão de Pacientes com pesquisa por nome/CPF/telefone, status ativo/inativo e atalhos para Agenda e Prontuário.',
+        annotations: [
+          { number: 1, xPercent: 89, yPercent: 17, label: 'Botão para cadastrar um novo paciente' },
+          { number: 2, xPercent: 42, yPercent: 27, label: 'Busque antes de cadastrar para evitar fichas duplicadas' },
+          { number: 3, xPercent: 74, yPercent: 44, label: 'Ações rápidas para iniciar agendamento, abrir prontuário ou alterar status' },
+        ],
+      },
+    ],
     order: 1,
   },
 
@@ -571,9 +699,19 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
       {
         type: 'image',
         id: 'appointments-modal-guide',
-        alt: 'Formulário de novo agendamento no NexClin',
-        caption: 'Seleção de paciente, procedimento, profissional e horários disponíveis.',
-        captureGuide: 'Capturar tela real de Agenda de Consultas → Novo Agendamento com dados fictícios.',
+        src: '/images/help/agendamentos/agenda-e-novo-agendamento.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração da Agenda de Consultas e do modal Novo Agendamento com seleção de paciente, procedimento, profissional e horários livres',
+        caption: 'Grade visual da Agenda de Consultas com modal Novo Agendamento e validação dupla de horários disponíveis.',
+        annotations: [
+          { number: 1, xPercent: 57, yPercent: 37, label: 'Selecione um paciente com cadastro ativo' },
+          { number: 2, xPercent: 95, yPercent: 45, label: 'Escolha o procedimento e o profissional manualmente (padrão)' },
+          { number: 3, xPercent: 76, yPercent: 64, label: 'Escolha um dos horários confirmados livres para o período' },
+          { number: 4, xPercent: 95, yPercent: 84, label: 'Confirme o agendamento para registrá-lo na grade da filial' },
+        ],
       },
     ],
     featured: true,
@@ -621,6 +759,18 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
     expectedResult:
       'Sua equipe reduz ociosidade de agenda por desistências e evita prometer horários sem confirmação real.',
     relatedSlugs: ['como-agendar-consulta', 'configurar-expediente-e-agenda-do-profissional'],
+    media: [
+      {
+        type: 'image',
+        id: 'availability-failclosed-waitlist-guide',
+        src: '/images/help/agendamentos/fluxo-disponibilidade-e-espera.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        alt: 'Diagrama explicando as três etapas da validação fail-closed de horários e o encaminhamento para a Lista de Espera',
+        caption: 'Fluxo de validação conservadora (fail-closed) entre expediente, reservas locais e Google Calendar, conectado à Lista de Espera.',
+      },
+    ],
     order: 1,
   },
 
@@ -685,6 +835,24 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
     expectedResult:
       'O registro clínico fica salvo no histórico seguro do paciente, acessível apenas a usuários autorizados da clínica.',
     relatedSlugs: ['antropometria-prescricoes-atestados-e-exames', 'acumulo-de-funcoes-e-autogestao-admin'],
+    media: [
+      {
+        type: 'image',
+        id: 'medical-record-soap-guide',
+        src: '/images/help/atendimento-clinico/prontuario-eletronico-anamnese-evolucao.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        pinsBakedIn: true,
+        alt: 'Ilustração do Prontuário Eletrônico do NexClin com sete abas clínicas, evolução SOAP demonstrativa, adendo e linha do tempo',
+        caption: 'Tela do Prontuário Eletrônico destacando as abas clínicas, registro de evolução com adendo auditável e linha do tempo.',
+        annotations: [
+          { number: 1, xPercent: 33, yPercent: 33, label: 'Navegue entre Anamnese, Evoluções, Antropometria, Prescrições, Atestados, Exames e Linha do Tempo' },
+          { number: 2, xPercent: 64, yPercent: 82, label: 'Use "Adicionar Adendo" para complementos sem alterar o registro original' },
+          { number: 3, xPercent: 85, yPercent: 40, label: 'Acompanhe o histórico cronológico completo do paciente' },
+        ],
+      },
+    ],
     featured: true,
     order: 1,
   },
@@ -737,6 +905,18 @@ export const HELP_ARTICLES_PART_1: HelpArticle[] = [
     expectedResult:
       'Todos os documentos, medidas e exames ficam associados ao paciente e visíveis na linha do tempo do prontuário.',
     relatedSlugs: ['prontuario-eletronico-evolucao-e-anamnese'],
+    media: [
+      {
+        type: 'image',
+        id: 'clinical-documents-exams-guide',
+        src: '/images/help/atendimento-clinico/documentos-clinicos-e-exames.svg',
+        width: 1280,
+        height: 720,
+        isIllustrative: true,
+        alt: 'Ilustração das abas complementares do Prontuário Eletrônico: Antropometria e Bioimpedância, Prescrições, Atestados e Exames',
+        caption: 'Resumo visual das abas complementares do Prontuário Eletrônico e nota sobre integrações externas.',
+      },
+    ],
     order: 1,
   },
 ];
