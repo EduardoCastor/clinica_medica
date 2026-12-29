@@ -1,6 +1,6 @@
 import { getSupabaseCredentials } from './supabaseClient';
 
-export type InstitutionalContactReason = 'demo' | 'support';
+export type InstitutionalContactReason = 'demo' | 'support' | 'training';
 
 export interface InstitutionalContactPayload {
   reason: InstitutionalContactReason;
@@ -112,7 +112,12 @@ export async function submitInstitutionalContactEmail(
         phone: payload.phone.trim(),
         professionalsCount: payload.professionalsCount?.trim() || '',
         cityState: payload.cityState?.trim() || '',
-        message: payload.message?.trim() || '',
+        message:
+          payload.reason === 'training'
+            ? `[Interesse: Treinamento presencial e implantação]${
+                payload.message?.trim() ? `\n${payload.message.trim()}` : ''
+              }`
+            : payload.message?.trim() || '',
         consentAccepted: payload.consentAccepted === true,
         website: payload.website || '',
       }),

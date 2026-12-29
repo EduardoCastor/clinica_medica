@@ -3,8 +3,13 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
+import {getHelpCenterSitemapEntries} from './src/modules/help-center/content/index';
 
 const INSTITUTIONAL_CANONICAL_URL = 'https://www.nexclin.com.br/';
+const HELP_CENTER_CANONICAL_URL = 'https://ajuda.nexclin.com.br/';
+const HELP_CENTER_TITLE = 'Central de Ajuda NexClin — Tutoriais, Guias e Documentação';
+const HELP_CENTER_DESCRIPTION =
+  'Aprenda a configurar sua clínica, agenda, prontuário eletrônico, financeiro, equipe, permissões e site institucional no NexClin.';
 const SEO_SLOT_MARKER = '<!-- NEXCLIN_SEO_SLOT -->';
 const INSTITUTIONAL_SEO_TAGS = [
   `<link rel="canonical" href="${INSTITUTIONAL_CANONICAL_URL}" />`,
@@ -12,9 +17,66 @@ const INSTITUTIONAL_SEO_TAGS = [
   '<meta name="robots" content="index, follow" />',
 ].join('\n    ');
 
+const HELP_CENTER_JSON_LD = JSON.stringify({
+  '@context': 'https://schema.org',
+  '@type': 'WebSite',
+  name: 'Central de Ajuda NexClin',
+  url: HELP_CENTER_CANONICAL_URL,
+  inLanguage: 'pt-BR',
+  potentialAction: {
+    '@type': 'SearchAction',
+    target: `${HELP_CENTER_CANONICAL_URL}busca?q={search_term_string}`,
+    'query-input': 'required name=search_term_string',
+  },
+});
+
+const HELP_CENTER_SEO_TAGS = [
+  `<link rel="canonical" href="${HELP_CENTER_CANONICAL_URL}" />`,
+  `<meta property="og:url" content="${HELP_CENTER_CANONICAL_URL}" />`,
+  '<meta property="og:site_name" content="Central de Ajuda NexClin" />',
+  `<meta property="og:title" content="${HELP_CENTER_TITLE}" />`,
+  `<meta property="og:description" content="${HELP_CENTER_DESCRIPTION}" />`,
+  '<meta name="robots" content="index, follow" />',
+  `<script id="nexclin-help-center-jsonld" type="application/ld+json">${HELP_CENTER_JSON_LD}</script>`,
+].join('\n    ');
+
+function buildHelpCenterRobotsTxt(): string {
+  return [
+    'User-agent: *',
+    'Allow: /',
+    '',
+    `Sitemap: ${HELP_CENTER_CANONICAL_URL}sitemap.xml`,
+    '',
+  ].join('\n');
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function buildHelpCenterSitemapXml(): string {
+  const baseOrigin = HELP_CENTER_CANONICAL_URL.replace(/\/+$/, '');
+  const entries = getHelpCenterSitemapEntries();
+  const urls = entries
+    .map((entry) => {
+      const loc = entry.path === '/' ? HELP_CENTER_CANONICAL_URL : `${baseOrigin}${entry.path}`;
+      const lastmodTag = entry.lastmod ? `\n    <lastmod>${escapeXml(entry.lastmod)}</lastmod>` : '';
+      return `  <url>\n    <loc>${escapeXml(loc)}</loc>${lastmodTag}\n    <changefreq>${escapeXml(entry.changefreq)}</changefreq>\n    <priority>${escapeXml(entry.priority)}</priority>\n  </url>`;
+    })
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
+}
+
 /**
  * Splits dist/index.html on Vercel builds into:
  * - dist/site.html: institutional homepage HTML for www.nexclin.com.br/ with static canonical, og:url and index/follow
+ * - dist/help.html: dedicated Help Center HTML for ajuda.nexclin.com.br with own canonical, metadata, JSON-LD and index/follow
+ * - dist/help-robots.txt & dist/help-sitemap.xml: host-scoped SEO discovery files for ajuda.nexclin.com.br
  * - dist/app.html: neutral multi-tenant SPA shell for app.nexclin.com.br, admin.nexclin.com.br, private routes and clinic sites
  * Removing dist/index.html on Vercel prevents filesystem precedence from bypassing the host-scoped rewrite for "/".
  * GitHub Pages and local/dev builds preserve dist/index.html untouched.
@@ -36,11 +98,27 @@ function nexclinVercelSeoSplitPlugin(enabled: boolean): Plugin {
         ? baseHtml.replace(SEO_SLOT_MARKER, INSTITUTIONAL_SEO_TAGS)
         : baseHtml.replace('</head>', `    ${INSTITUTIONAL_SEO_TAGS}\n  </head>`);
 
+      let helpHtml = baseHtml
+        .replace(/<title>[\s\S]*?<\/title>/i, `<title>${HELP_CENTER_TITLE}</title>`)
+        .replace(
+          /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+          `<meta name="description" content="${HELP_CENTER_DESCRIPTION}" />`
+        )
+        .replace(/<meta\s+property="og:site_name"\s+content="[^"]*"\s*\/?>/i, '')
+        .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, '')
+        .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i, '');
+      helpHtml = hasSlot
+        ? helpHtml.replace(SEO_SLOT_MARKER, HELP_CENTER_SEO_TAGS)
+        : helpHtml.replace('</head>', `    ${HELP_CENTER_SEO_TAGS}\n  </head>`);
+
       const appHtml = baseHtml
         .replace(new RegExp(`\\s*${SEO_SLOT_MARKER}\\s*`, 'g'), '\n    ')
         .replace(/\n\s*\n(\s*<meta property="og:site_name")/, '\n$1');
 
       fs.writeFileSync(path.join(distDir, 'site.html'), siteHtml, 'utf8');
+      fs.writeFileSync(path.join(distDir, 'help.html'), helpHtml, 'utf8');
+      fs.writeFileSync(path.join(distDir, 'help-robots.txt'), buildHelpCenterRobotsTxt(), 'utf8');
+      fs.writeFileSync(path.join(distDir, 'help-sitemap.xml'), buildHelpCenterSitemapXml(), 'utf8');
       fs.writeFileSync(path.join(distDir, 'app.html'), appHtml, 'utf8');
       fs.unlinkSync(indexHtmlPath);
     },

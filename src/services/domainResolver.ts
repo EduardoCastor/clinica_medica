@@ -15,6 +15,7 @@ export const PRODUCTION_DOMAINS = {
   SAAS_LANDING_WWW: APP_DOMAINS.siteWwwHost,
   SAAS_APP: APP_DOMAINS.appHost,
   SAAS_ADMIN: APP_DOMAINS.adminHost,
+  HELP_CENTER: APP_DOMAINS.helpHost,
   CLINIC_APP: 'app.drnewtonmureb.com.br',
   CLINIC_WEBSITE: 'www.drnewtonmureb.com.br',
   CLINIC_APEX: 'drnewtonmureb.com.br',
@@ -84,6 +85,9 @@ export function isCoreNexclinHost(hostname: string): boolean {
     clean === 'app.nexclin.local' ||
     clean === PRODUCTION_DOMAINS.SAAS_LANDING ||
     clean === PRODUCTION_DOMAINS.SAAS_LANDING_WWW ||
+    clean === PRODUCTION_DOMAINS.HELP_CENTER ||
+    clean === 'ajuda.nexclin.com.br' ||
+    clean === 'help_center' ||
     clean === 'nexclin.com.br' ||
     clean === 'www.nexclin.com.br' ||
     clean === 'landing'
@@ -158,6 +162,22 @@ export function resolveTenantFromInputs(input: ResolveTenantInputs): ResolvedTen
       resolved: true,
       mode: 'CLINIC_APP',
       environment: 'app',
+      hostname: effectiveDomain,
+      isSimulation,
+      impersonatingClinicId,
+    };
+  }
+
+  // 2.5. Central de Ajuda NexClin (ajuda.nexclin.com.br) — documentação pública independente
+  if (
+    effectiveDomain === PRODUCTION_DOMAINS.HELP_CENTER ||
+    effectiveDomain === 'ajuda.nexclin.com.br' ||
+    effectiveDomain === 'help_center'
+  ) {
+    return {
+      resolved: true,
+      mode: 'CENTRAL_DE_AJUDA',
+      environment: 'help_center',
       hostname: effectiveDomain,
       isSimulation,
       impersonatingClinicId,
@@ -576,6 +596,32 @@ export const DomainResolver = {
     if (realHost !== PRODUCTION_DOMAINS.SAAS_ADMIN) {
       window.location.assign(APP_DOMAINS.adminUrl);
     }
+  },
+
+  navigateToHelpCenter(path = '/'): void {
+    if (typeof window === 'undefined') return;
+
+    if (this.isSimulationAllowed()) {
+      const normalized = path.startsWith('/') ? path : `/${path}`;
+      const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+      const target = `${base}${normalized}`.replace(/\/{2,}/g, '/');
+      window.history.pushState({}, '', target);
+      this.setSimulatedDomain(PRODUCTION_DOMAINS.HELP_CENTER);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    const realHost = this.normalizeHostname(window.location.hostname);
+    if (realHost !== PRODUCTION_DOMAINS.HELP_CENTER) {
+      const normalized = path.startsWith('/') ? path : `/${path}`;
+      window.location.assign(`${APP_DOMAINS.helpUrl}${normalized}`);
+      return;
+    }
+
+    const normalized = path.startsWith('/') ? path : `/${path}`;
+    window.history.pushState({}, '', normalized);
+    window.dispatchEvent(new Event('popstate'));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   },
 
   getImpersonatedClinicId(): string | null {

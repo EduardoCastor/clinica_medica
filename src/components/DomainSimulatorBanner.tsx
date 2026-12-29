@@ -6,6 +6,7 @@ import {
   Building2,
   Calendar,
   AlertTriangle,
+  BookOpen,
 } from 'lucide-react';
 import { ResolvedTenantContext } from '../types';
 import { DomainResolver, PRODUCTION_DOMAINS } from '../services/domainResolver';
@@ -72,6 +73,13 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
                 <ShieldCheck className="w-3.5 h-3.5 text-purple-400" />
                 {PRODUCTION_DOMAINS.SAAS_ADMIN}
                 <span className="text-slate-400 font-sans font-normal">(Painel Super Admin SaaS)</span>
+              </span>
+            )}
+            {currentMode === 'CENTRAL_DE_AJUDA' && (
+              <span className="font-semibold text-cyan-300 font-mono flex items-center gap-1">
+                <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
+                {PRODUCTION_DOMAINS.HELP_CENTER}
+                <span className="text-slate-400 font-sans font-normal">(Central de Ajuda NexClin)</span>
               </span>
             )}
             {currentMode === 'CLINIC_APP' && (
@@ -190,6 +198,20 @@ export const DomainSimulatorBanner: React.FC<DomainSimulatorBannerProps> = ({
           >
             <Calendar className="w-3.5 h-3.5 text-amber-400" />
             <span>5. Agenda do Cliente</span>
+          </button>
+
+          {/* 6. Central de Ajuda */}
+          <button
+            onClick={() => handleSelectDomain(PRODUCTION_DOMAINS.HELP_CENTER)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 border ${
+              currentMode === 'CENTRAL_DE_AJUDA'
+                ? 'bg-cyan-700 text-white border-cyan-400 shadow-xs'
+                : 'bg-slate-900 text-slate-300 hover:bg-slate-800 hover:text-white border-slate-800'
+            }`}
+            title={`Simular: ${PRODUCTION_DOMAINS.HELP_CENTER} (Central de Ajuda NexClin)`}
+          >
+            <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
+            <span>6. Ajuda</span>
           </button>
 
         </div>

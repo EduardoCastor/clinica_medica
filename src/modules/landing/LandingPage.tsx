@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  BookOpen,
   Building2,
   Calendar,
   Check,
@@ -9,6 +10,7 @@ import {
   DollarSign,
   FileText,
   Globe,
+  GraduationCap,
   Loader2,
   Mail,
   MessageSquare,
@@ -29,7 +31,8 @@ import {
 } from '../../services/saasCommercialUtils';
 import { useAuth } from '../../contexts/AuthContext';
 import { NexClinBrandLogo } from '../../components/NexClinBrandLogo';
-import { APP_BRAND } from '../../config/appConfig';
+import { APP_BRAND, APP_DOMAINS } from '../../config/appConfig';
+import { DomainResolver } from '../../services/domainResolver';
 import { InstitutionalContactForm } from '../../components/InstitutionalContactForm';
 import { InstitutionalContactReason } from '../../services/contactEmailService';
 import doctorConsultationPhoto from '../../assets/images/nexclin_doctor_consultation_1798034996415.jpg';
@@ -323,6 +326,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
             >
               Contato
+            </a>
+            <a
+              href={`${APP_DOMAINS.helpUrl}/`}
+              onClick={(e) => {
+                if (DomainResolver.isSimulationAllowed()) {
+                  e.preventDefault();
+                  DomainResolver.navigateToHelpCenter('/');
+                }
+              }}
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+            >
+              Central de Ajuda
             </a>
             <button
               type="button"
@@ -890,6 +905,106 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </section>
 
+      {/* Implantação Assistida e Treinamento Presencial */}
+      <section
+        id="treinamento-presencial"
+        className="py-20 px-6 bg-white border-b border-slate-200"
+      >
+        <div className="max-w-6xl mx-auto space-y-10">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+            <div className="lg:col-span-6 space-y-5">
+              <p className="text-xs font-semibold text-sky-700 inline-flex items-center gap-1.5">
+                <GraduationCap className="w-4 h-4" />
+                <span>Serviço opcional sob consulta</span>
+              </p>
+              <h2
+                className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight leading-tight"
+                style={{ textWrap: 'balance' }}
+              >
+                Implantação assistida e treinamento presencial
+              </h2>
+              <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                Além da documentação online e do uso intuitivo da plataforma, sua clínica pode contratar um acompanhamento presencial opcional para apoiar a configuração inicial e a capacitação prática da equipe diretamente no dia a dia da operação.
+              </p>
+              <p className="text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3">
+                Atendimento presencial mediante consulta de disponibilidade e orçamento.
+              </p>
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => openContactModal('training')}
+                  className="px-6 py-3 text-xs font-bold text-white bg-sky-700 hover:bg-sky-800 rounded-xl transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+                >
+                  <span>Consultar treinamento presencial</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6">
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 sm:p-7 space-y-4">
+                <h3 className="text-sm font-bold text-slate-900">
+                  O que pode ser contemplado no acompanhamento
+                </h3>
+                <ul className="space-y-3 text-sm text-slate-700">
+                  <li className="flex items-start gap-2.5">
+                    <Check className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                    <span>Auxílio na configuração inicial e parametrização da clínica e filiais.</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <Check className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                    <span>Apoio na organização de agendas, profissionais, usuários e permissões.</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <Check className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                    <span>Orientação operacional prática para recepcionistas, administradores e profissionais de saúde.</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <Check className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                    <span>Esclarecimento de dúvidas em tempo real e apoio durante a transição de processos.</span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <Check className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                    <span>Adaptação dos fluxos de atendimento à rotina específica da sua clínica.</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          {/* Divulgação da Central de Ajuda */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-900 text-white p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div className="space-y-2 max-w-2xl">
+              <p className="text-xs font-semibold text-sky-300 inline-flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4" />
+                <span>Documentação aberta em ajuda.nexclin.com.br</span>
+              </p>
+              <h3 className="text-xl font-bold tracking-tight">
+                Aprenda a utilizar o NexClin no seu ritmo.
+              </h3>
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Consulte tutoriais passo a passo, guias de configuração, solução de problemas e explicações organizadas por módulo na nossa Central de Ajuda pública — sem necessidade de login.
+              </p>
+            </div>
+            <div className="shrink-0">
+              <a
+                href={`${APP_DOMAINS.helpUrl}/`}
+                onClick={(e) => {
+                  if (DomainResolver.isSimulationAllowed()) {
+                    e.preventDefault();
+                    DomainResolver.navigateToHelpCenter('/');
+                  }
+                }}
+                className="px-5 py-3 text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-xl transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+              >
+                <span>Acessar Central de Ajuda</span>
+                <ArrowRight className="w-4 h-4" />
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Contato e Solicitação de Demonstração */}
       <section id="contato" className="py-20 px-6 bg-slate-50 border-b border-slate-200">
         <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
@@ -967,6 +1082,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             />
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4">
+            <a
+              href={`${APP_DOMAINS.helpUrl}/`}
+              onClick={(e) => {
+                if (DomainResolver.isSimulationAllowed()) {
+                  e.preventDefault();
+                  DomainResolver.navigateToHelpCenter('/');
+                }
+              }}
+              className="hover:text-white transition-colors whitespace-nowrap"
+            >
+              Central de Ajuda
+            </a>
+            <span aria-hidden="true">·</span>
             <button
               type="button"
               onClick={onAccessClinic}
@@ -1239,10 +1367,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 >
                   {contactModalReason === 'support'
                     ? 'Fale com o suporte do NexClin'
+                    : contactModalReason === 'training'
+                    ? 'Consultar treinamento presencial e implantação'
                     : 'Solicite uma demonstração do NexClin'}
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Conheça como o NexClin pode ajudar sua clínica a organizar atendimentos, profissionais, pacientes e processos de gestão em uma plataforma integrada.
+                  {contactModalReason === 'training'
+                    ? 'Conte sobre o porte e a localização da sua clínica. O atendimento presencial é realizado mediante consulta de disponibilidade e orçamento.'
+                    : 'Conheça como o NexClin pode ajudar sua clínica a organizar atendimentos, profissionais, pacientes e processos de gestão em uma plataforma integrada.'}
                 </p>
               </div>
               <button

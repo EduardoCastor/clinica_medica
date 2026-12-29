@@ -26,6 +26,7 @@ import { WebsiteEditor } from './modules/website-builder/WebsiteEditor';
 import { ClinicWebsitePreview } from './modules/website-builder/ClinicWebsitePreview';
 import { PatientPortal } from './modules/patient-portal/PatientPortal';
 import { LandingPage } from './modules/landing/LandingPage';
+import { HelpCenterApp } from './modules/help-center/HelpCenterApp';
 import { SaasAdminDashboard } from './modules/saas-admin/SaasAdminDashboard';
 import { SaasAdminLoginScreen } from './modules/saas-admin/SaasAdminLoginScreen';
 import { ClinicLoginScreen } from './modules/clinic/ClinicLoginScreen';
@@ -263,6 +264,16 @@ const MainAppContent: React.FC = () => {
             onAccessClinic={() => DomainResolver.navigateToClinicApp()}
             onAccessSuperAdmin={() => DomainResolver.navigateToSuperAdmin()}
           />
+        </main>
+      )}
+
+      {/* =========================================================================
+          MODE 1.5: CENTRAL_DE_AJUDA (ajuda.nexclin.com.br)
+          Public independent Help Center & product documentation
+          ========================================================================= */}
+      {currentMode === 'CENTRAL_DE_AJUDA' && (
+        <main className="flex-1 flex flex-col">
+          <HelpCenterApp />
         </main>
       )}
 

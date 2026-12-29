@@ -29,7 +29,37 @@
       "destination": "/site.html"
     },
     {
-      "source": "/((?!assets/|robots\\.txt$|sitemap\\.xml$|site\\.html$|app\\.html$|icon\\.svg$|404\\.html$|favicon\\.ico$).*)",
+      "source": "/robots.txt",
+      "has": [
+        {
+          "type": "host",
+          "value": "ajuda.nexclin.com.br"
+        }
+      ],
+      "destination": "/help-robots.txt"
+    },
+    {
+      "source": "/sitemap.xml",
+      "has": [
+        {
+          "type": "host",
+          "value": "ajuda.nexclin.com.br"
+        }
+      ],
+      "destination": "/help-sitemap.xml"
+    },
+    {
+      "source": "/((?!assets/|robots\\.txt$|sitemap\\.xml$|site\\.html$|app\\.html$|help\\.html$|help-robots\\.txt$|help-sitemap\\.xml$|icon\\.svg$|404\\.html$|favicon\\.ico$).*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "ajuda.nexclin.com.br"
+        }
+      ],
+      "destination": "/help.html"
+    },
+    {
+      "source": "/((?!assets/|robots\\.txt$|sitemap\\.xml$|site\\.html$|app\\.html$|help\\.html$|help-robots\\.txt$|help-sitemap\\.xml$|icon\\.svg$|404\\.html$|favicon\\.ico$).*)",
       "destination": "/app.html"
     }
   ],
@@ -70,6 +100,32 @@
       ]
     },
     {
+      "source": "/help-robots.txt",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600"
+        }
+      ]
+    },
+    {
+      "source": "/help-sitemap.xml",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/xml; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600"
+        }
+      ]
+    },
+    {
       "source": "/",
       "has": [
         {
@@ -96,6 +152,36 @@
         {
           "key": "Link",
           "value": "<https://www.nexclin.com.br/>; rel=\"canonical\""
+        }
+      ]
+    },
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "ajuda.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Link",
+          "value": "<https://ajuda.nexclin.com.br/>; rel=\"canonical\""
+        }
+      ]
+    },
+    {
+      "source": "/help.html",
+      "has": [
+        {
+          "type": "host",
+          "value": "ajuda.nexclin.com.br"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Link",
+          "value": "<https://ajuda.nexclin.com.br/>; rel=\"canonical\""
         }
       ]
     },

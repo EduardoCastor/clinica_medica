@@ -119,6 +119,8 @@ export const InstitutionalContactForm: React.FC<InstitutionalContactFormProps> =
           <p className="leading-relaxed text-emerald-900/90">
             {isSupport
               ? 'Recebemos sua solicitação de suporte. Nossa equipe entrará em contato em breve.'
+              : submittedReason === 'training'
+              ? 'Recebemos sua solicitação de orçamento para treinamento presencial e implantação. Nossa equipe entrará em contato em breve.'
               : 'Recebemos sua solicitação de demonstração. Nossa equipe entrará em contato em breve.'}
           </p>
         </div>
@@ -182,12 +184,12 @@ export const InstitutionalContactForm: React.FC<InstitutionalContactFormProps> =
         <div
           role="group"
           aria-label="Motivo do contato"
-          className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200"
+          className="grid grid-cols-1 sm:grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200"
         >
           <button
             type="button"
             onClick={() => setReason('demo')}
-            className={`px-3 py-2 rounded-lg text-xs font-bold transition-colors ${
+            className={`px-3 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
               reason === 'demo'
                 ? 'bg-white text-slate-900 shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -197,8 +199,19 @@ export const InstitutionalContactForm: React.FC<InstitutionalContactFormProps> =
           </button>
           <button
             type="button"
+            onClick={() => setReason('training')}
+            className={`px-3 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+              reason === 'training'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Treinamento presencial
+          </button>
+          <button
+            type="button"
             onClick={() => setReason('support')}
-            className={`px-3 py-2 rounded-lg text-xs font-bold transition-colors ${
+            className={`px-3 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
               reason === 'support'
                 ? 'bg-white text-slate-900 shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -363,6 +376,8 @@ export const InstitutionalContactForm: React.FC<InstitutionalContactFormProps> =
           placeholder={
             reason === 'support'
               ? 'Descreva brevemente como nossa equipe pode ajudar.'
+              : reason === 'training'
+              ? 'Informe sua cidade, porte da equipe e como deseja apoio na implantação presencial.'
               : 'Conte brevemente sobre sua operação (unidades, especialidades, agenda atual).'
           }
           className="w-full px-3 py-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-600"
@@ -416,6 +431,8 @@ export const InstitutionalContactForm: React.FC<InstitutionalContactFormProps> =
               <span>
                 {reason === 'support'
                   ? 'Enviar solicitação de suporte'
+                  : reason === 'training'
+                  ? 'Consultar treinamento presencial'
                   : 'Solicitar demonstração'}
               </span>
             </>

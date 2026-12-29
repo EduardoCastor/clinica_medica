@@ -1,6 +1,7 @@
 const DEFAULT_SITE_URL = 'https://nexclin.com.br';
 const DEFAULT_APP_URL = 'https://app.nexclin.com.br';
 const DEFAULT_ADMIN_DOMAIN = 'admin.nexclin.com.br';
+const DEFAULT_HELP_URL = 'https://ajuda.nexclin.com.br';
 
 function normalizeOrigin(raw: string | undefined, fallback: string): string {
   const cleaned = (raw || '').trim().replace(/^['"]+|['"]+$/g, '').replace(/\/+$/, '');
@@ -41,18 +42,22 @@ export const APP_BRAND = {
 
 const siteUrl = normalizeOrigin(metaEnv?.VITE_SITE_URL, DEFAULT_SITE_URL);
 const appUrl = normalizeOrigin(metaEnv?.VITE_APP_URL, DEFAULT_APP_URL);
+const helpUrl = normalizeOrigin(metaEnv?.VITE_HELP_URL, DEFAULT_HELP_URL);
 const siteHost = normalizeHost(siteUrl, 'nexclin.com.br');
 const appHost = normalizeHost(appUrl, 'app.nexclin.com.br');
 const adminHost = normalizeHost(metaEnv?.VITE_ADMIN_DOMAIN, DEFAULT_ADMIN_DOMAIN);
+const helpHost = normalizeHost(helpUrl, 'ajuda.nexclin.com.br');
 
 export const APP_DOMAINS = {
   siteUrl,
   appUrl,
+  helpUrl,
   adminUrl: `https://${adminHost}`,
   siteHost,
   siteWwwHost: siteHost.startsWith('www.') ? siteHost : `www.${siteHost}`,
   appHost,
   adminHost,
+  helpHost,
   loginPath: '/login',
   resetPasswordPath: '/reset-password',
 } as const;

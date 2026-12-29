@@ -1483,6 +1483,7 @@ export type DomainType =
 export type AppEnvironmentMode =
   | 'SAAS_LANDING'     // nexclin.com.br
   | 'SAAS_ADMIN'       // admin.nexclin.com.br
+  | 'CENTRAL_DE_AJUDA' // ajuda.nexclin.com.br
   | 'CLINIC_APP'       // app.nexclin.com.br or app.drnewtonmureb.com.br
   | 'CLINIC_WEBSITE'   // {slug}.nexclin.com.br or custom verified website domain
   | 'CLINIC_BOOKING'   // agenda.drnewtonmureb.com.br
@@ -1539,7 +1540,7 @@ export type UnknownDomainReason =
 export interface ResolvedTenantContext {
   resolved: boolean;
   mode: AppEnvironmentMode;
-  environment: 'app' | 'website' | 'booking' | 'saas_root' | 'unavailable';
+  environment: 'app' | 'website' | 'booking' | 'saas_root' | 'help_center' | 'unavailable';
   domain?: ClinicDomain;
   organizationId?: string;
   clinicId?: string;
