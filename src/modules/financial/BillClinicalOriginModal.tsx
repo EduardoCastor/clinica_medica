@@ -23,8 +23,10 @@ import {
 } from '../../services/financialDateUtils';
 import {
   formatPatientNameUppercase,
-  sortPatientsAlphabetically,
 } from '../../services/patientFormatting';
+import { PatientAutocomplete } from '../../components/PatientAutocomplete';
+import { PatientSearchOption } from '../../services/patientSearch';
+import { ClinicalCloudService } from '../../services/clinicalCloudService';
 
 interface BillClinicalOriginModalProps {
   isOpen: boolean;
@@ -442,23 +444,45 @@ export const BillClinicalOriginModal: React.FC<BillClinicalOriginModalProps> = (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Paciente *</label>
-                <select
+                <PatientAutocomplete
+                  options={activePatients.map((p) => ({
+                    id: p.id,
+                    fullName: p.fullName,
+                    socialName: p.socialName,
+                    documentCpf: p.documentCpf,
+                    phone: p.phone,
+                    whatsapp: p.whatsapp,
+                    isActive: p.isActive,
+                    organizationId: p.organizationId || organizationId,
+                  }))}
                   value={patientId}
-                  onChange={(e) => setPatientId(e.target.value)}
+                  onChange={(nextId) => setPatientId(nextId)}
+                  organizationId={organizationId}
                   required
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                >
-                  <option value="">
-                    {activePatients.length === 0
-                      ? 'Nenhum paciente ativo disponível'
-                      : 'Selecione o paciente...'}
-                  </option>
-                  {sortPatientsAlphabetically(activePatients).map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {formatPatientNameUppercase(p.fullName)}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Digite o nome ou CPF do paciente..."
+                  emptyListMessage="Nenhum paciente ativo disponível"
+                  ariaLabel="Selecionar paciente para faturamento"
+                  subtitleMode="cpf"
+                  onRemoteSearch={async (query): Promise<PatientSearchOption[]> => {
+                    const res = await ClinicalCloudService.searchPatientsFromCloud({
+                      query,
+                      branchId: activeBranchId,
+                      organizationId,
+                      includeInactive: false,
+                      limit: 30,
+                    });
+                    return res.patients.map((p) => ({
+                      id: p.id,
+                      fullName: p.fullName,
+                      socialName: p.socialName,
+                      documentCpf: p.documentCpf,
+                      phone: p.phone,
+                      whatsapp: p.whatsapp,
+                      isActive: p.isActive,
+                      organizationId: p.organizationId || organizationId,
+                    }));
+                  }}
+                />
               </div>
 
               <div>

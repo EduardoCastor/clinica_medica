@@ -26,6 +26,7 @@ import {
 import { getSupabase } from './supabaseClient';
 import { StorageService } from './storage';
 import { sortPatientsAlphabetically } from './patientFormatting';
+import { sanitizePostgrestSearchTerm } from './patientSearch';
 import {
   buildSoapWeightMeasurementPayload,
   hasAnyAnthropometricMetric,
@@ -714,6 +715,103 @@ export const ClinicalCloudService = {
         return false;
       });
 
+      return { patients: filtered, source: 'supabase' };
+    } catch (err) {
+      return {
+        patients: [],
+        source: 'supabase',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+
+  /**
+   * Busca incremental segura de pacientes no servidor (Supabase/RLS),
+   * sempre isolada por `organization_id`, respeitando compartilhamento de filiais,
+   * com sanitização de operadores PostgREST e limite máximo de resultados.
+   */
+  searchPatientsFromCloud: async (params: {
+    query: string;
+    branchId?: string;
+    organizationId?: string;
+    includeInactive?: boolean;
+    limit?: number;
+  }): Promise<{ patients: Patient[]; source: 'supabase' | 'local'; error?: string }> => {
+    const cleanTerm = sanitizePostgrestSearchTerm(params.query);
+    if (!cleanTerm) {
+      return { patients: [], source: 'local' };
+    }
+
+    const supabase = getSupabase();
+    if (!supabase) {
+      return {
+        patients: [],
+        source: 'local',
+        error: 'Conexão com o Supabase não configurada neste ambiente.',
+      };
+    }
+
+    try {
+      const ctxRes = await resolveCloudContext(supabase, {
+        organizationId: params.organizationId,
+        branchId: params.branchId,
+      });
+      if (!ctxRes.context) {
+        return { patients: [], source: 'supabase', error: ctxRes.error };
+      }
+
+      const { organizationId } = ctxRes.context;
+      const safeLimit = Math.min(Math.max(1, Math.floor(params.limit ?? 30)), 50);
+      const digitsOnly = cleanTerm.replace(/\D/g, '');
+      const pattern = `%${cleanTerm}%`;
+
+      const orFilters = [
+        `full_name.ilike.${pattern}`,
+        `social_name.ilike.${pattern}`,
+      ];
+      if (digitsOnly.length >= 3) {
+        const digitPattern = `%${digitsOnly}%`;
+        orFilters.push(`document_cpf.ilike.${digitPattern}`);
+        orFilters.push(`phone.ilike.${digitPattern}`);
+        orFilters.push(`whatsapp.ilike.${digitPattern}`);
+      }
+
+      let query = supabase
+        .from('patients')
+        .select('*, patient_branch_access (branch_id)')
+        .eq('organization_id', organizationId)
+        .or(orFilters.join(','))
+        .order('full_name', { ascending: true })
+        .limit(safeLimit);
+
+      if (params.includeInactive !== true) {
+        query = query.eq('is_active', true);
+      }
+
+      const { data, error } = await query;
+      if (error) {
+        return {
+          patients: [],
+          source: 'supabase',
+          error: formatPgError(error, 'Erro ao pesquisar pacientes no Supabase.'),
+        };
+      }
+
+      const mapped = sortPatientsAlphabetically(
+        ((data || []) as Array<Record<string, unknown>>).map((row) => mapPatientRow(row))
+      );
+
+      if (!params.branchId || params.branchId === 'all' || !isUuid(params.branchId)) {
+        return { patients: mapped, source: 'supabase' };
+      }
+
+      const filtered = mapped.filter((p) => {
+        if (p.originBranchId === params.branchId) return true;
+        if (p.sharingMode === 'model_b_shared' && p.authorizedBranchIds?.includes(params.branchId!)) {
+          return true;
+        }
+        return false;
+      });
       return { patients: filtered, source: 'supabase' };
     } catch (err) {
       return {

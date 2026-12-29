@@ -31,6 +31,8 @@ import {
   sortPatientsAlphabetically,
 } from '../../services/patientFormatting';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
+import { PatientAutocomplete } from '../../components/PatientAutocomplete';
+import { PatientSearchOption } from '../../services/patientSearch';
 import { useTenant } from '../../contexts/TenantContext';
 import { useAuth } from '../../contexts/AuthContext';
 import {
@@ -751,22 +753,48 @@ export const CommunicationModule: React.FC = () => {
               <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                 Destinatário (Paciente)
               </label>
-              <select
+              <PatientAutocomplete
+                options={patients.map((p) => ({
+                  id: p.id,
+                  fullName: p.fullName,
+                  socialName: p.socialName,
+                  documentCpf: p.documentCpf,
+                  phone: p.phone,
+                  whatsapp: p.whatsapp,
+                  isActive: p.isActive,
+                  organizationId: p.organizationId || organization.id,
+                }))}
                 value={selectedPatientId}
-                onChange={(e) => setSelectedPatientId(e.target.value)}
+                onChange={(nextId) => setSelectedPatientId(nextId)}
+                organizationId={organization.id}
                 disabled={patients.length === 0}
-                className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
-              >
-                {patients.length === 0 ? (
-                  <option value="">Nenhum paciente ativo encontrado</option>
-                ) : (
-                  sortPatientsAlphabetically(patients).map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {formatPatientNameUppercase(p.fullName)} ({p.whatsapp || p.phone})
-                    </option>
-                  ))
-                )}
-              </select>
+                accent="emerald"
+                size="sm"
+                subtitleMode="phone"
+                placeholder="Digite o nome ou telefone do paciente..."
+                emptyListMessage="Nenhum paciente ativo encontrado"
+                ariaLabel="Selecionar destinatário paciente"
+                onRemoteSearch={async (query): Promise<PatientSearchOption[]> => {
+                  const res = await ClinicalCloudService.searchPatientsFromCloud({
+                    query,
+                    branchId: activeBranchId,
+                    organizationId: organization.id,
+                    includeInactive: false,
+                    limit: 30,
+                  });
+                  return res.patients.map((p) => ({
+                    id: p.id,
+                    fullName: p.fullName,
+                    socialName: p.socialName,
+                    documentCpf: p.documentCpf,
+                    phone: p.phone,
+                    whatsapp: p.whatsapp,
+                    isActive: p.isActive,
+                    organizationId: p.organizationId || organization.id,
+                  }));
+                }}
+                inputClassName="border-slate-200 bg-slate-50"
+              />
             </div>
 
             <div>

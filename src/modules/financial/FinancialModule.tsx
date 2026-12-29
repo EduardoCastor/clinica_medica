@@ -35,6 +35,7 @@ import {
   formatPatientNameUppercase,
 } from '../../services/patientFormatting';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
+import { PatientAutocomplete } from '../../components/PatientAutocomplete';
 import {
   ORIGIN_TYPE_LABELS,
   PAYMENT_METHOD_LABELS,
@@ -797,19 +798,25 @@ export const FinancialModule: React.FC<FinancialModuleProps> = ({
           </select>
 
           {activeTab === 'receivable' ? (
-            <select
-              aria-label="Filtrar por paciente"
+            <PatientAutocomplete
+              options={filterPatientOptions.map((opt) => ({
+                id: opt.id,
+                fullName: opt.label,
+                displayLabel: opt.label,
+                organizationId: organization.id,
+              }))}
               value={patientFilter}
-              onChange={(e) => setPatientFilter(e.target.value)}
-              className="px-3 py-2 border border-slate-200 rounded-xl bg-slate-50"
-            >
-              <option value="all">Todos os Pacientes</option>
-              {filterPatientOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              onChange={(nextId) => setPatientFilter(nextId || 'all')}
+              organizationId={organization.id}
+              emptyOption={{ value: 'all', label: 'Todos os Pacientes' }}
+              clearValue="all"
+              size="sm"
+              subtitleMode="none"
+              placeholder="Todos os Pacientes"
+              ariaLabel="Filtrar por paciente"
+              className="w-full sm:w-56"
+              inputClassName="border-slate-200 bg-slate-50 rounded-xl"
+            />
           ) : (
             <select
               aria-label="Ordenar lançamentos"

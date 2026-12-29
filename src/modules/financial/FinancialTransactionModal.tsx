@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X, Loader2, AlertCircle, Link2 } from 'lucide-react';
 import {
   Branch,
@@ -18,8 +18,10 @@ import {
 } from '../../services/financialDateUtils';
 import {
   formatPatientNameUppercase,
-  sortPatientsAlphabetically,
 } from '../../services/patientFormatting';
+import { PatientAutocomplete } from '../../components/PatientAutocomplete';
+import { PatientSearchOption } from '../../services/patientSearch';
+import { ClinicalCloudService } from '../../services/clinicalCloudService';
 
 interface FinancialTransactionModalProps {
   isOpen: boolean;
@@ -397,25 +399,60 @@ export const FinancialTransactionModal: React.FC<FinancialTransactionModalProps>
                     <label className="block font-semibold text-slate-700 mb-1">
                       Paciente (opcional)
                     </label>
-                    <select
-                      value={patientId}
-                      onChange={(e) => setPatientId(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                    >
-                      <option value="">Sem vínculo / Avulso</option>
-                      {isEditing &&
+                    <PatientAutocomplete
+                      options={[
+                        ...(isEditing &&
                         loadedTx?.patientId &&
-                        !activePatients.some((p) => p.id === loadedTx.patientId) && (
-                          <option value={loadedTx.patientId}>
-                            {formatPatientNameUppercase(loadedTx.patientName || 'Paciente')} (INATIVO — histórico)
-                          </option>
-                        )}
-                      {sortPatientsAlphabetically(activePatients).map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {formatPatientNameUppercase(p.fullName)}
-                        </option>
-                      ))}
-                    </select>
+                        !activePatients.some((p) => p.id === loadedTx.patientId)
+                          ? [
+                              {
+                                id: loadedTx.patientId,
+                                fullName: loadedTx.patientName || 'Paciente',
+                                isActive: false,
+                                organizationId,
+                                displayLabel: `${formatPatientNameUppercase(loadedTx.patientName || 'Paciente')} (INATIVO — histórico)`,
+                              },
+                            ]
+                          : []),
+                        ...activePatients.map((p) => ({
+                          id: p.id,
+                          fullName: p.fullName,
+                          socialName: p.socialName,
+                          documentCpf: p.documentCpf,
+                          phone: p.phone,
+                          whatsapp: p.whatsapp,
+                          isActive: p.isActive,
+                          organizationId: p.organizationId || organizationId,
+                        })),
+                      ]}
+                      value={patientId}
+                      onChange={(nextId) => setPatientId(nextId)}
+                      organizationId={organizationId}
+                      emptyOption={{ value: '', label: 'Sem vínculo / Avulso' }}
+                      clearValue=""
+                      placeholder="Buscar paciente ou deixar avulso..."
+                      ariaLabel="Selecionar paciente (opcional)"
+                      subtitleMode="cpf"
+                      onRemoteSearch={async (query): Promise<PatientSearchOption[]> => {
+                        const res = await ClinicalCloudService.searchPatientsFromCloud({
+                          query,
+                          branchId: branchId || activeBranchId,
+                          organizationId,
+                          includeInactive: false,
+                          limit: 30,
+                        });
+                        return res.patients.map((p) => ({
+                          id: p.id,
+                          fullName: p.fullName,
+                          socialName: p.socialName,
+                          documentCpf: p.documentCpf,
+                          phone: p.phone,
+                          whatsapp: p.whatsapp,
+                          isActive: p.isActive,
+                          organizationId: p.organizationId || organizationId,
+                        }));
+                      }}
+                    />
                   </div>
 
                   <div>

@@ -1,13 +1,11 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { X, Clock, Trash2, Plus, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
 import { WaitlistEntry, Patient } from '../../types';
 import { StorageService } from '../../services/storage';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { useTenant } from '../../contexts/TenantContext';
-import {
-  formatPatientNameUppercase,
-  sortPatientsAlphabetically,
-} from '../../services/patientFormatting';
+import { PatientAutocomplete } from '../../components/PatientAutocomplete';
+import { PatientSearchOption } from '../../services/patientSearch';
 
 interface WaitlistModalProps {
   isOpen: boolean;
@@ -30,6 +28,44 @@ export const WaitlistModal: React.FC<WaitlistModalProps> = ({ isOpen, onClose, o
   const [period, setPeriod] = useState<'qualquer' | 'manha' | 'tarde' | 'noite'>('manha');
   const [notes, setNotes] = useState('');
   const [selectedDays, setSelectedDays] = useState<string[]>(['Segunda', 'Quarta', 'Sexta']);
+
+  const patientAutocompleteOptions = useMemo<PatientSearchOption[]>(
+    () =>
+      patients.map((p) => ({
+        id: p.id,
+        fullName: p.fullName,
+        socialName: p.socialName,
+        documentCpf: p.documentCpf,
+        phone: p.phone,
+        whatsapp: p.whatsapp,
+        isActive: p.isActive,
+        organizationId: p.organizationId || organization.id,
+      })),
+    [patients, organization.id]
+  );
+
+  const handleRemotePatientSearch = useCallback(
+    async (query: string): Promise<PatientSearchOption[]> => {
+      const res = await ClinicalCloudService.searchPatientsFromCloud({
+        query,
+        branchId: activeBranchId,
+        organizationId: organization.id,
+        includeInactive: false,
+        limit: 30,
+      });
+      return res.patients.map((p) => ({
+        id: p.id,
+        fullName: p.fullName,
+        socialName: p.socialName,
+        documentCpf: p.documentCpf,
+        phone: p.phone,
+        whatsapp: p.whatsapp,
+        isActive: p.isActive,
+        organizationId: p.organizationId || organization.id,
+      }));
+    },
+    [activeBranchId, organization.id]
+  );
 
   useEffect(() => {
     setWaitlist([]);
@@ -217,22 +253,19 @@ export const WaitlistModal: React.FC<WaitlistModalProps> = ({ isOpen, onClose, o
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">Paciente</label>
-                  <select
+                  <PatientAutocomplete
+                    options={patientAutocompleteOptions}
                     value={patientId}
-                    onChange={(e) => setPatientId(e.target.value)}
+                    onChange={(nextId) => setPatientId(nextId)}
+                    organizationId={organization.id}
                     disabled={patients.length === 0}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
-                  >
-                    {patients.length === 0 ? (
-                      <option value="">Nenhum paciente ativo disponível</option>
-                    ) : (
-                      sortPatientsAlphabetically(patients).map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {formatPatientNameUppercase(p.fullName)} ({p.phone})
-                        </option>
-                      ))
-                    )}
-                  </select>
+                    size="sm"
+                    subtitleMode="phone"
+                    placeholder="Digite o nome do paciente..."
+                    emptyListMessage="Nenhum paciente ativo disponível"
+                    ariaLabel="Selecionar paciente para lista de espera"
+                    onRemoteSearch={handleRemotePatientSearch}
+                  />
                 </div>
 
                 <div>

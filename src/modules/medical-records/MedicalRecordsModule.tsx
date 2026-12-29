@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { 
   FileText, 
   User, 
@@ -51,6 +51,8 @@ import {
   sortPatientsAlphabetically,
 } from '../../services/patientFormatting';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
+import { PatientAutocomplete } from '../../components/PatientAutocomplete';
+import { PatientSearchOption } from '../../services/patientSearch';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../contexts/TenantContext';
 import { calculateBmi, calculateAge } from '../../services/brazilianFormatters';
@@ -803,24 +805,63 @@ export const MedicalRecordsModule: React.FC<MedicalRecordsModuleProps> = ({ init
                 Paciente em Atendimento no PEP:
               </label>
               <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                <select
+                <PatientAutocomplete
+                  options={patients.map((p) => ({
+                    id: p.id,
+                    fullName: p.fullName,
+                    socialName: p.socialName,
+                    documentCpf: p.documentCpf,
+                    phone: p.phone,
+                    whatsapp: p.whatsapp,
+                    isActive: p.isActive,
+                    organizationId: p.organizationId || organization.id,
+                  }))}
                   value={selectedPatientId}
                   disabled={isLoadingPatients || patients.length === 0}
-                  onChange={(e) => handlePatientChange(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs font-bold text-slate-900 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500 bg-slate-50 disabled:opacity-60 max-w-[340px]"
-                >
-                  {patients.length === 0 ? (
-                    <option value="">
-                      {isLoadingPatients ? 'Carregando pacientes...' : 'Nenhum paciente cadastrado'}
-                    </option>
-                  ) : (
-                    patients.map(p => (
-                      <option key={p.id} value={p.id}>
-                        {p.isActive === false ? '[INATIVO] ' : ''}{formatPatientNameUppercase(p.fullName)} {p.socialName ? `(${formatPatientNameUppercase(p.socialName)})` : ''} · CPF: {p.documentCpf}
-                      </option>
-                    ))
-                  )}
-                </select>
+                  loading={isLoadingPatients}
+                  organizationId={organization.id}
+                  preserveSelectionOnEmptyClear
+                  size="sm"
+                  subtitleMode="full"
+                  placeholder="Digite o nome ou CPF do paciente..."
+                  emptyListMessage="Nenhum paciente cadastrado"
+                  ariaLabel="Selecionar paciente em atendimento no PEP"
+                  onChange={(nextId, opt) => {
+                    if (nextId && nextId !== selectedPatientId) {
+                      handlePatientChange(nextId);
+                      if (opt && !patients.some((p) => p.id === nextId)) {
+                        void ClinicalCloudService.fetchPatientByIdFromCloud(nextId).then((res) => {
+                          if (res.patient) {
+                            setPatients((prev) =>
+                              prev.some((p) => p.id === res.patient!.id) ? prev : [...prev, res.patient!]
+                            );
+                          }
+                        });
+                      }
+                    }
+                  }}
+                  onRemoteSearch={async (query): Promise<PatientSearchOption[]> => {
+                    const res = await ClinicalCloudService.searchPatientsFromCloud({
+                      query,
+                      branchId: activeBranchId,
+                      organizationId: organization.id,
+                      includeInactive: true,
+                      limit: 30,
+                    });
+                    return res.patients.map((p) => ({
+                      id: p.id,
+                      fullName: p.fullName,
+                      socialName: p.socialName,
+                      documentCpf: p.documentCpf,
+                      phone: p.phone,
+                      whatsapp: p.whatsapp,
+                      isActive: p.isActive,
+                      organizationId: p.organizationId || organization.id,
+                    }));
+                  }}
+                  className="w-[260px] sm:w-[320px] max-w-full"
+                  inputClassName="font-bold border-slate-200 bg-slate-50 rounded-xl"
+                />
                 {selectedPatient && canEditPatientRecord && (
                   <button
                     type="button"

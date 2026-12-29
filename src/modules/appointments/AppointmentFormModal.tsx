@@ -26,6 +26,8 @@ import {
   formatPatientNameUppercase,
   sortPatientsAlphabetically,
 } from '../../services/patientFormatting';
+import { PatientAutocomplete } from '../../components/PatientAutocomplete';
+import { PatientSearchOption } from '../../services/patientSearch';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import {
   ServicesCloudService,
@@ -140,6 +142,57 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
   const loadSlotsSeqRef = useRef(0);
 
   const autoSelectEnabled = Boolean(clinic.autoSelectProfessional);
+
+  const patientAutocompleteOptions = useMemo<PatientSearchOption[]>(() => {
+    const list: PatientSearchOption[] = [];
+    if (
+      existingAppointment &&
+      existingAppointment.patientId &&
+      !patients.some((p) => p.id === existingAppointment.patientId)
+    ) {
+      list.push({
+        id: existingAppointment.patientId,
+        fullName: existingAppointment.patientName || 'Paciente',
+        isActive: false,
+        organizationId: organization.id,
+        disabled: true,
+        displayLabel: `${formatPatientNameUppercase(existingAppointment.patientName)} (INATIVO — histórico preservado)`,
+      });
+    }
+    for (const p of patients) {
+      list.push({
+        id: p.id,
+        fullName: p.fullName,
+        socialName: p.socialName,
+        documentCpf: p.documentCpf,
+        phone: p.phone,
+        whatsapp: p.whatsapp,
+        isActive: p.isActive,
+        organizationId: p.organizationId || organization.id,
+      });
+    }
+    return list;
+  }, [patients, existingAppointment, organization.id]);
+
+  const handleRemotePatientSearch = async (query: string): Promise<PatientSearchOption[]> => {
+    const res = await ClinicalCloudService.searchPatientsFromCloud({
+      query,
+      branchId: activeBranchId,
+      organizationId: organization.id,
+      includeInactive: false,
+      limit: 30,
+    });
+    return res.patients.map((p) => ({
+      id: p.id,
+      fullName: p.fullName,
+      socialName: p.socialName,
+      documentCpf: p.documentCpf,
+      phone: p.phone,
+      whatsapp: p.whatsapp,
+      isActive: p.isActive,
+      organizationId: p.organizationId || organization.id,
+    }));
+  };
 
   useEffect(() => {
     if (!isOpen) return;
@@ -870,27 +923,17 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
             </div>
 
             {patientMode === 'existing' ? (
-              <select
+              <PatientAutocomplete
+                options={patientAutocompleteOptions}
                 value={patientId}
-                onChange={(e) => setPatientId(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
-              >
-                {patients.length === 0 && !existingAppointment && (
-                  <option value="">Nenhum paciente ativo cadastrado</option>
-                )}
-                {existingAppointment &&
-                  existingAppointment.patientId &&
-                  !patients.some((p) => p.id === existingAppointment.patientId) && (
-                    <option value={existingAppointment.patientId} disabled>
-                      {existingAppointment.patientName} (INATIVO — histórico preservado)
-                    </option>
-                  )}
-                {patients.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {formatPatientNameUppercase(p.fullName)} (CPF: {p.documentCpf}) · {p.whatsapp || p.phone}
-                  </option>
-                ))}
-              </select>
+                onChange={(nextId) => setPatientId(nextId)}
+                organizationId={organization.id}
+                placeholder="Digite o nome, CPF ou telefone do paciente..."
+                emptyListMessage="Nenhum paciente ativo cadastrado"
+                ariaLabel="Selecionar paciente"
+                subtitleMode="full"
+                onRemoteSearch={handleRemotePatientSearch}
+              />
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">
