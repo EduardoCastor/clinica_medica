@@ -4,8 +4,15 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
 import {getHelpCenterSitemapEntries} from './src/modules/help-center/content/index';
+import {
+  NEXCLIN_CANONICAL_SITE_URL,
+  NEXCLIN_INSTITUTIONAL_DESCRIPTION,
+  NEXCLIN_INSTITUTIONAL_JSON_LD_ID,
+  NEXCLIN_INSTITUTIONAL_TITLE,
+  serializeInstitutionalJsonLd,
+} from './src/services/institutionalIdentity';
 
-const INSTITUTIONAL_CANONICAL_URL = 'https://www.nexclin.com.br/';
+const INSTITUTIONAL_CANONICAL_URL = NEXCLIN_CANONICAL_SITE_URL;
 const HELP_CENTER_CANONICAL_URL = 'https://ajuda.nexclin.com.br/';
 const HELP_CENTER_TITLE = 'Central de Ajuda NexClin — Tutoriais, Guias e Documentação';
 const HELP_CENTER_DESCRIPTION =
@@ -14,7 +21,13 @@ const SEO_SLOT_MARKER = '<!-- NEXCLIN_SEO_SLOT -->';
 const INSTITUTIONAL_SEO_TAGS = [
   `<link rel="canonical" href="${INSTITUTIONAL_CANONICAL_URL}" />`,
   `<meta property="og:url" content="${INSTITUTIONAL_CANONICAL_URL}" />`,
+  '<meta property="og:site_name" content="NexClin" />',
+  `<meta property="og:title" content="${NEXCLIN_INSTITUTIONAL_TITLE}" />`,
+  `<meta property="og:description" content="${NEXCLIN_INSTITUTIONAL_DESCRIPTION}" />`,
+  `<meta name="twitter:title" content="${NEXCLIN_INSTITUTIONAL_TITLE}" />`,
+  `<meta name="twitter:description" content="${NEXCLIN_INSTITUTIONAL_DESCRIPTION}" />`,
   '<meta name="robots" content="index, follow" />',
+  `<script id="${NEXCLIN_INSTITUTIONAL_JSON_LD_ID}" type="application/ld+json">${serializeInstitutionalJsonLd()}</script>`,
 ].join('\n    ');
 
 const HELP_CENTER_JSON_LD = JSON.stringify({
@@ -94,9 +107,18 @@ function nexclinVercelSeoSplitPlugin(enabled: boolean): Plugin {
       const baseHtml = fs.readFileSync(indexHtmlPath, 'utf8');
       const hasSlot = baseHtml.includes(SEO_SLOT_MARKER);
 
-      const siteHtml = hasSlot
-        ? baseHtml.replace(SEO_SLOT_MARKER, INSTITUTIONAL_SEO_TAGS)
-        : baseHtml.replace('</head>', `    ${INSTITUTIONAL_SEO_TAGS}\n  </head>`);
+      let siteHtml = baseHtml
+        .replace(/<title>[\s\S]*?<\/title>/i, `<title>${NEXCLIN_INSTITUTIONAL_TITLE}</title>`)
+        .replace(
+          /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+          `<meta name="description" content="${NEXCLIN_INSTITUTIONAL_DESCRIPTION}" />`
+        )
+        .replace(/<meta\s+property="og:site_name"\s+content="[^"]*"\s*\/?>/i, '')
+        .replace(/<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i, '')
+        .replace(/<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i, '');
+      siteHtml = hasSlot
+        ? siteHtml.replace(SEO_SLOT_MARKER, INSTITUTIONAL_SEO_TAGS)
+        : siteHtml.replace('</head>', `    ${INSTITUTIONAL_SEO_TAGS}\n  </head>`);
 
       let helpHtml = baseHtml
         .replace(/<title>[\s\S]*?<\/title>/i, `<title>${HELP_CENTER_TITLE}</title>`)

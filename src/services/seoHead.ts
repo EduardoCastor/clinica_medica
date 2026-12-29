@@ -1,6 +1,13 @@
 import { AppEnvironmentMode } from '../types';
+import {
+  NEXCLIN_CANONICAL_SITE_URL,
+  NEXCLIN_INSTITUTIONAL_DESCRIPTION,
+  NEXCLIN_INSTITUTIONAL_JSON_LD_ID,
+  NEXCLIN_INSTITUTIONAL_TITLE,
+  serializeInstitutionalJsonLd,
+} from './institutionalIdentity';
 
-export const NEXCLIN_CANONICAL_SITE_URL = 'https://www.nexclin.com.br/';
+export { NEXCLIN_CANONICAL_SITE_URL };
 export const NEXCLIN_HELP_CENTER_URL = 'https://ajuda.nexclin.com.br/';
 
 export interface HelpCenterSeoMeta {
@@ -81,6 +88,25 @@ function removeHelpCenterJsonLd(doc: Document): void {
   if (existing) existing.remove();
 }
 
+function removeInstitutionalJsonLd(doc: Document): void {
+  if (typeof doc.getElementById !== 'function') return;
+  let existing = doc.getElementById(NEXCLIN_INSTITUTIONAL_JSON_LD_ID);
+  while (existing) {
+    existing.remove();
+    existing = doc.getElementById(NEXCLIN_INSTITUTIONAL_JSON_LD_ID);
+  }
+}
+
+function upsertInstitutionalJsonLd(doc: Document): void {
+  if (typeof doc.getElementById !== 'function') return;
+  removeInstitutionalJsonLd(doc);
+  const script = doc.createElement('script');
+  script.id = NEXCLIN_INSTITUTIONAL_JSON_LD_ID;
+  script.type = 'application/ld+json';
+  script.textContent = serializeInstitutionalJsonLd();
+  doc.head.appendChild(script);
+}
+
 export function buildHelpCenterCanonicalUrl(canonicalPath = '/'): string {
   const cleanPath = (canonicalPath || '/').trim();
   if (!cleanPath || cleanPath === '/') return NEXCLIN_HELP_CENTER_URL;
@@ -130,6 +156,7 @@ export function syncNexClinHeadSeo(mode: AppEnvironmentMode, doc?: Document): vo
   if (!targetDoc || !targetDoc.head) return;
 
   if (mode === 'CENTRAL_DE_AJUDA') {
+    removeInstitutionalJsonLd(targetDoc);
     syncHelpCenterHeadSeo(
       {
         title: 'Central de Ajuda NexClin — Tutoriais, Guias e Documentação',
@@ -144,16 +171,27 @@ export function syncNexClinHeadSeo(mode: AppEnvironmentMode, doc?: Document): vo
     return;
   }
 
-  removeHelpCenterJsonLd(targetDoc);
-
   if (mode === 'SAAS_LANDING') {
+    removeHelpCenterJsonLd(targetDoc);
+    targetDoc.title = NEXCLIN_INSTITUTIONAL_TITLE;
     upsertCanonicalLink(targetDoc, NEXCLIN_CANONICAL_SITE_URL);
-    upsertSingleMeta(targetDoc, 'property', 'og:url', NEXCLIN_CANONICAL_SITE_URL);
+    upsertSingleMeta(targetDoc, 'name', 'description', NEXCLIN_INSTITUTIONAL_DESCRIPTION);
     upsertSingleMeta(targetDoc, 'name', 'robots', 'index, follow');
+    upsertSingleMeta(targetDoc, 'property', 'og:site_name', 'NexClin');
+    upsertSingleMeta(targetDoc, 'property', 'og:title', NEXCLIN_INSTITUTIONAL_TITLE);
+    upsertSingleMeta(targetDoc, 'property', 'og:description', NEXCLIN_INSTITUTIONAL_DESCRIPTION);
+    upsertSingleMeta(targetDoc, 'property', 'og:type', 'website');
+    upsertSingleMeta(targetDoc, 'property', 'og:url', NEXCLIN_CANONICAL_SITE_URL);
+    upsertSingleMeta(targetDoc, 'name', 'twitter:card', 'summary_large_image');
+    upsertSingleMeta(targetDoc, 'name', 'twitter:title', NEXCLIN_INSTITUTIONAL_TITLE);
+    upsertSingleMeta(targetDoc, 'name', 'twitter:description', NEXCLIN_INSTITUTIONAL_DESCRIPTION);
+    upsertInstitutionalJsonLd(targetDoc);
     return;
   }
 
   if (mode === 'CLINIC_APP' || mode === 'SAAS_ADMIN') {
+    removeHelpCenterJsonLd(targetDoc);
+    removeInstitutionalJsonLd(targetDoc);
     const canonicals = Array.from(
       targetDoc.querySelectorAll('link[rel="canonical"]')
     ) as HTMLLinkElement[];

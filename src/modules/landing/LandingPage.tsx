@@ -35,6 +35,13 @@ import { APP_BRAND, APP_DOMAINS } from '../../config/appConfig';
 import { DomainResolver } from '../../services/domainResolver';
 import { InstitutionalContactForm } from '../../components/InstitutionalContactForm';
 import { InstitutionalContactReason } from '../../services/contactEmailService';
+import {
+  BEAVER_INSTAGRAM_URL,
+  BEAVER_LINKEDIN_URL,
+  BEAVER_ORG_NAME,
+  BEAVER_SITE_URL,
+  NEXCLIN_FOOTER_ATTRIBUTION_PREFIX,
+} from '../../services/institutionalIdentity';
 import doctorConsultationPhoto from '../../assets/images/nexclin_doctor_consultation_1798034996415.jpg';
 import multiprofessionalTeamPhoto from '../../assets/images/nexclin_multiprofessional_team_1798034996442.jpg';
 
@@ -1072,54 +1079,93 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       {/* Quiet Footer */}
       <footer className="bg-slate-950 text-slate-400 py-10 px-6 border-t border-slate-800 text-xs">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-3 text-white">
-            <NexClinBrandLogo
-              variant="dark"
-              size="sm"
-              showSubtitle
-              subtitle={APP_BRAND.slogan}
-            />
+        <div className="max-w-6xl mx-auto">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex items-center gap-3 text-white">
+              <NexClinBrandLogo
+                variant="dark"
+                size="sm"
+                showSubtitle
+                subtitle={APP_BRAND.slogan}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-4">
+              <a
+                href={`${APP_DOMAINS.helpUrl}/`}
+                onClick={(e) => {
+                  if (DomainResolver.isSimulationAllowed()) {
+                    e.preventDefault();
+                    DomainResolver.navigateToHelpCenter('/');
+                  }
+                }}
+                className="hover:text-white transition-colors whitespace-nowrap"
+              >
+                Central de Ajuda
+              </a>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={onAccessClinic}
+                className="hover:text-white transition-colors whitespace-nowrap"
+              >
+                Acesso Clínica
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={onAccessSuperAdmin}
+                className="hover:text-white transition-colors whitespace-nowrap"
+              >
+                {APP_BRAND.adminName}
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => openContactModal('support')}
+                className="hover:text-white transition-colors whitespace-nowrap"
+              >
+                Fale com o suporte
+              </button>
+              <span aria-hidden="true">·</span>
+              <span>Conformidade LGPD & CFM</span>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-4">
-            <a
-              href={`${APP_DOMAINS.helpUrl}/`}
-              onClick={(e) => {
-                if (DomainResolver.isSimulationAllowed()) {
-                  e.preventDefault();
-                  DomainResolver.navigateToHelpCenter('/');
-                }
-              }}
-              className="hover:text-white transition-colors whitespace-nowrap"
-            >
-              Central de Ajuda
-            </a>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={onAccessClinic}
-              className="hover:text-white transition-colors whitespace-nowrap"
-            >
-              Acesso Clínica
-            </button>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={onAccessSuperAdmin}
-              className="hover:text-white transition-colors whitespace-nowrap"
-            >
-              {APP_BRAND.adminName}
-            </button>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={() => openContactModal('support')}
-              className="hover:text-white transition-colors whitespace-nowrap"
-            >
-              Fale com o suporte
-            </button>
-            <span aria-hidden="true">·</span>
-            <span>Conformidade LGPD & CFM</span>
+
+          <div className="mt-6 pt-5 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-[11px] text-slate-400">
+            <p className="text-center sm:text-left leading-relaxed">
+              {NEXCLIN_FOOTER_ATTRIBUTION_PREFIX}
+              <a
+                href={BEAVER_SITE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-slate-200 underline decoration-slate-600 underline-offset-2 hover:text-white hover:decoration-white transition-colors"
+              >
+                {BEAVER_ORG_NAME}
+              </a>
+              .
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 whitespace-nowrap">
+              <span className="text-slate-500">Canais da {BEAVER_ORG_NAME}:</span>
+              <a
+                href={BEAVER_INSTAGRAM_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Instagram oficial da ${BEAVER_ORG_NAME}`}
+                className="hover:text-white transition-colors"
+              >
+                Instagram
+              </a>
+              <span aria-hidden="true" className="text-slate-700">·</span>
+              <a
+                href={BEAVER_LINKEDIN_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`LinkedIn oficial da ${BEAVER_ORG_NAME}`}
+                className="hover:text-white transition-colors"
+              >
+                LinkedIn
+              </a>
+            </div>
           </div>
         </div>
       </footer>
