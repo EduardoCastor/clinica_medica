@@ -24,3 +24,5 @@ verify_jwt = false
 [functions.nexclin-contact-email]
 verify_jwt = false
 
+[functions.whatsapp-automation-scheduler]
+verify_jwt = false

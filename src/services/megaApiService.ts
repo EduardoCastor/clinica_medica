@@ -149,12 +149,30 @@ export function resolveMegaapiCredentials(clinicConfig?: MegaapiClinicConfig | P
   hasInstanceKey: boolean;
 } {
   const storedClinic = StorageService.getClinic();
-  const cfg = (clinicConfig || storedClinic) as MegaapiClinicConfig & Partial<Clinic>;
+  const hasExplicitConfig = clinicConfig !== undefined && clinicConfig !== null;
+  const cfg = (hasExplicitConfig ? clinicConfig : storedClinic) as MegaapiClinicConfig &
+    Partial<Clinic>;
+
+  const explicitOrgId = hasExplicitConfig ? String(cfg.organizationId || '').trim() : '';
+  const storedOrgId = String(storedClinic.organizationId || '').trim();
+  const isDifferentOrg = Boolean(explicitOrgId && storedOrgId && explicitOrgId !== storedOrgId);
+
+  const explicitDeclaresCreds =
+    hasExplicitConfig &&
+    ('megaapiInstanceUrl' in cfg ||
+      'megaapi_instance_url' in cfg ||
+      'megaapiInstanceKey' in cfg ||
+      'megaapi_instance_key' in cfg ||
+      'megaapiToken' in cfg ||
+      'megaapi_token' in cfg ||
+      'access_token' in cfg);
+
+  const allowStoredFallback = !hasExplicitConfig || (!isDifferentOrg && !explicitDeclaresCreds);
 
   const rawUrl =
     cfg.megaapiInstanceUrl ||
     cfg.megaapi_instance_url ||
-    storedClinic.megaapiInstanceUrl ||
+    (allowStoredFallback ? storedClinic.megaapiInstanceUrl : '') ||
     '';
 
   const instanceUrl = normalizeMegaapiBaseUrl(rawUrl);
@@ -164,7 +182,7 @@ export function resolveMegaapiCredentials(clinicConfig?: MegaapiClinicConfig | P
     cfg.megaapi_instance_key ||
     cfg.instanceKey ||
     cfg.instance_key ||
-    storedClinic.megaapiInstanceKey ||
+    (allowStoredFallback ? storedClinic.megaapiInstanceKey : '') ||
     extractInstanceKeyFromUrl(instanceUrl) ||
     '';
 
@@ -172,7 +190,7 @@ export function resolveMegaapiCredentials(clinicConfig?: MegaapiClinicConfig | P
     cfg.megaapiToken ||
     cfg.megaapi_token ||
     cfg.access_token ||
-    storedClinic.megaapiToken ||
+    (allowStoredFallback ? storedClinic.megaapiToken : '') ||
     '';
 
   const instanceKey = rawKey.trim();

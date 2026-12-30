@@ -1,0 +1,379 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  CoreAutomationTrigger,
+  adjustToAllowedWindow,
+  buildExecutionIdempotencyKey,
+  buildMegaApiSendCandidatesServer,
+  computeRetryBackoffMinutes,
+  formatLocalDateBr,
+  formatLocalTimeBr,
+  getLocalDateParts,
+  isPatientBirthdayOnLocalDate,
+  isRetryableProviderStatus,
+  normalizeBrazilianWhatsAppPhone,
+  parseBirthDateMonthDay,
+  planAutomationSteps,
+  redactSensitiveText,
+  renderWhatsAppTemplate,
+  resolveSafeTimezone,
+  validateMegaApiBaseUrl,
+  zonedLocalToUtc,
+} from '../supabase/functions/_shared/whatsappAutomationCore.ts';
+
+const ROOT = process.cwd();
+const read = (relPath: string) => fs.readFileSync(path.join(ROOT, relPath), 'utf8');
+
+function makeTrigger(overrides: Partial<CoreAutomationTrigger>): CoreAutomationTrigger {
+  return {
+    id: '11111111-1111-4111-8111-111111111111',
+    organizationId: '22222222-2222-4222-8222-222222222222',
+    branchId: null,
+    triggerCode: null,
+    name: 'Gatilho Teste',
+    category: 'reminder',
+    eventType: 'appointment_upcoming',
+    templateId: '33333333-3333-4333-8333-333333333333',
+    templateCategory: 'reminder_24h',
+    status: 'active',
+    totalSends: 1,
+    intervalValue: 24,
+    intervalUnit: 'hours',
+    maxDurationDays: 2,
+    scheduleMode: 'relative',
+    leadTimeValue: 24,
+    leadTimeUnit: 'hours',
+    preferredSendTime: '09:00',
+    allowedDays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    windowStart: '08:00',
+    windowEnd: '20:00',
+    timezone: 'America/Sao_Paulo',
+    outsideWindowPolicy: 'next_allowed_window',
+    smartRules: {
+      requireValidPhone: true,
+      skipCancelledAppointments: true,
+      stopOnAppointmentCancel: true,
+      stopOnAppointmentConfirm: false,
+      respectAppointmentStatus: true,
+      respectOriginBranch: true,
+      respectOrganizationIsolation: true,
+      minIntervalMinutesPerPatient: 120,
+      dailyLimitPerPatient: 3,
+      retryOnFailure: true,
+      maxRetries: 3,
+      preventDuplicates: true,
+    },
+    stepSchedule: [],
+    ...overrides,
+  };
+}
+
+test('Fuso America/Sao_Paulo converte horários sem offset fixo e sem virada incorreta de dia', () => {
+  assert.equal(resolveSafeTimezone('America/Sao_Paulo'), 'America/Sao_Paulo');
+  assert.equal(resolveSafeTimezone('Invalid/Zone'), 'America/Sao_Paulo');
+
+  // 2026-12-30 22:30 BRT = 2026-12-31 01:30 UTC
+  const utcDate = zonedLocalToUtc(2026, 12, 30, 22, 30, 'America/Sao_Paulo');
+  assert.equal(utcDate.toISOString(), '2026-12-31T01:30:00.000Z');
+  assert.equal(formatLocalDateBr(utcDate, 'America/Sao_Paulo'), '30/12/2026');
+  assert.equal(formatLocalTimeBr(utcDate, 'America/Sao_Paulo'), '22:30');
+
+  // Outro fuso futuro continua funcionando dinamicamente (ex: America/Manaus = UTC-4)
+  const manausDate = zonedLocalToUtc(2026, 12, 30, 22, 30, 'America/Manaus');
+  assert.equal(manausDate.toISOString(), '2026-12-31T02:30:00.000Z');
+  assert.equal(formatLocalTimeBr(manausDate, 'America/Manaus'), '22:30');
+});
+
+test('Lembrete 48h e Lembrete 24h calculam disparo correto e bloqueiam consultas passadas ou atrasadas demais', () => {
+  const trig48 = makeTrigger({
+    triggerCode: 'confirmation_48h',
+    leadTimeValue: 48,
+    leadTimeUnit: 'hours',
+    smartRules: { stopOnAppointmentConfirm: true },
+  });
+  const trig24 = makeTrigger({
+    triggerCode: 'reminder_24h',
+    leadTimeValue: 24,
+    leadTimeUnit: 'hours',
+  });
+
+  // Consulta: quarta 2027-01-06 14:00 BRT (17:00 UTC)
+  const aptStart = zonedLocalToUtc(2027, 1, 6, 14, 0, 'America/Sao_Paulo');
+  const now48hBefore = zonedLocalToUtc(2027, 1, 4, 13, 55, 'America/Sao_Paulo');
+
+  const res48 = planAutomationSteps({ trigger: trig48, nowUtc: now48hBefore, appointmentStartUtc: aptStart });
+  assert.equal(res48.steps.length, 1);
+  assert.equal(formatLocalDateBr(res48.steps[0].scheduledFor, 'America/Sao_Paulo'), '04/01/2027');
+  assert.equal(formatLocalTimeBr(res48.steps[0].scheduledFor, 'America/Sao_Paulo'), '14:00');
+
+  const res24 = planAutomationSteps({ trigger: trig24, nowUtc: now48hBefore, appointmentStartUtc: aptStart });
+  assert.equal(res24.steps.length, 1);
+  assert.equal(formatLocalDateBr(res24.steps[0].scheduledFor, 'America/Sao_Paulo'), '05/01/2027');
+  assert.equal(formatLocalTimeBr(res24.steps[0].scheduledFor, 'America/Sao_Paulo'), '14:00');
+
+  // Consulta passada NUNCA gera lembrete
+  const pastApt = zonedLocalToUtc(2027, 1, 3, 10, 0, 'America/Sao_Paulo');
+  assert.equal(
+    planAutomationSteps({ trigger: trig24, nowUtc: now48hBefore, appointmentStartUtc: pastApt }).steps.length,
+    0
+  );
+
+  // Ativação tardia: consulta já está a 10h, lembrete de 48h já atrasou 38h -> NÃO dispara retroativamente
+  const lateNow = zonedLocalToUtc(2027, 1, 6, 4, 0, 'America/Sao_Paulo');
+  assert.equal(
+    planAutomationSteps({ trigger: trig48, nowUtc: lateNow, appointmentStartUtc: aptStart }).steps.length,
+    0
+  );
+});
+
+test('Lembrete no dia da consulta agenda às 08:00 local e ajusta janela respeitando dia permitido', () => {
+  const trigDay = makeTrigger({
+    triggerCode: 'day_reminder',
+    scheduleMode: 'fixed_time',
+    leadTimeValue: 0,
+    leadTimeUnit: 'days',
+    preferredSendTime: '08:00',
+    windowStart: '07:30',
+    windowEnd: '12:00',
+    outsideWindowPolicy: 'skip',
+  });
+  // Consulta segunda 2027-01-04 às 15:00 BRT
+  const aptStart = zonedLocalToUtc(2027, 1, 4, 15, 0, 'America/Sao_Paulo');
+  const nowMorning = zonedLocalToUtc(2027, 1, 4, 7, 45, 'America/Sao_Paulo');
+  const res = planAutomationSteps({ trigger: trigDay, nowUtc: nowMorning, appointmentStartUtc: aptStart });
+  assert.equal(res.steps.length, 1);
+  assert.equal(formatLocalDateBr(res.steps[0].scheduledFor, 'America/Sao_Paulo'), '04/01/2027');
+  assert.equal(formatLocalTimeBr(res.steps[0].scheduledFor, 'America/Sao_Paulo'), '08:00');
+
+  // Fora da janela com policy=skip -> ignora
+  const sunday = zonedLocalToUtc(2027, 1, 3, 10, 0, 'America/Sao_Paulo');
+  const skipRes = adjustToAllowedWindow(sunday, {
+    allowedDays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    windowStart: '08:00',
+    windowEnd: '20:00',
+    timezone: 'America/Sao_Paulo',
+    outsideWindowPolicy: 'skip',
+  });
+  assert.equal(skipRes.adjusted, null);
+
+  // Fora da janela com policy=next_allowed_window -> move para segunda 08:00 BRT
+  const shiftRes = adjustToAllowedWindow(sunday, {
+    allowedDays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    windowStart: '08:00',
+    windowEnd: '20:00',
+    timezone: 'America/Sao_Paulo',
+    outsideWindowPolicy: 'next_allowed_window',
+  });
+  assert.ok(shiftRes.adjusted);
+  assert.equal(formatLocalDateBr(shiftRes.adjusted!, 'America/Sao_Paulo'), '04/01/2027');
+  assert.equal(formatLocalTimeBr(shiftRes.adjusted!, 'America/Sao_Paulo'), '08:00');
+});
+
+test('Aniversário compara DATE sem desvio UTC, trata 29/02 e gera chave única anual', () => {
+  assert.deepEqual(parseBirthDateMonthDay('1990-12-30'), { year: 1990, month: 12, day: 30 });
+  assert.equal(isPatientBirthdayOnLocalDate('1990-12-30', { year: 2026, month: 12, day: 30 }), true);
+  assert.equal(isPatientBirthdayOnLocalDate('1990-12-30', { year: 2026, month: 12, day: 29 }), false);
+
+  // 29/02 em ano não bissexto (2026) -> celebra em 28/02
+  assert.equal(isPatientBirthdayOnLocalDate('2000-02-29', { year: 2026, month: 2, day: 28 }), true);
+  assert.equal(isPatientBirthdayOnLocalDate('2000-02-29', { year: 2028, month: 2, day: 28 }), false);
+  assert.equal(isPatientBirthdayOnLocalDate('2000-02-29', { year: 2028, month: 2, day: 29 }), true);
+
+  const bdayTrigger = makeTrigger({
+    triggerCode: 'patient_birthday',
+    category: 'birthday',
+    eventType: 'patient_birthday',
+    scheduleMode: 'fixed_time',
+    preferredSendTime: '09:00',
+    allowedDays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+    windowStart: '08:00',
+    windowEnd: '18:00',
+    outsideWindowPolicy: 'skip',
+  });
+
+  // 2026-12-30 22:00 BRT ainda é 30/12 no Brasil (embora já seja 31/12 UTC), mas fora da janela (18:00)
+  const lateNightBrt = zonedLocalToUtc(2026, 12, 30, 22, 0, 'America/Sao_Paulo');
+  assert.equal(getLocalDateParts(lateNightBrt, 'America/Sao_Paulo').ymd, '2026-12-30');
+  assert.equal(planAutomationSteps({ trigger: bdayTrigger, nowUtc: lateNightBrt }).steps.length, 0);
+
+  // 2026-12-30 09:05 BRT -> agenda 09:00 do dia local com chave anual bday:2026
+  const morningBrt = zonedLocalToUtc(2026, 12, 30, 9, 5, 'America/Sao_Paulo');
+  const planned = planAutomationSteps({ trigger: bdayTrigger, nowUtc: morningBrt });
+  assert.equal(planned.steps.length, 1);
+  assert.equal(planned.steps[0].sourceEventRef, 'bday:2026');
+
+  const key1 = buildExecutionIdempotencyKey({
+    organizationId: 'org-a',
+    triggerId: 'trig-bday',
+    appointmentId: null,
+    patientId: 'pat-1',
+    patientPhone: '5522999999999',
+    stepNumber: 1,
+    sourceEventRef: planned.steps[0].sourceEventRef,
+  });
+  const key2 = buildExecutionIdempotencyKey({
+    organizationId: 'org-a',
+    triggerId: 'trig-bday',
+    appointmentId: null,
+    patientId: 'pat-1',
+    patientPhone: '5522999999999',
+    stepNumber: 1,
+    sourceEventRef: 'bday:2026',
+  });
+  const keyNextYear = buildExecutionIdempotencyKey({
+    organizationId: 'org-a',
+    triggerId: 'trig-bday',
+    appointmentId: null,
+    patientId: 'pat-1',
+    patientPhone: '5522999999999',
+    stepNumber: 1,
+    sourceEventRef: 'bday:2027',
+  });
+  assert.equal(key1, key2);
+  assert.notEqual(key1, keyNextYear);
+});
+
+test('Pós-atendimento multi-etapas respeita janela recente e evita envio retroativo de consultas antigas', () => {
+  const followUp = makeTrigger({
+    triggerCode: 'post_follow_up',
+    category: 'post_care',
+    eventType: 'post_care',
+    totalSends: 3,
+    intervalValue: 7,
+    intervalUnit: 'days',
+    maxDurationDays: 21,
+    scheduleMode: 'fixed_time',
+    leadTimeValue: 7,
+    leadTimeUnit: 'days',
+    preferredSendTime: '10:00',
+    allowedDays: ['mon', 'tue', 'wed', 'thu', 'fri'],
+    windowStart: '09:00',
+    windowEnd: '18:00',
+    stepSchedule: [
+      { stepNumber: 1, offsetMinutes: 10080 },
+      { stepNumber: 2, offsetMinutes: 20160 },
+      { stepNumber: 3, offsetMinutes: 30240 },
+    ],
+  });
+
+  const completedAt = zonedLocalToUtc(2027, 1, 4, 15, 0, 'America/Sao_Paulo');
+  const nowSoon = zonedLocalToUtc(2027, 1, 4, 16, 0, 'America/Sao_Paulo');
+  const res = planAutomationSteps({
+    trigger: followUp,
+    nowUtc: nowSoon,
+    appointmentEventUtc: completedAt,
+  });
+  assert.equal(res.steps.length, 3);
+  assert.equal(formatLocalDateBr(res.steps[0].scheduledFor, 'America/Sao_Paulo'), '11/01/2027');
+  assert.equal(formatLocalDateBr(res.steps[1].scheduledFor, 'America/Sao_Paulo'), '18/01/2027');
+  assert.equal(formatLocalDateBr(res.steps[2].scheduledFor, 'America/Sao_Paulo'), '25/01/2027');
+
+  // Consulta finalizada há 10 dias -> bloqueada para não disparar em massa ao ativar o scheduler
+  const oldCompleted = zonedLocalToUtc(2026, 12, 20, 15, 0, 'America/Sao_Paulo');
+  assert.equal(
+    planAutomationSteps({
+      trigger: followUp,
+      nowUtc: nowSoon,
+      appointmentEventUtc: oldCompleted,
+    }).steps.length,
+    0
+  );
+});
+
+test('Validação de telefone, template, SSRF guard, backoff e redação de segredos funcionam corretamente', () => {
+  assert.deepEqual(normalizeBrazilianWhatsAppPhone('(22) 99908-9122'), {
+    valid: true,
+    digits: '5522999089122',
+  });
+  assert.equal(normalizeBrazilianWhatsAppPhone('00000000000').valid, false);
+  assert.equal(normalizeBrazilianWhatsAppPhone('').valid, false);
+
+  const rendered = renderWhatsAppTemplate(
+    'Olá, {{nome_paciente}}! ({{primeiro_nome}}) Consulta em {data_consulta} às {horario_consulta} na {{nome_clinica}}.',
+    {
+      nome_paciente: 'Maria Silva',
+      data_consulta: '06/01/2027',
+      horario_consulta: '14:00',
+      nome_clinica: 'Clínica Alternativa',
+    }
+  );
+  assert.equal(
+    rendered,
+    'Olá, Maria Silva! (Maria) Consulta em 06/01/2027 às 14:00 na Clínica Alternativa.'
+  );
+
+  // SSRF guard
+  assert.equal(validateMegaApiBaseUrl('https://apibusiness1.megaapi.com.br').valid, true);
+  assert.equal(validateMegaApiBaseUrl('http://apibusiness1.megaapi.com.br').valid, false);
+  assert.equal(validateMegaApiBaseUrl('https://127.0.0.1/rest').valid, false);
+  assert.equal(validateMegaApiBaseUrl('https://169.254.169.254/latest').valid, false);
+  assert.equal(validateMegaApiBaseUrl('https://10.0.0.1/rest').valid, false);
+  assert.equal(validateMegaApiBaseUrl('https://localhost:3000').valid, false);
+
+  const candidates = buildMegaApiSendCandidatesServer(
+    'https://apibusiness1.megaapi.com.br',
+    '5522999089122',
+    'Teste',
+    'megabusiness-ABC123'
+  );
+  assert.equal(candidates[0].endpoint, 'https://apibusiness1.megaapi.com.br/rest/sendMessage/megabusiness-ABC123/text');
+
+  // Backoff & retry classification
+  assert.equal(computeRetryBackoffMinutes(1), 5);
+  assert.equal(computeRetryBackoffMinutes(2), 15);
+  assert.equal(computeRetryBackoffMinutes(3), 45);
+  assert.equal(isRetryableProviderStatus(500), true);
+  assert.equal(isRetryableProviderStatus(429), true);
+  assert.equal(isRetryableProviderStatus(undefined), true);
+  assert.equal(isRetryableProviderStatus(401), false);
+  assert.equal(isRetryableProviderStatus(400), false);
+
+  // Secret redaction
+  const redacted = redactSensitiveText(
+    'Falha Bearer secret-tok-999999 com key instkey-123456',
+    ['secret-tok-999999', 'instkey-123456']
+  );
+  assert.doesNotMatch(redacted, /secret-tok-999999/);
+  assert.doesNotMatch(redacted, /instkey-123456/);
+  assert.match(redacted, /\[REDACTED\]/);
+});
+
+test('Migration e Edge Function preservam dados existentes, isolamento multi-tenant e locking seguro', () => {
+  const migration = read('supabase/migrations/20261230000000_whatsapp_automation_scheduler_and_hardening.sql');
+  const executableSql = migration
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n');
+  assert.doesNotMatch(executableSql, /\bDROP\s+TABLE\b/i);
+  assert.doesNotMatch(executableSql, /\bTRUNCATE\b/i);
+  assert.doesNotMatch(executableSql, /\bDELETE\s+FROM\b/i);
+  assert.doesNotMatch(executableSql, /DISABLE\s+ROW\s+LEVEL\s+SECURITY/i);
+  assert.match(executableSql, /FOR UPDATE OF e SKIP LOCKED/i);
+  assert.match(executableSql, /REVOKE ALL ON FUNCTION public\.nexclin_claim_whatsapp_executions/i);
+  assert.match(executableSql, /GRANT EXECUTE ON FUNCTION public\.nexclin_claim_whatsapp_executions/i);
+  assert.match(executableSql, /TO service_role/i);
+  assert.doesNotMatch(executableSql, /megaapi_token/i, 'View/RPC não deve expor megaapi_token');
+
+  const edgeFn = read('supabase/functions/whatsapp-automation-scheduler/index.ts');
+  assert.match(edgeFn, /timingSafeEqualStrings/);
+  assert.match(edgeFn, /WHATSAPP_SCHEDULER_SECRET/);
+  assert.match(edgeFn, /WHATSAPP_NOT_CONFIGURED/);
+  assert.match(edgeFn, /validateMegaApiBaseUrl/);
+  assert.match(edgeFn, /redactSensitiveText/);
+  assert.match(edgeFn, /dryRun/);
+  assert.match(edgeFn, /nexclin_claim_whatsapp_executions/);
+  assert.match(edgeFn, /nexclin_cancel_superseded_appointment_executions/);
+  assert.doesNotMatch(edgeFn, /drnewtonmureb|Alternativa/i, 'Código deve ser 100% agnóstico e multi-tenant');
+
+  // megaApiService bloqueia fallback cruzado entre clínicas
+  const megaSrc = read('src/services/megaApiService.ts');
+  assert.match(megaSrc, /isDifferentOrg/);
+  assert.match(megaSrc, /allowStoredFallback/);
+
+  // AutomationExecutionsPanel corrige filtro "Hoje" para America/Sao_Paulo
+  const panelSrc = read('src/modules/communication/AutomationExecutionsPanel.tsx');
+  assert.match(panelSrc, /timeZone:\s*'America\/Sao_Paulo'/);
+  assert.doesNotMatch(panelSrc, /new Date\(\)\.toISOString\(\)\.slice\(0,\s*10\)/);
+});

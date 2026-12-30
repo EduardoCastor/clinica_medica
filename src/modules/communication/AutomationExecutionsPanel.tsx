@@ -68,7 +68,17 @@ export const AutomationExecutionsPanel: React.FC<AutomationExecutionsPanelProps>
 
   const filteredExecutions = useMemo(() => {
     const now = Date.now();
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const toLocalYmd = (isoOrDate: Date | string): string => {
+      const d = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
+      if (Number.isNaN(d.getTime())) return '';
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Sao_Paulo',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(d);
+    };
+    const todayStr = toLocalYmd(new Date());
     const searchLower = searchQuery.trim().toLowerCase();
     const aptLower = appointmentFilter.trim().toLowerCase();
 
@@ -79,7 +89,7 @@ export const AutomationExecutionsPanel: React.FC<AutomationExecutionsPanelProps>
 
       if (periodFilter !== 'all') {
         const ts = Date.parse(item.scheduledFor);
-        if (periodFilter === 'today' && !item.scheduledFor.startsWith(todayStr)) return false;
+        if (periodFilter === 'today' && toLocalYmd(item.scheduledFor) !== todayStr) return false;
         if (periodFilter === '7d' && now - ts > 7 * 24 * 60 * 60 * 1000) return false;
         if (periodFilter === '30d' && now - ts > 30 * 24 * 60 * 60 * 1000) return false;
       }
@@ -349,9 +359,24 @@ export const AutomationExecutionsPanel: React.FC<AutomationExecutionsPanelProps>
                     <span>
                       <strong>Efetivo:</strong> {formatDateTime(exec.executedAt)}
                     </span>
+                    {exec.nextAttemptAt && exec.status === 'pending' && (
+                      <span>
+                        <strong>Próxima tentativa:</strong> {formatDateTime(exec.nextAttemptAt)}
+                      </span>
+                    )}
                     <span>
                       <strong>Tentativas:</strong> {exec.attemptCount}/{exec.maxAttempts}
                     </span>
+                    {exec.providerStatusCode !== undefined && (
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                        HTTP {exec.providerStatusCode}
+                      </span>
+                    )}
+                    {exec.providerErrorCode && (
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                        {exec.providerErrorCode}
+                      </span>
+                    )}
                   </div>
 
                   {exec.errorMessage && (
@@ -455,6 +480,35 @@ export const AutomationExecutionsPanel: React.FC<AutomationExecutionsPanelProps>
                     {formatDateTime(detailRecord.executedAt)}
                   </p>
                 </div>
+                <div>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase">
+                    Última tentativa
+                  </span>
+                  <p className="text-slate-800 mt-0.5">
+                    {formatDateTime(detailRecord.lastAttemptAt)}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase">
+                    Próxima tentativa
+                  </span>
+                  <p className="text-slate-800 mt-0.5">
+                    {formatDateTime(detailRecord.nextAttemptAt)}
+                  </p>
+                </div>
+                {(detailRecord.providerStatusCode !== undefined || detailRecord.providerErrorCode) && (
+                  <div className="col-span-2">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase">
+                      Retorno técnico do provedor
+                    </span>
+                    <p className="text-slate-800 mt-0.5 font-mono text-[11px]">
+                      {detailRecord.providerStatusCode !== undefined
+                        ? `HTTP ${detailRecord.providerStatusCode}`
+                        : 'Sem HTTP'}
+                      {detailRecord.providerErrorCode ? ` · ${detailRecord.providerErrorCode}` : ''}
+                    </p>
+                  </div>
+                )}
               </div>
 
               {detailRecord.renderedMessage && (

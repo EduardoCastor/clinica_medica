@@ -1164,6 +1164,12 @@ export interface AutomationExecutionRecord {
   attemptCount: number;
   maxAttempts: number;
   errorMessage?: string;
+  eventType?: AutomationEventType;
+  sourceEventRef?: string;
+  lastAttemptAt?: string;
+  nextAttemptAt?: string;
+  providerStatusCode?: number;
+  providerErrorCode?: string;
   idempotencyKey: string;
   createdAt: string;
   updatedAt: string;

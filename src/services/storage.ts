@@ -3911,6 +3911,19 @@ export const StorageService = {
             attemptCount: Number(row.attempt_count || 0),
             maxAttempts: Number(row.max_attempts || 3),
             errorMessage: row.error_message ? String(row.error_message) : undefined,
+            eventType: row.event_type
+              ? (String(row.event_type) as AutomationExecutionRecord['eventType'])
+              : matchedTrig?.eventType,
+            sourceEventRef: row.source_event_ref ? String(row.source_event_ref) : undefined,
+            lastAttemptAt: row.last_attempt_at ? String(row.last_attempt_at) : undefined,
+            nextAttemptAt: row.next_attempt_at ? String(row.next_attempt_at) : undefined,
+            providerStatusCode:
+              row.provider_status_code !== null && row.provider_status_code !== undefined
+                ? Number(row.provider_status_code)
+                : undefined,
+            providerErrorCode: row.provider_error_code
+              ? String(row.provider_error_code)
+              : undefined,
             idempotencyKey: String(row.idempotency_key || row.id),
             createdAt: String(row.created_at || new Date().toISOString()),
             updatedAt: String(row.updated_at || new Date().toISOString()),
@@ -5309,6 +5322,21 @@ export const StorageService = {
         } catch {
           // não bloqueia alteração de status no banco caso Edge Function não esteja publicada
         }
+
+        if (newStatus === 'cancelled') {
+          try {
+            await supabase.functions.invoke('whatsapp-automation-scheduler', {
+              body: {
+                action: 'cancel_superseded',
+                organizationId: orgId,
+                appointmentId,
+                reason: notes || 'Consulta cancelada na agenda.',
+              },
+            });
+          } catch {
+            // best-effort: o agendador também revalida o status antes de disparar
+          }
+        }
       }
 
       return { success: true, ...(googleWarning ? { googleWarning } : {}) };
@@ -5837,14 +5865,22 @@ export const StorageService = {
             ? `+${cleanPhone}`
             : `+55${cleanPhone}`;
 
+        const orgTz = org.timezone || 'America/Sao_Paulo';
+        const startDtForFmt = new Date(input.startTime);
         const dateYmd =
           input.dateYmd ||
-          `${new Date(input.startTime).getFullYear()}-${String(new Date(input.startTime).getMonth() + 1).padStart(2, '0')}-${String(new Date(input.startTime).getDate()).padStart(2, '0')}`;
+          new Intl.DateTimeFormat('en-CA', {
+            timeZone: orgTz,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+          }).format(startDtForFmt);
         const horaFmt =
           input.horaFormatada ||
-          new Date(input.startTime).toLocaleTimeString('pt-BR', {
+          startDtForFmt.toLocaleTimeString('pt-BR', {
             hour: '2-digit',
             minute: '2-digit',
+            timeZone: orgTz,
           });
 
         try {
@@ -5885,7 +5921,7 @@ export const StorageService = {
 
         if (appointmentObj.patientPhone) {
           const startDt = new Date(input.startTime);
-          const formattedDate = startDt.toLocaleDateString('pt-BR');
+          const formattedDate = startDt.toLocaleDateString('pt-BR', { timeZone: orgTz });
           const branchLabel = targetBranch
             ? `${targetBranch.name} (${targetBranch.city}/${targetBranch.state})`
             : 'nossa clínica';
