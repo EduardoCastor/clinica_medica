@@ -3875,7 +3875,8 @@ export const StorageService = {
       }
 
       if (data.length === 0) {
-        return { executions: localExecutions, source: 'local' };
+        setStored(STORAGE_KEYS.AUTOMATION_EXECUTIONS, []);
+        return { executions: [], source: 'cloud' };
       }
 
       const triggers = StorageService.getAutomationTriggers();
@@ -5246,7 +5247,13 @@ export const StorageService = {
     appointmentId: string,
     newStatus: AppointmentStatus,
     notes?: string
-  ): Promise<{ success: boolean; error?: string; googleWarning?: string }> => {
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    googleWarning?: string;
+    whatsappWarning?: string;
+    whatsappNotice?: string;
+  }> => {
     const supabase = getSupabase();
     if (!supabase) {
       return { success: false, error: 'Conexão com o Supabase não configurada neste ambiente.' };
@@ -5301,6 +5308,8 @@ export const StorageService = {
       );
 
       let googleWarning: string | undefined;
+      let whatsappWarning: string | undefined;
+      let whatsappNotice: string | undefined;
       const orgId = updatedRow?.organization_id
         ? String(updatedRow.organization_id)
         : StorageService.getOrganization().id;
@@ -5336,10 +5345,90 @@ export const StorageService = {
           } catch {
             // best-effort: o agendador também revalida o status antes de disparar
           }
+        } else if (newStatus === 'completed' && updatedRow?.id) {
+          try {
+            const { data: waData, error: waErr } = await supabase.functions.invoke(
+              'whatsapp-automation-scheduler',
+              {
+                body: {
+                  action: 'enqueue_appointment_event',
+                  organizationId: orgId,
+                  appointmentId,
+                  eventType: 'appointment_completed',
+                },
+              }
+            );
+            if (waErr) {
+              whatsappWarning = `Atendimento concluído, mas não foi possível acionar a automação pós-atendimento no WhatsApp (${waErr.message}).`;
+            } else if (waData && typeof waData === 'object') {
+              const payload = waData as {
+                success?: boolean;
+                sent?: number;
+                queued?: number;
+                failed?: number;
+                duplicatesIgnored?: number;
+                skippedReason?: string;
+                triggerResults?: Array<{
+                  triggerName?: string;
+                  outcome?: string;
+                  scheduledFor?: string;
+                  reason?: string;
+                  errorCode?: string;
+                }>;
+              };
+              const firstProblem = payload.triggerResults?.find(
+                (r) => r.outcome === 'failed' || r.outcome === 'skipped'
+              );
+              const firstQueued = payload.triggerResults?.find((r) => r.outcome === 'queued');
+              if ((payload.failed || 0) > 0) {
+                whatsappWarning = `Atendimento concluído, mas houve falha ao processar o envio pós-atendimento${
+                  firstProblem?.reason ? ` (${firstProblem.reason})` : ''
+                }. Verifique o histórico na Central de WhatsApp.`;
+              } else if ((payload.sent || 0) > 0) {
+                whatsappNotice = `Atendimento concluído e orientação pós-atendimento enviada pelo WhatsApp.`;
+              } else if ((payload.queued || 0) > 0) {
+                const whenText = firstQueued?.scheduledFor
+                  ? new Date(firstQueued.scheduledFor).toLocaleString('pt-BR', {
+                      timeZone: StorageService.getOrganization().timezone || 'America/Sao_Paulo',
+                      day: '2-digit',
+                      month: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : '';
+                whatsappNotice = `Atendimento concluído. Mensagem pós-atendimento programada na fila do WhatsApp${
+                  whenText ? ` para ${whenText}` : ''
+                }.`;
+              } else if (payload.skippedReason === 'INVALID_PHONE') {
+                whatsappWarning =
+                  'Atendimento concluído, mas a orientação pós-atendimento não foi enviada: paciente sem número de WhatsApp válido.';
+              } else if (
+                firstProblem?.errorCode === 'TEMPLATE_INACTIVE_OR_MISSING'
+              ) {
+                whatsappWarning =
+                  'Atendimento concluído, mas o modelo de mensagem pós-atendimento está inativo ou não vinculado ao gatilho.';
+              } else if (
+                payload.skippedReason === 'WHATSAPP_NOT_CONFIGURED' ||
+                payload.skippedReason === 'NO_ACTIVE_TRIGGERS'
+              ) {
+                // Clínicas sem WhatsApp configurado ou sem gatilho ativo não exibem erro alarmante
+              } else if (payload.success === false && payload.skippedReason) {
+                whatsappWarning = `Atendimento concluído, mas a automação pós-atendimento não pôde ser enfileirada (${payload.skippedReason}).`;
+              }
+            }
+          } catch {
+            whatsappWarning =
+              'Atendimento concluído, mas o serviço de automação WhatsApp não respondeu. Verifique a publicação da Edge Function.';
+          }
         }
       }
 
-      return { success: true, ...(googleWarning ? { googleWarning } : {}) };
+      return {
+        success: true,
+        ...(googleWarning ? { googleWarning } : {}),
+        ...(whatsappWarning ? { whatsappWarning } : {}),
+        ...(whatsappNotice ? { whatsappNotice } : {}),
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { success: false, error: msg };

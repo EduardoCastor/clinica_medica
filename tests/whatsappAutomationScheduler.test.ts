@@ -270,6 +270,61 @@ test('Pós-atendimento multi-etapas respeita janela recente e evita envio retroa
   assert.equal(formatLocalDateBr(res.steps[1].scheduledFor, 'America/Sao_Paulo'), '18/01/2027');
   assert.equal(formatLocalDateBr(res.steps[2].scheduledFor, 'America/Sao_Paulo'), '25/01/2027');
 
+  // Chave de idempotência deve permanecer estável mesmo se updated_at mudar (edição de nota, clique duplo, reabertura)
+  const completedLater = zonedLocalToUtc(2027, 1, 5, 11, 23, 'America/Sao_Paulo');
+  const resLater = planAutomationSteps({
+    trigger: followUp,
+    nowUtc: completedLater,
+    appointmentEventUtc: completedLater,
+  });
+  assert.equal(res.steps[0].sourceEventRef, 'post_care');
+  assert.equal(resLater.steps[0].sourceEventRef, 'post_care');
+  const keyFirst = buildExecutionIdempotencyKey({
+    organizationId: 'org-a',
+    triggerId: followUp.id,
+    appointmentId: 'apt-123',
+    patientId: 'pat-123',
+    patientPhone: '5522999089122',
+    stepNumber: 1,
+    sourceEventRef: res.steps[0].sourceEventRef,
+  });
+  const keySecond = buildExecutionIdempotencyKey({
+    organizationId: 'org-a',
+    triggerId: followUp.id,
+    appointmentId: 'apt-123',
+    patientId: 'pat-123',
+    patientPhone: '5522999089122',
+    stepNumber: 1,
+    sourceEventRef: resLater.steps[0].sourceEventRef,
+  });
+  assert.equal(keyFirst, keySecond);
+
+  // Orientações Pós-Atendimento imediato (leadTime = 0) dentro da janela permitida
+  const immediatePostCare = makeTrigger({
+    triggerCode: 'post_care',
+    category: 'post_care',
+    eventType: 'appointment_completed',
+    totalSends: 1,
+    intervalValue: 0,
+    intervalUnit: 'hours',
+    maxDurationDays: 1,
+    scheduleMode: 'relative',
+    leadTimeValue: 0,
+    leadTimeUnit: 'hours',
+    allowedDays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    windowStart: '08:00',
+    windowEnd: '20:00',
+  });
+  const midDay = zonedLocalToUtc(2027, 1, 4, 14, 0, 'America/Sao_Paulo');
+  const immRes = planAutomationSteps({
+    trigger: immediatePostCare,
+    nowUtc: midDay,
+    appointmentEventUtc: midDay,
+  });
+  assert.equal(immRes.steps.length, 1);
+  assert.equal(immRes.steps[0].sourceEventRef, 'appointment_completed');
+  assert.equal(immRes.steps[0].scheduledFor.getTime(), midDay.getTime());
+
   // Consulta finalizada há 10 dias -> bloqueada para não disparar em massa ao ativar o scheduler
   const oldCompleted = zonedLocalToUtc(2026, 12, 20, 15, 0, 'America/Sao_Paulo');
   assert.equal(
@@ -386,7 +441,19 @@ test('Migration e Edge Function preservam dados existentes, isolamento multi-ten
   assert.match(edgeFn, /dryRun/);
   assert.match(edgeFn, /nexclin_claim_whatsapp_executions/);
   assert.match(edgeFn, /nexclin_cancel_superseded_appointment_executions/);
+  assert.match(edgeFn, /action === 'enqueue_appointment_event'/);
+  assert.match(edgeFn, /\.eq\('user_id',\s*userData\.user\.id\)/, 'authorizeUserForOrg deve usar coluna user_id de user_profiles');
+  assert.doesNotMatch(edgeFn, /\.eq\('auth_user_id'/);
+  assert.match(edgeFn, /providerFlaggedError/);
+  assert.match(edgeFn, /processClaimedExecution/);
+  assert.match(edgeFn, /eventType === 'appointment_completed' \|\| eventType === 'post_care'/);
   assert.doesNotMatch(edgeFn, /drnewtonmureb|Alternativa/i, 'Código deve ser 100% agnóstico e multi-tenant');
+
+  // storage.ts dispara enqueue_appointment_event após confirmação de conclusão no banco
+  const storageSrc = read('src/services/storage.ts');
+  assert.match(storageSrc, /newStatus === 'completed' && updatedRow\?\.id/);
+  assert.match(storageSrc, /action:\s*'enqueue_appointment_event'/);
+  assert.match(storageSrc, /return \{ executions: \[\], source: 'cloud' \}/);
 
   // megaApiService bloqueia fallback cruzado entre clínicas
   const megaSrc = read('src/services/megaApiService.ts');

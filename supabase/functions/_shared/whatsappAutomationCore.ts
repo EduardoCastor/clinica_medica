@@ -520,8 +520,9 @@ export function planAutomationSteps(params: {
     const leadMins = unitToMinutes(trigger.leadTimeValue, trigger.leadTimeUnit);
     const maxDurationMs =
       trigger.maxDurationDays > 0 ? trigger.maxDurationDays * 24 * 60 * 60 * 1000 : 0;
-    const eventEpochSec = Math.floor(eventUtc.getTime() / 1000);
-    const sourceEventRef = `${trigger.eventType}:${eventEpochSec}`;
+    // Stable per-appointment event reference so note edits, double-clicks, or reopening
+    // and re-closing the same appointment never create duplicate post-event messages.
+    const sourceEventRef = trigger.eventType;
 
     const steps: PlannedTriggerStep[] = [];
     for (let stepNum = 1; stepNum <= totalSends; stepNum++) {

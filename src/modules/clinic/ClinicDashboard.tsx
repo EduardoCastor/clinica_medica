@@ -125,6 +125,10 @@ export const ClinicDashboard: React.FC<ClinicDashboardProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
+  const [whatsappFeedback, setWhatsappFeedback] = useState<{
+    type: 'success' | 'warning';
+    text: string;
+  } | null>(null);
   const [updatingAptId, setUpdatingAptId] = useState<string | null>(null);
   const [openingRecordAptId, setOpeningRecordAptId] = useState<string | null>(null);
   const [settlingTx, setSettlingTx] = useState<FinancialTransaction | null>(null);
@@ -330,12 +334,18 @@ export const ClinicDashboard: React.FC<ClinicDashboardProps> = ({
 
   const handleUpdateStatus = async (id: string, status: AppointmentStatus) => {
     setActionError('');
+    setWhatsappFeedback(null);
     setUpdatingAptId(id);
     const res = await StorageService.updateAppointmentStatusInCloud(id, status);
     setUpdatingAptId(null);
     if (!res.success) {
       setActionError(res.error || 'Não foi possível atualizar o status da consulta.');
       return;
+    }
+    if (res.whatsappWarning) {
+      setWhatsappFeedback({ type: 'warning', text: res.whatsappWarning });
+    } else if (res.whatsappNotice) {
+      setWhatsappFeedback({ type: 'success', text: res.whatsappNotice });
     }
     setAppointments((prev) =>
       prev.map((apt) => (apt.id === id ? { ...apt, status } : apt))
@@ -499,6 +509,25 @@ export const ClinicDashboard: React.FC<ClinicDashboardProps> = ({
           >
             <RefreshCw className="w-3 h-3" />
             <span>Tentar novamente</span>
+          </button>
+        </div>
+      )}
+
+      {whatsappFeedback && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            whatsappFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <span>{whatsappFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setWhatsappFeedback(null)}
+            className="text-[11px] font-bold underline shrink-0"
+          >
+            Fechar
           </button>
         </div>
       )}

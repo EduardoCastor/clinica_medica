@@ -544,8 +544,9 @@ export function planAutomationSteps(params: {
     const leadMins = unitToMinutes(trigger.leadTimeValue, trigger.leadTimeUnit);
     const maxDurationMs =
       trigger.maxDurationDays > 0 ? trigger.maxDurationDays * 24 * 60 * 60 * 1000 : 0;
-    const eventEpochSec = Math.floor(eventUtc.getTime() / 1000);
-    const sourceEventRef = `${trigger.eventType}:${eventEpochSec}`;
+    // Stable per-appointment event reference so note edits, double-clicks, or reopening
+    // and re-closing the same appointment never create duplicate post-event messages.
+    const sourceEventRef = trigger.eventType;
 
     const steps: PlannedTriggerStep[] = [];
     for (let stepNum = 1; stepNum <= totalSends; stepNum++) {
@@ -948,7 +949,7 @@ async function authorizeUserForOrg(
   const { data: profile } = await admin
     .from('user_profiles')
     .select('id, organization_id, is_active')
-    .eq('auth_user_id', userData.user.id)
+    .eq('user_id', userData.user.id)
     .eq('organization_id', targetOrgId)
     .eq('is_active', true)
     .limit(1)
@@ -1355,20 +1356,36 @@ async function sendViaMegaApiServer(params: {
       }
 
       const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!response.ok) {
-        const providerMsg = String(data.message || data.error || `HTTP ${response.status}`);
+      const providerFlaggedError =
+        data.error === true ||
+        data.success === false ||
+        String(data.status || '').trim().toLowerCase() === 'error';
+
+      if (!response.ok || providerFlaggedError) {
+        const providerMsg = String(
+          data.message || data.error || data.reason || `HTTP ${response.status}`
+        );
         return {
           ok: false,
           statusCode: response.status,
-          errorCode: response.status === 401 || response.status === 403 ? 'AUTH_FAILED' : `HTTP_${response.status}`,
+          errorCode:
+            response.status === 401 || response.status === 403
+              ? 'AUTH_FAILED'
+              : providerFlaggedError && response.ok
+                ? 'PROVIDER_REJECTED'
+                : `HTTP_${response.status}`,
           error: redactSensitiveText(providerMsg, [clinic.token, clinic.instanceKey]),
         };
       }
 
+      const messageDataObj = data.messageData as { key?: { id?: string } } | undefined;
+      const responseObj = data.response as { key?: { id?: string } } | undefined;
       const extId =
         (data.id as string | undefined) ||
         (data.messageId as string | undefined) ||
         ((data.key as { id?: string } | undefined)?.id) ||
+        messageDataObj?.key?.id ||
+        responseObj?.key?.id ||
         undefined;
 
       return {
@@ -1395,6 +1412,383 @@ async function sendViaMegaApiServer(params: {
     statusCode: lastStatus || 404,
     errorCode: 'ENDPOINT_NOT_FOUND',
     error: redactSensitiveText(lastError, [clinic.token, clinic.instanceKey]),
+  };
+}
+
+type SingleExecutionOutcome =
+  | 'sent'
+  | 'failed'
+  | 'retried'
+  | 'skipped'
+  | 'cancelled'
+  | 'deferred';
+
+interface SingleExecutionResult {
+  outcome: SingleExecutionOutcome;
+  statusCode?: number;
+  errorCode?: string;
+  errorMessage?: string;
+  externalMessageId?: string;
+}
+
+async function processClaimedExecution(params: {
+  admin: SupabaseClient;
+  row: Record<string, unknown>;
+  clinicCache: Map<string, ClinicCreds>;
+  nowUtc: Date;
+}): Promise<SingleExecutionResult> {
+  const { admin, row, clinicCache, nowUtc } = params;
+
+  const finalizeRow = async (
+    executionId: string,
+    patch: Record<string, unknown>
+  ): Promise<void> => {
+    await admin
+      .from('whatsapp_automation_executions')
+      .update({
+        ...patch,
+        locked_at: null,
+        locked_by: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', executionId);
+  };
+
+  const execId = String(row.execution_id);
+  const orgId = String(row.organization_id);
+  const triggerTz = resolveSafeTimezone(
+    row.trigger_timezone ? String(row.trigger_timezone) : 'America/Sao_Paulo'
+  );
+  const smartRules =
+    row.trigger_smart_rules && typeof row.trigger_smart_rules === 'object'
+      ? (row.trigger_smart_rules as Record<string, unknown>)
+      : {};
+  const attemptCount = Number(row.attempt_count || 1);
+  const maxAttempts = Number(row.max_attempts || 3);
+
+  // Strictly load credentials ONLY for this execution's organization_id
+  let clinic = clinicCache.get(orgId);
+  if (!clinic) {
+    const { data: clinicRow } = await admin
+      .from('clinics')
+      .select('id, trade_name, phone, whatsapp, megaapi_instance_url, megaapi_instance_key, megaapi_token')
+      .eq('organization_id', orgId)
+      .limit(1)
+      .maybeSingle();
+    const parsed = parseClinicCreds((clinicRow as Record<string, unknown> | null) || null);
+    if (parsed) {
+      clinicCache.set(orgId, parsed);
+      clinic = parsed;
+    }
+  }
+
+  if (!clinic || !clinic.configured) {
+    const errorMessage = 'Credenciais MegaAPI não configuradas para esta clínica.';
+    await finalizeRow(execId, {
+      status: 'skipped',
+      provider_error_code: 'WHATSAPP_NOT_CONFIGURED',
+      error_message: errorMessage,
+    });
+    return { outcome: 'skipped', errorCode: 'WHATSAPP_NOT_CONFIGURED', errorMessage };
+  }
+
+  // Re-verify patient is still active and belongs to the exact same tenant
+  const patientId = row.patient_id ? String(row.patient_id) : null;
+  if (patientId) {
+    const { data: patRow } = await admin
+      .from('patients')
+      .select('id, full_name, phone, whatsapp, is_active')
+      .eq('id', patientId)
+      .eq('organization_id', orgId)
+      .maybeSingle();
+    if (!patRow || patRow.is_active === false) {
+      const errorMessage = 'Paciente inativo ou removido antes do disparo.';
+      await finalizeRow(execId, {
+        status: 'cancelled',
+        provider_error_code: 'PATIENT_INACTIVE_OR_MISSING',
+        error_message: errorMessage,
+      });
+      return { outcome: 'cancelled', errorCode: 'PATIENT_INACTIVE_OR_MISSING', errorMessage };
+    }
+  }
+
+  // Re-verify appointment status & branch context if linked
+  const appointmentId = row.appointment_id ? String(row.appointment_id) : null;
+  let appointmentData: Record<string, unknown> | null = null;
+  let professionalName = '';
+  let serviceName = '';
+
+  if (appointmentId) {
+    const { data: aptRow } = await admin
+      .from('appointments')
+      .select(
+        'id, start_time, end_time, status, branch_id, service_name_snapshot, professionals(full_name)'
+      )
+      .eq('id', appointmentId)
+      .eq('organization_id', orgId)
+      .maybeSingle();
+    if (!aptRow) {
+      const errorMessage = 'Agendamento não encontrado antes do disparo.';
+      await finalizeRow(execId, {
+        status: 'cancelled',
+        provider_error_code: 'APPOINTMENT_NOT_FOUND',
+        error_message: errorMessage,
+      });
+      return { outcome: 'cancelled', errorCode: 'APPOINTMENT_NOT_FOUND', errorMessage };
+    }
+    appointmentData = aptRow as Record<string, unknown>;
+    const profObj = appointmentData.professionals as { full_name?: string } | null;
+    professionalName = String(profObj?.full_name || '');
+    serviceName = String(appointmentData.service_name_snapshot || 'Consulta');
+
+    const aptStatus = String(appointmentData.status || '');
+    const eventType = String(row.event_type || row.trigger_event_type || '');
+
+    if (
+      (smartRules.stopOnAppointmentCancel !== false &&
+        aptStatus === 'cancelled' &&
+        eventType !== 'appointment_cancelled') ||
+      (eventType === 'appointment_upcoming' && !['scheduled', 'confirmed'].includes(aptStatus)) ||
+      (eventType === 'appointment_soon' && !['scheduled', 'confirmed'].includes(aptStatus)) ||
+      ((eventType === 'appointment_completed' || eventType === 'post_care') &&
+        aptStatus !== 'completed')
+    ) {
+      const errorMessage = `Envio cancelado porque o status atual da consulta é "${aptStatus}".`;
+      await finalizeRow(execId, {
+        status: 'cancelled',
+        provider_error_code: 'APPOINTMENT_STATUS_CHANGED',
+        error_message: errorMessage,
+      });
+      return { outcome: 'cancelled', errorCode: 'APPOINTMENT_STATUS_CHANGED', errorMessage };
+    }
+
+    if (smartRules.stopOnAppointmentConfirm === true && aptStatus === 'confirmed') {
+      const errorMessage = 'Consulta já confirmada pelo paciente.';
+      await finalizeRow(execId, {
+        status: 'skipped',
+        provider_error_code: 'ALREADY_CONFIRMED',
+        error_message: errorMessage,
+      });
+      return { outcome: 'skipped', errorCode: 'ALREADY_CONFIRMED', errorMessage };
+    }
+
+    // Skip reminders if appointment already started
+    if (eventType === 'appointment_upcoming' || eventType === 'appointment_soon') {
+      const startDt = new Date(String(appointmentData.start_time));
+      if (!Number.isNaN(startDt.getTime()) && startDt.getTime() <= nowUtc.getTime()) {
+        const errorMessage = 'Horário da consulta já passou.';
+        await finalizeRow(execId, {
+          status: 'skipped',
+          provider_error_code: 'APPOINTMENT_ALREADY_STARTED',
+          error_message: errorMessage,
+        });
+        return { outcome: 'skipped', errorCode: 'APPOINTMENT_ALREADY_STARTED', errorMessage };
+      }
+    }
+  }
+
+  // Per-patient anti-spam throttling (minimum interval & daily cap)
+  const phoneCheck = normalizeBrazilianWhatsAppPhone(String(row.patient_phone || ''));
+  if (!phoneCheck.valid) {
+    const errorMessage = phoneCheck.reason || 'Número de WhatsApp inválido.';
+    await finalizeRow(execId, {
+      status: 'failed',
+      provider_error_code: 'INVALID_PHONE',
+      error_message: errorMessage,
+    });
+    return { outcome: 'failed', errorCode: 'INVALID_PHONE', errorMessage };
+  }
+
+  const dailyLimit = Number(smartRules.dailyLimitPerPatient ?? 0);
+  const minIntervalMins = Number(smartRules.minIntervalMinutesPerPatient ?? 0);
+  if (patientId && (dailyLimit > 0 || minIntervalMins > 0)) {
+    const lookback24h = new Date(nowUtc.getTime() - 24 * 60 * 60 * 1000).toISOString();
+    const { data: recentSent } = await admin
+      .from('whatsapp_automation_executions')
+      .select('executed_at')
+      .eq('organization_id', orgId)
+      .eq('patient_id', patientId)
+      .in('status', ['sent', 'delivered'])
+      .gte('executed_at', lookback24h)
+      .order('executed_at', { ascending: false })
+      .limit(10);
+
+    const sentList = (recentSent || []) as Array<{ executed_at?: string }>;
+    if (dailyLimit > 0 && sentList.length >= dailyLimit) {
+      const errorMessage = `Limite diário de ${dailyLimit} envio(s) automáticos atingido para este paciente.`;
+      await finalizeRow(execId, {
+        status: 'skipped',
+        provider_error_code: 'DAILY_PATIENT_LIMIT',
+        error_message: errorMessage,
+      });
+      return { outcome: 'skipped', errorCode: 'DAILY_PATIENT_LIMIT', errorMessage };
+    }
+    if (minIntervalMins > 0 && sentList[0]?.executed_at) {
+      const lastMs = Date.parse(sentList[0].executed_at);
+      const minWaitMs = minIntervalMins * 60 * 1000;
+      if (!Number.isNaN(lastMs) && nowUtc.getTime() - lastMs < minWaitMs) {
+        const deferUntil = new Date(lastMs + minWaitMs).toISOString();
+        const errorMessage = 'Adiado para respeitar intervalo mínimo entre mensagens ao paciente.';
+        await finalizeRow(execId, {
+          status: 'pending',
+          attempt_count: Math.max(0, attemptCount - 1),
+          next_attempt_at: deferUntil,
+          provider_error_code: 'THROTTLED_DEFERRED',
+          error_message: errorMessage,
+        });
+        return { outcome: 'deferred', errorCode: 'THROTTLED_DEFERRED', errorMessage };
+      }
+    }
+  }
+
+  // Load template strictly from this organization
+  let templateContent = row.rendered_message ? String(row.rendered_message) : '';
+  if (!templateContent) {
+    const tplId = row.trigger_template_id ? String(row.trigger_template_id) : '';
+    const tplCat = row.trigger_template_category ? String(row.trigger_template_category) : '';
+    let tplRow: Record<string, unknown> | null = null;
+    if (tplId) {
+      const { data } = await admin
+        .from('message_templates')
+        .select('content, is_active')
+        .eq('organization_id', orgId)
+        .eq('id', tplId)
+        .maybeSingle();
+      tplRow = data as Record<string, unknown> | null;
+    }
+    if ((!tplRow || tplRow.is_active === false) && tplCat) {
+      const { data } = await admin
+        .from('message_templates')
+        .select('content, is_active')
+        .eq('organization_id', orgId)
+        .eq('category', tplCat)
+        .eq('is_active', true)
+        .limit(1)
+        .maybeSingle();
+      tplRow = data as Record<string, unknown> | null;
+    }
+    if (!tplRow || tplRow.is_active === false || !String(tplRow.content || '').trim()) {
+      const errorMessage = 'Modelo de mensagem inativo ou ausente para este gatilho.';
+      await finalizeRow(execId, {
+        status: 'skipped',
+        provider_error_code: 'TEMPLATE_INACTIVE_OR_MISSING',
+        error_message: errorMessage,
+      });
+      return { outcome: 'skipped', errorCode: 'TEMPLATE_INACTIVE_OR_MISSING', errorMessage };
+    }
+    templateContent = String(tplRow.content);
+  }
+
+  // Load branch strictly from this organization
+  let branchRow: Record<string, unknown> | null = null;
+  const branchId = (appointmentData?.branch_id || row.branch_id)
+    ? String(appointmentData?.branch_id || row.branch_id)
+    : null;
+  if (branchId) {
+    const { data } = await admin
+      .from('branches')
+      .select('name, street, number, neighborhood, city, state, phone')
+      .eq('id', branchId)
+      .eq('organization_id', orgId)
+      .maybeSingle();
+    branchRow = data as Record<string, unknown> | null;
+  }
+
+  const startDt = appointmentData?.start_time
+    ? new Date(String(appointmentData.start_time))
+    : null;
+  const renderedMessage = row.rendered_message
+    ? String(row.rendered_message)
+    : renderWhatsAppTemplate(templateContent, {
+        nome_paciente: String(row.patient_name || 'Paciente'),
+        nome_clinica: clinic.tradeName,
+        nome_profissional: professionalName || 'Equipe Clínica',
+        data_consulta: startDt && !Number.isNaN(startDt.getTime()) ? formatLocalDateBr(startDt, triggerTz) : '',
+        horario_consulta: startDt && !Number.isNaN(startDt.getTime()) ? formatLocalTimeBr(startDt, triggerTz) : '',
+        nome_filial: branchRow ? String(branchRow.name || '') : '',
+        endereco_filial: buildBranchAddress(branchRow),
+        telefone_clinica: String(branchRow?.phone || clinic.phone || ''),
+        servico: serviceName,
+      });
+
+  // Dispatch through the clinic's OWN MegaAPI credentials
+  const sendRes = await sendViaMegaApiServer({
+    clinic,
+    cleanPhone: phoneCheck.digits,
+    message: renderedMessage,
+  });
+
+  if (sendRes.ok) {
+    const executedAtIso = new Date().toISOString();
+    await finalizeRow(execId, {
+      status: 'sent',
+      executed_at: executedAtIso,
+      rendered_message: renderedMessage,
+      external_message_id: sendRes.externalMessageId || null,
+      provider_status_code: sendRes.statusCode || 200,
+      provider_error_code: null,
+      error_message: null,
+      next_attempt_at: null,
+    });
+
+    // Record outbound audit history in public.messages (strictly tenant-scoped)
+    await admin.from('messages').insert({
+      organization_id: orgId,
+      branch_id: branchId,
+      patient_id: patientId,
+      appointment_id: appointmentId,
+      channel: 'whatsapp',
+      recipient_phone: phoneCheck.digits,
+      direction: 'outbound',
+      content: renderedMessage,
+      status: 'sent',
+      sent_at: executedAtIso,
+    });
+
+    return {
+      outcome: 'sent',
+      statusCode: sendRes.statusCode || 200,
+      externalMessageId: sendRes.externalMessageId,
+    };
+  }
+
+  const retryAllowed =
+    smartRules.retryOnFailure !== false &&
+    isRetryableProviderStatus(sendRes.statusCode) &&
+    attemptCount < maxAttempts;
+
+  if (retryAllowed) {
+    const backoffMins = computeRetryBackoffMinutes(attemptCount);
+    const nextAttempt = new Date(Date.now() + backoffMins * 60 * 1000).toISOString();
+    await finalizeRow(execId, {
+      status: 'pending',
+      rendered_message: renderedMessage,
+      next_attempt_at: nextAttempt,
+      provider_status_code: sendRes.statusCode || null,
+      provider_error_code: sendRes.errorCode || 'PROVIDER_ERROR',
+      error_message: sendRes.error || 'Falha temporária ao enviar mensagem.',
+    });
+    return {
+      outcome: 'retried',
+      statusCode: sendRes.statusCode,
+      errorCode: sendRes.errorCode || 'PROVIDER_ERROR',
+      errorMessage: sendRes.error || 'Falha temporária ao enviar mensagem.',
+    };
+  }
+
+  await finalizeRow(execId, {
+    status: 'failed',
+    rendered_message: renderedMessage,
+    next_attempt_at: null,
+    provider_status_code: sendRes.statusCode || null,
+    provider_error_code: sendRes.errorCode || 'PROVIDER_ERROR',
+    error_message: sendRes.error || 'Falha definitiva ao enviar mensagem.',
+  });
+  return {
+    outcome: 'failed',
+    statusCode: sendRes.statusCode,
+    errorCode: sendRes.errorCode || 'PROVIDER_ERROR',
+    errorMessage: sendRes.error || 'Falha definitiva ao enviar mensagem.',
   };
 }
 
@@ -1433,345 +1827,443 @@ async function dispatchClaimedQueue(params: {
 
   summary.claimed = claimedRows.length;
 
-  const finalizeRow = async (
-    executionId: string,
-    patch: Record<string, unknown>
-  ): Promise<void> => {
-    await admin
-      .from('whatsapp_automation_executions')
-      .update({
-        ...patch,
-        locked_at: null,
-        locked_by: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', executionId);
+  for (const row of claimedRows as Array<Record<string, unknown>>) {
+    const res = await processClaimedExecution({ admin, row, clinicCache, nowUtc });
+    summary[res.outcome] += 1;
+  }
+
+  return summary;
+}
+
+interface AppointmentEventTriggerResult {
+  triggerId: string;
+  triggerName: string;
+  eventType: string;
+  outcome: 'sent' | 'queued' | 'duplicate_ignored' | 'skipped' | 'retried' | 'failed';
+  scheduledFor?: string;
+  reason?: string;
+  errorCode?: string;
+  providerStatusCode?: number;
+  attemptCount?: number;
+}
+
+async function enqueueAppointmentEvent(params: {
+  admin: SupabaseClient;
+  organizationId: string;
+  appointmentId: string;
+  eventType: 'appointment_completed' | 'appointment_cancelled' | 'appointment_no_show';
+  workerId: string;
+  nowUtc: Date;
+}): Promise<{
+  success: boolean;
+  organizationId: string;
+  appointmentId: string;
+  eventType: string;
+  whatsappConfigured: boolean;
+  enqueued: number;
+  sent: number;
+  queued: number;
+  duplicatesIgnored: number;
+  failed: number;
+  skipped: number;
+  skippedReason?: string;
+  triggerResults: AppointmentEventTriggerResult[];
+}> {
+  const { admin, organizationId, appointmentId, eventType, workerId, nowUtc } = params;
+
+  const baseResult = {
+    success: true,
+    organizationId,
+    appointmentId,
+    eventType,
+    whatsappConfigured: false,
+    enqueued: 0,
+    sent: 0,
+    queued: 0,
+    duplicatesIgnored: 0,
+    failed: 0,
+    skipped: 0,
+    triggerResults: [] as AppointmentEventTriggerResult[],
   };
 
-  for (const row of claimedRows as Array<Record<string, unknown>>) {
-    const execId = String(row.execution_id);
-    const orgId = String(row.organization_id);
-    const triggerTz = resolveSafeTimezone(
-      row.trigger_timezone ? String(row.trigger_timezone) : 'America/Sao_Paulo'
-    );
-    const smartRules =
-      row.trigger_smart_rules && typeof row.trigger_smart_rules === 'object'
-        ? (row.trigger_smart_rules as Record<string, unknown>)
-        : {};
-    const attemptCount = Number(row.attempt_count || 1);
-    const maxAttempts = Number(row.max_attempts || 3);
+  // 1. Confirm clinic credentials strictly scoped to this organization
+  const { data: clinicRow } = await admin
+    .from('clinics')
+    .select('id, trade_name, phone, whatsapp, megaapi_instance_url, megaapi_instance_key, megaapi_token')
+    .eq('organization_id', organizationId)
+    .limit(1)
+    .maybeSingle();
+  const clinic = parseClinicCreds((clinicRow as Record<string, unknown> | null) || null);
+  if (!clinic) {
+    return { ...baseResult, skippedReason: 'CLINIC_NOT_FOUND' };
+  }
+  baseResult.whatsappConfigured = clinic.configured;
+  if (!clinic.configured) {
+    return { ...baseResult, skippedReason: 'WHATSAPP_NOT_CONFIGURED' };
+  }
 
-    // Strictly load credentials ONLY for this execution's organization_id
-    let clinic = clinicCache.get(orgId);
-    if (!clinic) {
-      const { data: clinicRow } = await admin
-        .from('clinics')
-        .select('id, trade_name, phone, whatsapp, megaapi_instance_url, megaapi_instance_key, megaapi_token')
-        .eq('organization_id', orgId)
-        .limit(1)
-        .maybeSingle();
-      const parsed = parseClinicCreds((clinicRow as Record<string, unknown> | null) || null);
-      if (parsed) {
-        clinicCache.set(orgId, parsed);
-        clinic = parsed;
-      }
-    }
+  // 2. Re-read persisted appointment + patient strictly scoped to this organization
+  const { data: aptRow, error: aptErr } = await admin
+    .from('appointments')
+    .select(
+      'id, organization_id, branch_id, patient_id, start_time, end_time, status, updated_at, patients!inner(id, full_name, phone, whatsapp, is_active)'
+    )
+    .eq('id', appointmentId)
+    .eq('organization_id', organizationId)
+    .maybeSingle();
 
-    if (!clinic || !clinic.configured) {
-      await finalizeRow(execId, {
-        status: 'skipped',
-        provider_error_code: 'WHATSAPP_NOT_CONFIGURED',
-        error_message: 'Credenciais MegaAPI não configuradas para esta clínica.',
+  if (aptErr || !aptRow) {
+    return {
+      ...baseResult,
+      success: false,
+      skippedReason: 'APPOINTMENT_NOT_FOUND',
+    };
+  }
+
+  const expectedStatus =
+    eventType === 'appointment_completed'
+      ? 'completed'
+      : eventType === 'appointment_cancelled'
+        ? 'cancelled'
+        : 'no_show';
+  if (String(aptRow.status || '') !== expectedStatus) {
+    return {
+      ...baseResult,
+      skippedReason: 'APPOINTMENT_STATUS_MISMATCH',
+    };
+  }
+
+  const patient = aptRow.patients as Record<string, unknown> | null;
+  if (!patient || patient.is_active === false) {
+    return {
+      ...baseResult,
+      skippedReason: 'PATIENT_INACTIVE_OR_MISSING',
+    };
+  }
+
+  const phoneCheck = normalizeBrazilianWhatsAppPhone(
+    String(patient.whatsapp || patient.phone || '')
+  );
+  if (!phoneCheck.valid) {
+    return {
+      ...baseResult,
+      skipped: 1,
+      skippedReason: 'INVALID_PHONE',
+      triggerResults: [
+        {
+          triggerId: '',
+          triggerName: 'Validação de paciente',
+          eventType,
+          outcome: 'skipped',
+          errorCode: 'INVALID_PHONE',
+          reason: phoneCheck.reason || 'Paciente sem número de WhatsApp válido.',
+        },
+      ],
+    };
+  }
+
+  const { data: orgRow } = await admin
+    .from('organizations')
+    .select('timezone')
+    .eq('id', organizationId)
+    .limit(1)
+    .maybeSingle();
+  const orgTimezone = resolveSafeTimezone(orgRow?.timezone ? String(orgRow.timezone) : 'America/Sao_Paulo');
+
+  // 3. Load matching active triggers strictly for this organization
+  const matchingEvents =
+    eventType === 'appointment_completed'
+      ? ['appointment_completed', 'post_care']
+      : [eventType];
+
+  const { data: triggerRows, error: trigErr } = await admin
+    .from('whatsapp_automation_triggers')
+    .select('*')
+    .eq('organization_id', organizationId)
+    .eq('status', 'active')
+    .in('event_type', matchingEvents);
+
+  if (trigErr) {
+    return { ...baseResult, success: false, skippedReason: 'TRIGGER_QUERY_ERROR' };
+  }
+  if (!triggerRows || triggerRows.length === 0) {
+    return { ...baseResult, skippedReason: 'NO_ACTIVE_TRIGGERS' };
+  }
+
+  const { data: tplRows } = await admin
+    .from('message_templates')
+    .select('id, name, category, content, is_active')
+    .eq('organization_id', organizationId);
+  const templates = (tplRows || []) as Array<Record<string, unknown>>;
+
+  const hasActiveTemplate = (trig: CoreAutomationTrigger): boolean => {
+    const byId = trig.templateId
+      ? templates.find((t) => String(t.id) === trig.templateId)
+      : undefined;
+    const byCat = trig.templateCategory
+      ? templates.find((t) => String(t.category) === trig.templateCategory && t.is_active !== false)
+      : undefined;
+    const matched = byId || byCat;
+    return Boolean(matched && matched.is_active !== false && String(matched.content || '').trim());
+  };
+
+  const clinicCache = new Map<string, ClinicCreds>([[organizationId, clinic]]);
+
+  for (const trigRow of triggerRows as Array<Record<string, unknown>>) {
+    const trig = mapTriggerRow(trigRow);
+    if (trig.branchId && String(aptRow.branch_id || '') !== trig.branchId) {
+      baseResult.skipped += 1;
+      baseResult.triggerResults.push({
+        triggerId: trig.id,
+        triggerName: trig.name,
+        eventType: trig.eventType,
+        outcome: 'skipped',
+        errorCode: 'BRANCH_MISMATCH',
+        reason: 'Gatilho restrito a outra filial.',
       });
-      summary.skipped += 1;
       continue;
     }
 
-    // Re-verify patient is still active and belongs to the exact same tenant
-    const patientId = row.patient_id ? String(row.patient_id) : null;
-    if (patientId) {
-      const { data: patRow } = await admin
-        .from('patients')
-        .select('id, full_name, phone, whatsapp, is_active')
-        .eq('id', patientId)
-        .eq('organization_id', orgId)
-        .maybeSingle();
-      if (!patRow || patRow.is_active === false) {
-        await finalizeRow(execId, {
-          status: 'cancelled',
-          provider_error_code: 'PATIENT_INACTIVE_OR_MISSING',
-          error_message: 'Paciente inativo ou removido antes do disparo.',
-        });
-        summary.cancelled += 1;
-        continue;
-      }
-    }
-
-    // Re-verify appointment status & branch context if linked
-    const appointmentId = row.appointment_id ? String(row.appointment_id) : null;
-    let appointmentData: Record<string, unknown> | null = null;
-    let professionalName = '';
-    let serviceName = '';
-
-    if (appointmentId) {
-      const { data: aptRow } = await admin
-        .from('appointments')
-        .select(
-          'id, start_time, end_time, status, branch_id, service_name_snapshot, professionals(full_name)'
-        )
-        .eq('id', appointmentId)
-        .eq('organization_id', orgId)
-        .maybeSingle();
-      if (!aptRow) {
-        await finalizeRow(execId, {
-          status: 'cancelled',
-          provider_error_code: 'APPOINTMENT_NOT_FOUND',
-          error_message: 'Agendamento não encontrado antes do disparo.',
-        });
-        summary.cancelled += 1;
-        continue;
-      }
-      appointmentData = aptRow as Record<string, unknown>;
-      const profObj = appointmentData.professionals as { full_name?: string } | null;
-      professionalName = String(profObj?.full_name || '');
-      serviceName = String(appointmentData.service_name_snapshot || 'Consulta');
-
-      const aptStatus = String(appointmentData.status || '');
-      const eventType = String(row.event_type || row.trigger_event_type || '');
-
-      if (
-        (smartRules.stopOnAppointmentCancel !== false &&
-          aptStatus === 'cancelled' &&
-          eventType !== 'appointment_cancelled') ||
-        (eventType === 'appointment_upcoming' && !['scheduled', 'confirmed'].includes(aptStatus)) ||
-        (eventType === 'appointment_soon' && !['scheduled', 'confirmed'].includes(aptStatus))
-      ) {
-        await finalizeRow(execId, {
-          status: 'cancelled',
-          provider_error_code: 'APPOINTMENT_STATUS_CHANGED',
-          error_message: `Envio cancelado porque o status atual da consulta é "${aptStatus}".`,
-        });
-        summary.cancelled += 1;
-        continue;
-      }
-
-      if (smartRules.stopOnAppointmentConfirm === true && aptStatus === 'confirmed') {
-        await finalizeRow(execId, {
-          status: 'skipped',
-          provider_error_code: 'ALREADY_CONFIRMED',
-          error_message: 'Consulta já confirmada pelo paciente.',
-        });
-        summary.skipped += 1;
-        continue;
-      }
-
-      // Skip reminders if appointment already started
-      if (eventType === 'appointment_upcoming' || eventType === 'appointment_soon') {
-        const startDt = new Date(String(appointmentData.start_time));
-        if (!Number.isNaN(startDt.getTime()) && startDt.getTime() <= nowUtc.getTime()) {
-          await finalizeRow(execId, {
-            status: 'skipped',
-            provider_error_code: 'APPOINTMENT_ALREADY_STARTED',
-            error_message: 'Horário da consulta já passou.',
-          });
-          summary.skipped += 1;
-          continue;
-        }
-      }
-    }
-
-    // Per-patient anti-spam throttling (minimum interval & daily cap)
-    const phoneCheck = normalizeBrazilianWhatsAppPhone(String(row.patient_phone || ''));
-    if (!phoneCheck.valid) {
-      await finalizeRow(execId, {
-        status: 'failed',
-        provider_error_code: 'INVALID_PHONE',
-        error_message: phoneCheck.reason || 'Número de WhatsApp inválido.',
+    if (
+      trig.eventType === 'appointment_cancelled' &&
+      trig.smartRules.skipCancelledAppointments !== false
+    ) {
+      baseResult.skipped += 1;
+      baseResult.triggerResults.push({
+        triggerId: trig.id,
+        triggerName: trig.name,
+        eventType: trig.eventType,
+        outcome: 'skipped',
+        errorCode: 'SKIP_CANCELLED_RULE',
+        reason: 'Regra configurada para ignorar consultas canceladas.',
       });
-      summary.failed += 1;
       continue;
     }
 
-    const dailyLimit = Number(smartRules.dailyLimitPerPatient ?? 0);
-    const minIntervalMins = Number(smartRules.minIntervalMinutesPerPatient ?? 0);
-    if (patientId && (dailyLimit > 0 || minIntervalMins > 0)) {
-      const lookback24h = new Date(nowUtc.getTime() - 24 * 60 * 60 * 1000).toISOString();
-      const { data: recentSent } = await admin
-        .from('whatsapp_automation_executions')
-        .select('executed_at')
-        .eq('organization_id', orgId)
-        .eq('patient_id', patientId)
-        .in('status', ['sent', 'delivered'])
-        .gte('executed_at', lookback24h)
-        .order('executed_at', { ascending: false })
-        .limit(10);
-
-      const sentList = (recentSent || []) as Array<{ executed_at?: string }>;
-      if (dailyLimit > 0 && sentList.length >= dailyLimit) {
-        await finalizeRow(execId, {
-          status: 'skipped',
-          provider_error_code: 'DAILY_PATIENT_LIMIT',
-          error_message: `Limite diário de ${dailyLimit} envio(s) automáticos atingido para este paciente.`,
-        });
-        summary.skipped += 1;
-        continue;
-      }
-      if (minIntervalMins > 0 && sentList[0]?.executed_at) {
-        const lastMs = Date.parse(sentList[0].executed_at);
-        const minWaitMs = minIntervalMins * 60 * 1000;
-        if (!Number.isNaN(lastMs) && nowUtc.getTime() - lastMs < minWaitMs) {
-          const deferUntil = new Date(lastMs + minWaitMs).toISOString();
-          await finalizeRow(execId, {
-            status: 'pending',
-            attempt_count: Math.max(0, attemptCount - 1),
-            next_attempt_at: deferUntil,
-            provider_error_code: 'THROTTLED_DEFERRED',
-            error_message: 'Adiado para respeitar intervalo mínimo entre mensagens ao paciente.',
-          });
-          summary.deferred += 1;
-          continue;
-        }
-      }
+    if (!hasActiveTemplate(trig)) {
+      baseResult.skipped += 1;
+      baseResult.triggerResults.push({
+        triggerId: trig.id,
+        triggerName: trig.name,
+        eventType: trig.eventType,
+        outcome: 'skipped',
+        errorCode: 'TEMPLATE_INACTIVE_OR_MISSING',
+        reason: 'Modelo de mensagem inativo ou ausente para este gatilho.',
+      });
+      continue;
     }
 
-    // Load template strictly from this organization
-    let templateContent = row.rendered_message ? String(row.rendered_message) : '';
-    if (!templateContent) {
-      const tplId = row.trigger_template_id ? String(row.trigger_template_id) : '';
-      const tplCat = row.trigger_template_category ? String(row.trigger_template_category) : '';
-      let tplRow: Record<string, unknown> | null = null;
-      if (tplId) {
-        const { data } = await admin
-          .from('message_templates')
-          .select('content, is_active')
-          .eq('organization_id', orgId)
-          .eq('id', tplId)
-          .maybeSingle();
-        tplRow = data as Record<string, unknown> | null;
-      }
-      if ((!tplRow || tplRow.is_active === false) && tplCat) {
-        const { data } = await admin
-          .from('message_templates')
-          .select('content, is_active')
-          .eq('organization_id', orgId)
-          .eq('category', tplCat)
-          .eq('is_active', true)
-          .limit(1)
-          .maybeSingle();
-        tplRow = data as Record<string, unknown> | null;
-      }
-      if (!tplRow || tplRow.is_active === false || !String(tplRow.content || '').trim()) {
-        await finalizeRow(execId, {
-          status: 'skipped',
-          provider_error_code: 'TEMPLATE_INACTIVE_OR_MISSING',
-          error_message: 'Modelo de mensagem inativo ou ausente para este gatilho.',
-        });
-        summary.skipped += 1;
-        continue;
-      }
-      templateContent = String(tplRow.content);
-    }
-
-    // Load branch strictly from this organization
-    let branchRow: Record<string, unknown> | null = null;
-    const branchId = (appointmentData?.branch_id || row.branch_id)
-      ? String(appointmentData?.branch_id || row.branch_id)
-      : null;
-    if (branchId) {
-      const { data } = await admin
-        .from('branches')
-        .select('name, street, number, neighborhood, city, state, phone')
-        .eq('id', branchId)
-        .eq('organization_id', orgId)
-        .maybeSingle();
-      branchRow = data as Record<string, unknown> | null;
-    }
-
-    const startDt = appointmentData?.start_time
-      ? new Date(String(appointmentData.start_time))
-      : null;
-    const renderedMessage = row.rendered_message
-      ? String(row.rendered_message)
-      : renderWhatsAppTemplate(templateContent, {
-          nome_paciente: String(row.patient_name || 'Paciente'),
-          nome_clinica: clinic.tradeName,
-          nome_profissional: professionalName || 'Equipe Clínica',
-          data_consulta: startDt && !Number.isNaN(startDt.getTime()) ? formatLocalDateBr(startDt, triggerTz) : '',
-          horario_consulta: startDt && !Number.isNaN(startDt.getTime()) ? formatLocalTimeBr(startDt, triggerTz) : '',
-          nome_filial: branchRow ? String(branchRow.name || '') : '',
-          endereco_filial: buildBranchAddress(branchRow),
-          telefone_clinica: String(branchRow?.phone || clinic.phone || ''),
-          servico: serviceName,
-        });
-
-    // Dispatch through the clinic's OWN MegaAPI credentials
-    const sendRes = await sendViaMegaApiServer({
-      clinic,
-      cleanPhone: phoneCheck.digits,
-      message: renderedMessage,
+    const planned = planAutomationSteps({
+      trigger: trig,
+      nowUtc,
+      orgTimezone,
+      appointmentEventUtc: nowUtc,
+      maxOverdueMinutes: 360,
+      maxEventAgeHours: 72,
     });
 
-    if (sendRes.ok) {
-      const executedAtIso = new Date().toISOString();
-      await finalizeRow(execId, {
-        status: 'sent',
-        executed_at: executedAtIso,
-        rendered_message: renderedMessage,
-        external_message_id: sendRes.externalMessageId || null,
-        provider_status_code: sendRes.statusCode || 200,
-        provider_error_code: null,
-        error_message: null,
-        next_attempt_at: null,
+    if (planned.steps.length === 0) {
+      baseResult.skipped += 1;
+      baseResult.triggerResults.push({
+        triggerId: trig.id,
+        triggerName: trig.name,
+        eventType: trig.eventType,
+        outcome: 'skipped',
+        errorCode: 'NO_ELIGIBLE_STEP',
+        reason: planned.skippedReason || 'Nenhuma etapa elegível dentro da janela configurada.',
+      });
+      continue;
+    }
+
+    for (const step of planned.steps) {
+      const idempotencyKey = buildExecutionIdempotencyKey({
+        organizationId,
+        triggerId: trig.id,
+        appointmentId: String(aptRow.id),
+        patientId: String(patient.id),
+        patientPhone: phoneCheck.digits,
+        stepNumber: step.stepNumber,
+        sourceEventRef: step.sourceEventRef,
       });
 
-      // Record outbound audit history in public.messages (strictly tenant-scoped)
-      await admin.from('messages').insert({
-        organization_id: orgId,
-        branch_id: branchId,
-        patient_id: patientId,
-        appointment_id: appointmentId,
-        channel: 'whatsapp',
-        recipient_phone: phoneCheck.digits,
-        direction: 'outbound',
-        content: renderedMessage,
-        status: 'sent',
-        sent_at: executedAtIso,
-      });
+      const insertPayload = {
+        organization_id: organizationId,
+        branch_id: aptRow.branch_id ? String(aptRow.branch_id) : null,
+        trigger_id: trig.id,
+        patient_id: String(patient.id),
+        appointment_id: String(aptRow.id),
+        patient_name: String(patient.full_name || 'Paciente'),
+        patient_phone: phoneCheck.digits,
+        step_number: step.stepNumber,
+        scheduled_for: step.scheduledFor.toISOString(),
+        status: 'pending',
+        attempt_count: 0,
+        max_attempts: Math.min(Math.max(Number(trig.smartRules.maxRetries) || 3, 1), 10),
+        idempotency_key: idempotencyKey,
+        event_type: trig.eventType,
+        source_event_ref: step.sourceEventRef,
+      };
 
-      summary.sent += 1;
-    } else {
-      const retryAllowed =
-        smartRules.retryOnFailure !== false &&
-        isRetryableProviderStatus(sendRes.statusCode) &&
-        attemptCount < maxAttempts;
+      const { data: insertedRows, error: insertErr } = await admin
+        .from('whatsapp_automation_executions')
+        .upsert([insertPayload], { onConflict: 'idempotency_key', ignoreDuplicates: true })
+        .select('id, status, scheduled_for, attempt_count, max_attempts');
 
-      if (retryAllowed) {
-        const backoffMins = computeRetryBackoffMinutes(attemptCount);
-        const nextAttempt = new Date(Date.now() + backoffMins * 60 * 1000).toISOString();
-        await finalizeRow(execId, {
-          status: 'pending',
-          rendered_message: renderedMessage,
-          next_attempt_at: nextAttempt,
-          provider_status_code: sendRes.statusCode || null,
-          provider_error_code: sendRes.errorCode || 'PROVIDER_ERROR',
-          error_message: sendRes.error || 'Falha temporária ao enviar mensagem.',
+      if (insertErr) {
+        baseResult.failed += 1;
+        baseResult.triggerResults.push({
+          triggerId: trig.id,
+          triggerName: trig.name,
+          eventType: trig.eventType,
+          outcome: 'failed',
+          errorCode: 'ENQUEUE_ERROR',
+          reason: 'Falha ao gravar tarefa na fila de automações.',
         });
-        summary.retried += 1;
+        continue;
+      }
+
+      const inserted = Array.isArray(insertedRows) ? insertedRows[0] : null;
+      if (!inserted) {
+        baseResult.duplicatesIgnored += 1;
+        baseResult.triggerResults.push({
+          triggerId: trig.id,
+          triggerName: trig.name,
+          eventType: trig.eventType,
+          outcome: 'duplicate_ignored',
+          scheduledFor: step.scheduledFor.toISOString(),
+          reason: 'Mensagem já registrada anteriormente para este atendimento (idempotência).',
+        });
+        continue;
+      }
+
+      baseResult.enqueued += 1;
+      const isDueNow = step.scheduledFor.getTime() <= nowUtc.getTime() + 60_000;
+      if (!isDueNow) {
+        baseResult.queued += 1;
+        baseResult.triggerResults.push({
+          triggerId: trig.id,
+          triggerName: trig.name,
+          eventType: trig.eventType,
+          outcome: 'queued',
+          scheduledFor: step.scheduledFor.toISOString(),
+          reason: 'Programada para o horário configurado no gatilho.',
+        });
+        continue;
+      }
+
+      // Atomically claim ONLY this newly created execution row (zero side effects on other rows)
+      const { data: claimedRow } = await admin
+        .from('whatsapp_automation_executions')
+        .update({
+          status: 'processing',
+          locked_at: new Date().toISOString(),
+          locked_by: workerId,
+          last_attempt_at: new Date().toISOString(),
+          attempt_count: Number(inserted.attempt_count || 0) + 1,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', String(inserted.id))
+        .eq('organization_id', organizationId)
+        .eq('status', 'pending')
+        .select('id, organization_id, branch_id, trigger_id, patient_id, appointment_id, patient_name, patient_phone, step_number, scheduled_for, attempt_count, max_attempts, idempotency_key, event_type, source_event_ref, rendered_message')
+        .maybeSingle();
+
+      if (!claimedRow) {
+        baseResult.queued += 1;
+        baseResult.triggerResults.push({
+          triggerId: trig.id,
+          triggerName: trig.name,
+          eventType: trig.eventType,
+          outcome: 'queued',
+          scheduledFor: step.scheduledFor.toISOString(),
+          reason: 'Já reivindicada pelo processador em segundo plano.',
+        });
+        continue;
+      }
+
+      const sendOutcome = await processClaimedExecution({
+        admin,
+        row: {
+          execution_id: claimedRow.id,
+          organization_id: claimedRow.organization_id,
+          branch_id: claimedRow.branch_id,
+          trigger_id: claimedRow.trigger_id,
+          patient_id: claimedRow.patient_id,
+          appointment_id: claimedRow.appointment_id,
+          patient_name: claimedRow.patient_name,
+          patient_phone: claimedRow.patient_phone,
+          step_number: claimedRow.step_number,
+          scheduled_for: claimedRow.scheduled_for,
+          attempt_count: claimedRow.attempt_count,
+          max_attempts: claimedRow.max_attempts,
+          idempotency_key: claimedRow.idempotency_key,
+          event_type: claimedRow.event_type,
+          source_event_ref: claimedRow.source_event_ref,
+          rendered_message: claimedRow.rendered_message,
+          trigger_timezone: trig.timezone,
+          trigger_smart_rules: trig.smartRules,
+          trigger_template_id: trig.templateId,
+          trigger_template_category: trig.templateCategory,
+          trigger_event_type: trig.eventType,
+        },
+        clinicCache,
+        nowUtc,
+      });
+
+      if (sendOutcome.outcome === 'sent') {
+        baseResult.sent += 1;
+        baseResult.triggerResults.push({
+          triggerId: trig.id,
+          triggerName: trig.name,
+          eventType: trig.eventType,
+          outcome: 'sent',
+          scheduledFor: step.scheduledFor.toISOString(),
+          providerStatusCode: sendOutcome.statusCode,
+          attemptCount: Number(claimedRow.attempt_count || 1),
+        });
+      } else if (sendOutcome.outcome === 'retried' || sendOutcome.outcome === 'deferred') {
+        baseResult.queued += 1;
+        baseResult.triggerResults.push({
+          triggerId: trig.id,
+          triggerName: trig.name,
+          eventType: trig.eventType,
+          outcome: sendOutcome.outcome === 'retried' ? 'retried' : 'queued',
+          scheduledFor: step.scheduledFor.toISOString(),
+          errorCode: sendOutcome.errorCode,
+          providerStatusCode: sendOutcome.statusCode,
+          reason: sendOutcome.errorMessage,
+          attemptCount: Number(claimedRow.attempt_count || 1),
+        });
+      } else if (sendOutcome.outcome === 'failed') {
+        baseResult.failed += 1;
+        baseResult.triggerResults.push({
+          triggerId: trig.id,
+          triggerName: trig.name,
+          eventType: trig.eventType,
+          outcome: 'failed',
+          scheduledFor: step.scheduledFor.toISOString(),
+          errorCode: sendOutcome.errorCode,
+          providerStatusCode: sendOutcome.statusCode,
+          reason: sendOutcome.errorMessage,
+          attemptCount: Number(claimedRow.attempt_count || 1),
+        });
       } else {
-        await finalizeRow(execId, {
-          status: 'failed',
-          rendered_message: renderedMessage,
-          next_attempt_at: null,
-          provider_status_code: sendRes.statusCode || null,
-          provider_error_code: sendRes.errorCode || 'PROVIDER_ERROR',
-          error_message: sendRes.error || 'Falha definitiva ao enviar mensagem.',
+        baseResult.skipped += 1;
+        baseResult.triggerResults.push({
+          triggerId: trig.id,
+          triggerName: trig.name,
+          eventType: trig.eventType,
+          outcome: 'skipped',
+          scheduledFor: step.scheduledFor.toISOString(),
+          errorCode: sendOutcome.errorCode,
+          reason: sendOutcome.errorMessage,
+          attemptCount: Number(claimedRow.attempt_count || 1),
         });
-        summary.failed += 1;
       }
     }
   }
 
-  return summary;
+  return baseResult;
 }
 
 Deno.serve(async (req: Request) => {
@@ -1873,6 +2365,42 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Falha ao cancelar pendências substituídas.' }, 500);
     }
     return jsonResponse({ success: true, cancelled: Number(cancelled || 0) });
+  }
+
+  if (action === 'enqueue_appointment_event') {
+    const orgId = isUuid(body.organizationId) ? body.organizationId.trim() : '';
+    const aptId = isUuid(body.appointmentId) ? body.appointmentId.trim() : '';
+    const rawEvent = String(body.eventType || '').trim();
+    const validEvents = ['appointment_completed', 'appointment_cancelled', 'appointment_no_show'] as const;
+    if (!orgId || !aptId || !validEvents.includes(rawEvent as (typeof validEvents)[number])) {
+      return jsonResponse(
+        {
+          error:
+            'organizationId, appointmentId válidos e eventType (appointment_completed|appointment_cancelled|appointment_no_show) são obrigatórios.',
+        },
+        400
+      );
+    }
+    if (!hasValidCronSecret) {
+      const auth = await authorizeUserForOrg(
+        admin,
+        supabaseUrl,
+        anonKey,
+        req.headers.get('authorization'),
+        orgId
+      );
+      if (!auth.ok) return jsonResponse({ error: auth.error }, auth.status);
+    }
+
+    const result = await enqueueAppointmentEvent({
+      admin,
+      organizationId: orgId,
+      appointmentId: aptId,
+      eventType: rawEvent as (typeof validEvents)[number],
+      workerId: `evt-${crypto.randomUUID().slice(0, 8)}`,
+      nowUtc: new Date(),
+    });
+    return jsonResponse(result, result.success ? 200 : 500);
   }
 
   if (action !== 'run_cycle') {

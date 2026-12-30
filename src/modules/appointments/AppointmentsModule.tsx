@@ -242,7 +242,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [sendingWhatsappId, setSendingWhatsappId] = useState<string | null>(null);
   const [whatsappFeedback, setWhatsappFeedback] = useState<{
-    type: 'success' | 'error';
+    type: 'success' | 'warning' | 'error';
     text: string;
   } | null>(null);
   const [googleFeedback, setGoogleFeedback] = useState<{
@@ -503,11 +503,19 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({
     reasonOrNotes?: string
   ) => {
     setUpdatingId(id);
+    setWhatsappFeedback(null);
     const res = await StorageService.updateAppointmentStatusInCloud(id, status, reasonOrNotes);
     if (!res.success && res.error) {
       setSyncError(`Não foi possível atualizar o status no servidor (${res.error}).`);
-    } else if (res.googleWarning) {
-      setGoogleFeedback({ type: 'warning', text: res.googleWarning });
+    } else {
+      if (res.googleWarning) {
+        setGoogleFeedback({ type: 'warning', text: res.googleWarning });
+      }
+      if (res.whatsappWarning) {
+        setWhatsappFeedback({ type: 'warning', text: res.whatsappWarning });
+      } else if (res.whatsappNotice) {
+        setWhatsappFeedback({ type: 'success', text: res.whatsappNotice });
+      }
     }
     setAppointments(
       StorageService.getAppointments(
@@ -1085,7 +1093,9 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({
           className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
             whatsappFeedback.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
+              : whatsappFeedback.type === 'warning'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
           <span>{whatsappFeedback.text}</span>

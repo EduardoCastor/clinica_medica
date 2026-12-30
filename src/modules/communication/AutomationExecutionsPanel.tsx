@@ -496,6 +496,32 @@ export const AutomationExecutionsPanel: React.FC<AutomationExecutionsPanelProps>
                     {formatDateTime(detailRecord.nextAttemptAt)}
                   </p>
                 </div>
+                <div>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase">
+                    Tentativas
+                  </span>
+                  <p className="text-slate-800 mt-0.5 font-semibold">
+                    {detailRecord.attemptCount} de {detailRecord.maxAttempts}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase">
+                    Tipo do evento
+                  </span>
+                  <p className="text-slate-800 mt-0.5 font-mono text-[11px]">
+                    {detailRecord.eventType || '—'}
+                  </p>
+                </div>
+                {detailRecord.appointmentId && (
+                  <div className="col-span-2">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase">
+                      Atendimento vinculado
+                    </span>
+                    <p className="text-slate-800 mt-0.5 font-mono text-[11px] break-all">
+                      {detailRecord.appointmentId}
+                    </p>
+                  </div>
+                )}
                 {(detailRecord.providerStatusCode !== undefined || detailRecord.providerErrorCode) && (
                   <div className="col-span-2">
                     <span className="text-[10px] font-bold text-slate-500 uppercase">
