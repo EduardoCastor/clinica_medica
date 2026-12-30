@@ -357,6 +357,27 @@ test('Migration e Edge Function preservam dados existentes, isolamento multi-ten
   assert.doesNotMatch(executableSql, /megaapi_token/i, 'View/RPC não deve expor megaapi_token');
 
   const edgeFn = read('supabase/functions/whatsapp-automation-scheduler/index.ts');
+  assert.match(
+    edgeFn,
+    /import\s*\{\s*createClient,\s*SupabaseClient\s*\}\s*from\s*['"]https:\/\/esm\.sh\/@supabase\/supabase-js@2\.49\.8['"];/
+  );
+  assert.doesNotMatch(
+    edgeFn,
+    /\bfrom\s+['"]\.\.?\//,
+    'Edge Function deve ser autocontida (sem imports relativos) para compatibilidade com Dashboard/CLI/bundler isolado'
+  );
+  const sharedCore = read('supabase/functions/_shared/whatsappAutomationCore.ts').trimEnd();
+  const beginMarker = '// BEGIN SHARED CORE: supabase/functions/_shared/whatsappAutomationCore.ts\n';
+  const endMarker = '\n// END SHARED CORE: supabase/functions/_shared/whatsappAutomationCore.ts';
+  const beginIdx = edgeFn.indexOf(beginMarker);
+  const endIdx = edgeFn.indexOf(endMarker);
+  assert.ok(beginIdx !== -1 && endIdx > beginIdx, 'Bloco compartilhado demarcado deve existir em index.ts');
+  const embeddedCore = edgeFn.slice(beginIdx + beginMarker.length, endIdx);
+  assert.equal(
+    embeddedCore,
+    sharedCore,
+    'O núcleo embutido em whatsapp-automation-scheduler/index.ts deve permanecer idêntico a _shared/whatsappAutomationCore.ts'
+  );
   assert.match(edgeFn, /timingSafeEqualStrings/);
   assert.match(edgeFn, /WHATSAPP_SCHEDULER_SECRET/);
   assert.match(edgeFn, /WHATSAPP_NOT_CONFIGURED/);
