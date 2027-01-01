@@ -411,6 +411,17 @@ export function planAutomationSteps(params: {
       trigger.scheduleMode === 'fixed_time' &&
       (trigger.triggerCode === 'day_reminder' || leadMinutes === 0);
 
+    const fixedLeadDays =
+      trigger.scheduleMode === 'fixed_time'
+        ? trigger.leadTimeUnit === 'days' && trigger.leadTimeValue > 0
+          ? trigger.leadTimeValue
+          : trigger.leadTimeUnit === 'hours' &&
+              trigger.leadTimeValue > 0 &&
+              trigger.leadTimeValue % 24 === 0
+            ? trigger.leadTimeValue / 24
+            : 0
+        : 0;
+
     if (isSameDayFixed) {
       const prefMin = parseTimeToMinutes(trigger.preferredSendTime, 8 * 60);
       rawTargetUtc = zonedLocalToUtc(
@@ -421,12 +432,12 @@ export function planAutomationSteps(params: {
         prefMin % 60,
         tz
       );
-    } else if (trigger.scheduleMode === 'fixed_time' && trigger.leadTimeUnit === 'days' && trigger.leadTimeValue > 0) {
+    } else if (fixedLeadDays > 0) {
       const targetCal = addLocalCalendarDays(
         startLocal.year,
         startLocal.month,
         startLocal.day,
-        -trigger.leadTimeValue
+        -fixedLeadDays
       );
       const prefMin = parseTimeToMinutes(trigger.preferredSendTime, 9 * 60);
       rawTargetUtc = zonedLocalToUtc(
@@ -1551,7 +1562,9 @@ async function processClaimedExecution(params: {
       (eventType === 'appointment_upcoming' && !['scheduled', 'confirmed'].includes(aptStatus)) ||
       (eventType === 'appointment_soon' && !['scheduled', 'confirmed'].includes(aptStatus)) ||
       ((eventType === 'appointment_completed' || eventType === 'post_care') &&
-        aptStatus !== 'completed')
+        aptStatus !== 'completed') ||
+      (eventType === 'appointment_no_show' && aptStatus !== 'no_show') ||
+      (eventType === 'appointment_cancelled' && aptStatus !== 'cancelled')
     ) {
       const errorMessage = `Envio cancelado porque o status atual da consulta é "${aptStatus}".`;
       await finalizeRow(execId, {

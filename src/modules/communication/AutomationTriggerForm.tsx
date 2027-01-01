@@ -501,7 +501,16 @@ export const AutomationTriggerForm: React.FC<AutomationTriggerFormProps> = ({
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => setEventType(opt.value)}
+                  onClick={() => {
+                    setEventType(opt.value);
+                    if (opt.value === 'appointment_cancelled') {
+                      setSmartRules((prev) => ({
+                        ...prev,
+                        skipCancelledAppointments: false,
+                        stopOnAppointmentCancel: false,
+                      }));
+                    }
+                  }}
                   className={`text-left p-3 rounded-xl border transition ${
                     selected
                       ? 'border-sky-600 bg-sky-50/70 ring-1 ring-sky-500'
@@ -863,7 +872,14 @@ export const AutomationTriggerForm: React.FC<AutomationTriggerFormProps> = ({
                 </select>
               </div>
               <p className="text-[10px] text-slate-500">
-                Use 0 para disparo imediato após a ocorrência do evento.
+                {scheduleMode === 'fixed_time' &&
+                leadTimeUnit === 'hours' &&
+                leadTimeValue > 0 &&
+                leadTimeValue % 24 === 0
+                  ? `Em horário fixo, ${leadTimeValue} horas equivale a ${leadTimeValue / 24} dia(s) antes, enviado às ${preferredSendTime}.`
+                  : scheduleMode === 'fixed_time' && leadTimeUnit === 'days' && leadTimeValue > 0
+                    ? `Disparo programado para ${leadTimeValue} dia(s) antes, às ${preferredSendTime}.`
+                    : 'Use 0 para disparo imediato após a ocorrência do evento.'}
               </p>
             </div>
           </div>
@@ -1004,6 +1020,15 @@ export const AutomationTriggerForm: React.FC<AutomationTriggerFormProps> = ({
               </label>
             ))}
           </div>
+
+          {eventType === 'appointment_cancelled' && smartRules.skipCancelledAppointments && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Atenção: a opção &quot;Não enviar para consultas canceladas&quot; está marcada em um gatilho de cancelamento. Desmarque-a para que os avisos de cancelamento sejam disparados.
+              </span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
             <div>

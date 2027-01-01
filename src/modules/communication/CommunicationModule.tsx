@@ -25,7 +25,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { MessageTemplate, MessageLog, AutomationTriggerSettings, Patient } from '../../types';
-import { StorageService } from '../../services/storage';
+import { StorageService, renderWhatsAppTemplateLocal } from '../../services/storage';
 import {
   formatPatientNameUppercase,
   sortPatientsAlphabetically,
@@ -47,11 +47,15 @@ import { WhatsAppAutomationManager } from './WhatsAppAutomationManager';
 
 const TEMPLATE_VARIABLES = [
   { tag: '{{nome_paciente}}', label: 'Paciente' },
+  { tag: '{{primeiro_nome}}', label: 'Primeiro nome' },
   { tag: '{{nome_clinica}}', label: 'Clínica' },
+  { tag: '{{nome_filial}}', label: 'Unidade / Filial' },
   { tag: '{{nome_profissional}}', label: 'Profissional' },
+  { tag: '{{servico}}', label: 'Serviço / Consulta' },
   { tag: '{{data_consulta}}', label: 'Data' },
   { tag: '{{horario_consulta}}', label: 'Horário' },
   { tag: '{{endereco_filial}}', label: 'Endereço' },
+  { tag: '{{telefone_clinica}}', label: 'Telefone da Clínica' },
 ];
 
 const WHATSAPP_EMOJIS = ['👋', '✅', '📅', '⏰', '📍', '🩺', '📄', '💊', '💚', '✨', '🔄', '🙏'];
@@ -208,7 +212,7 @@ export const CommunicationModule: React.FC = () => {
         organizationId: activeTenantOrgId,
         slug: organization.slug,
       }),
-      StorageService.fetchMessagesFromCloud(),
+      StorageService.fetchMessagesFromCloud(activeTenantOrgId),
       StorageService.fetchTemplatesFromCloud({
         organizationId: activeTenantOrgId,
         slug: organization.slug,
@@ -277,6 +281,7 @@ export const CommunicationModule: React.FC = () => {
   ) => {
     setIsCheckingStatus(true);
     const result = await checkMegaapiConnectionStatus({
+      organizationId: organization.id || clinic.organizationId,
       megaapiInstanceUrl: customUrl !== undefined ? customUrl : megaapiInstanceUrl,
       megaapiInstanceKey: customKey !== undefined ? customKey : megaapiInstanceKey,
       megaapiToken: customTok !== undefined ? customTok : megaapiToken,
@@ -292,14 +297,19 @@ export const CommunicationModule: React.FC = () => {
       ? `${activeBranch.street || ''}${activeBranch.number ? `, ${activeBranch.number}` : ''}${activeBranch.neighborhood ? ` - ${activeBranch.neighborhood}` : ''}${activeBranch.city ? `, ${activeBranch.city}` : ''}`.replace(/^,\s*/, '') || activeBranch.name
       : clinic.tradeName || 'Endereço da Unidade';
 
-    let text = templateContent;
-    text = text.replace(/{{nome_paciente}}/g, samplePatientName);
-    text = text.replace(/{{nome_clinica}}/g, clinic.tradeName.split('-')[0].trim());
-    text = text.replace(/{{nome_profissional}}/g, professionals[0]?.fullName || 'Médico Responsável');
-    text = text.replace(/{{data_consulta}}/g, new Date().toLocaleDateString('pt-BR'));
-    text = text.replace(/{{horario_consulta}}/g, '14:30');
-    text = text.replace(/{{endereco_filial}}/g, sampleBranchAddress);
-    return text;
+    return renderWhatsAppTemplateLocal(templateContent, {
+      nome_paciente: samplePatientName,
+      nome_clinica: clinic.tradeName.split('-')[0].trim(),
+      nome_filial: activeBranch?.name || clinic.tradeName.split('-')[0].trim(),
+      nome_profissional: professionals[0]?.fullName || 'Médico Responsável',
+      servico: 'Consulta de Avaliação',
+      data_consulta: new Date().toLocaleDateString('pt-BR', {
+        timeZone: organization.timezone || 'America/Sao_Paulo',
+      }),
+      horario_consulta: '14:30',
+      endereco_filial: sampleBranchAddress,
+      telefone_clinica: clinic.phone || activeBranch?.phone || '',
+    });
   };
 
   const handleInsertSnippetAtCursor = (snippet: string) => {
@@ -464,6 +474,7 @@ export const CommunicationModule: React.FC = () => {
     }
 
     const creds = resolveMegaapiCredentials({
+      organizationId: organization.id || clinic.organizationId,
       megaapiInstanceUrl,
       megaapiInstanceKey,
       megaapiToken,
@@ -486,6 +497,7 @@ export const CommunicationModule: React.FC = () => {
       recipientPhone,
       effectiveMessageText,
       {
+        organizationId: organization.id || clinic.organizationId,
         megaapiInstanceUrl,
         megaapiInstanceKey,
         megaapiToken,
@@ -545,8 +557,8 @@ export const CommunicationModule: React.FC = () => {
 
     if (saveRes.error) {
       setConfigFeedback({
-        type: 'success',
-        text: 'Credenciais salvas no navegador. Caso o banco remoto ainda não possua as colunas da integração, execute a migração SQL mais recente.',
+        type: 'error',
+        text: `As credenciais foram mantidas localmente, mas falhou ao sincronizar no banco remoto: ${saveRes.error}`,
       });
     } else {
       setConfigFeedback({
@@ -1152,13 +1164,16 @@ export const CommunicationModule: React.FC = () => {
                           }
                           className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
                         >
+                          <option value="immediate_confirmation">Confirmação Imediata</option>
                           <option value="confirmation_48h">Confirmação 48h Antes</option>
                           <option value="reminder_24h">Lembrete de Véspera (24h)</option>
                           <option value="day_reminder">Lembrete no Dia</option>
+                          <option value="soon_reminder">Lembrete Próximo do Horário</option>
                           <option value="confirmation_reply">
                             Resposta Automática de Confirmação
                           </option>
-                          <option value="post_care">Pós-Atendimento</option>
+                          <option value="post_care">Orientações Pós-Atendimento</option>
+                          <option value="follow_up">Acompanhamento Pós-Consulta</option>
                           <option value="birthday">Aniversário</option>
                           <option value="custom">Personalizado</option>
                         </select>

@@ -708,7 +708,7 @@ export async function simulateWhatsAppMessage(
     channel: 'whatsapp',
     direction: 'outbound',
     content: trimmedMessage,
-    status: 'delivered',
+    status: 'sent',
     externalMessageId: simulatedId,
   });
 
@@ -800,13 +800,18 @@ export async function sendWhatsAppMessage(
 
       const responseJson = (await response.json().catch(() => ({}))) as Record<string, unknown>;
 
-      if (!response.ok) {
+      const providerFlaggedError =
+        responseJson.error === true ||
+        responseJson.success === false ||
+        String(responseJson.status || '').trim().toLowerCase() === 'error';
+
+      if (!response.ok || providerFlaggedError) {
         const apiErr =
           response.status === 401 || response.status === 403
             ? `Token ou Instance Key Megaapi inválido (HTTP ${response.status}).`
             : (responseJson.message as string | undefined) ||
-              (responseJson.error as string | undefined) ||
-              `Erro HTTP ${response.status} ao enviar mensagem.`;
+              (typeof responseJson.error === 'string' ? responseJson.error : undefined) ||
+              `Erro ${providerFlaggedError ? 'retornado pela API' : `HTTP ${response.status}`} ao enviar mensagem.`;
 
         if (context?.recordAttemptOnFailure) {
           const clinic = StorageService.getClinic();
@@ -833,10 +838,14 @@ export async function sendWhatsAppMessage(
         };
       }
 
+      const msgData = responseJson.messageData as { key?: { id?: string } } | undefined;
+      const respData = responseJson.response as { key?: { id?: string } } | undefined;
       const messageId =
         (responseJson.id as string | undefined) ||
         (responseJson.messageId as string | undefined) ||
-        ((responseJson.key as { id?: string } | undefined)?.id);
+        ((responseJson.key as { id?: string } | undefined)?.id) ||
+        msgData?.key?.id ||
+        respData?.key?.id;
 
       const clinic = StorageService.getClinic();
       const { message: loggedMessage, syncedCloud } = await StorageService.sendMessageToCloud({
@@ -849,7 +858,7 @@ export async function sendWhatsAppMessage(
         channel: 'whatsapp',
         direction: 'outbound',
         content: trimmedMessage,
-        status: 'delivered',
+        status: 'sent',
         externalMessageId: messageId,
       });
 

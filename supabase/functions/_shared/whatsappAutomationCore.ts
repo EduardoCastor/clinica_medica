@@ -387,6 +387,17 @@ export function planAutomationSteps(params: {
       trigger.scheduleMode === 'fixed_time' &&
       (trigger.triggerCode === 'day_reminder' || leadMinutes === 0);
 
+    const fixedLeadDays =
+      trigger.scheduleMode === 'fixed_time'
+        ? trigger.leadTimeUnit === 'days' && trigger.leadTimeValue > 0
+          ? trigger.leadTimeValue
+          : trigger.leadTimeUnit === 'hours' &&
+              trigger.leadTimeValue > 0 &&
+              trigger.leadTimeValue % 24 === 0
+            ? trigger.leadTimeValue / 24
+            : 0
+        : 0;
+
     if (isSameDayFixed) {
       const prefMin = parseTimeToMinutes(trigger.preferredSendTime, 8 * 60);
       rawTargetUtc = zonedLocalToUtc(
@@ -397,12 +408,12 @@ export function planAutomationSteps(params: {
         prefMin % 60,
         tz
       );
-    } else if (trigger.scheduleMode === 'fixed_time' && trigger.leadTimeUnit === 'days' && trigger.leadTimeValue > 0) {
+    } else if (fixedLeadDays > 0) {
       const targetCal = addLocalCalendarDays(
         startLocal.year,
         startLocal.month,
         startLocal.day,
-        -trigger.leadTimeValue
+        -fixedLeadDays
       );
       const prefMin = parseTimeToMinutes(trigger.preferredSendTime, 9 * 60);
       rawTargetUtc = zonedLocalToUtc(

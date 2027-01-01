@@ -451,7 +451,8 @@ test('Migration e Edge Function preservam dados existentes, isolamento multi-ten
 
   // storage.ts dispara enqueue_appointment_event após confirmação de conclusão no banco
   const storageSrc = read('src/services/storage.ts');
-  assert.match(storageSrc, /newStatus === 'completed' && updatedRow\?\.id/);
+  assert.match(storageSrc, /newStatus === 'completed'\s*\?\s*'appointment_completed'/);
+  assert.match(storageSrc, /if \(lifecycleEventType && updatedRow\?\.id\)/);
   assert.match(storageSrc, /action:\s*'enqueue_appointment_event'/);
   assert.match(storageSrc, /return \{ executions: \[\], source: 'cloud' \}/);
 
@@ -465,3 +466,108 @@ test('Migration e Edge Function preservam dados existentes, isolamento multi-ten
   assert.match(panelSrc, /timeZone:\s*'America\/Sao_Paulo'/);
   assert.doesNotMatch(panelSrc, /new Date\(\)\.toISOString\(\)\.slice\(0,\s*10\)/);
 });
+
+test('Lembretes 24h/48h em modo horário fixo respeitam preferredSendTime no dia anterior', () => {
+  const trig24Fixed = makeTrigger({
+    triggerCode: 'reminder_24h',
+    scheduleMode: 'fixed_time',
+    leadTimeValue: 24,
+    leadTimeUnit: 'hours',
+    preferredSendTime: '09:00',
+    windowStart: '08:00',
+    windowEnd: '20:00',
+  });
+  const trig48Fixed = makeTrigger({
+    triggerCode: 'confirmation_48h',
+    scheduleMode: 'fixed_time',
+    leadTimeValue: 48,
+    leadTimeUnit: 'hours',
+    preferredSendTime: '10:30',
+    windowStart: '08:00',
+    windowEnd: '20:00',
+  });
+
+  // Consulta quarta 06/01/2027 às 16:45 BRT
+  const aptStart = zonedLocalToUtc(2027, 1, 6, 16, 45, 'America/Sao_Paulo');
+  const nowRef = zonedLocalToUtc(2027, 1, 4, 8, 0, 'America/Sao_Paulo');
+
+  const res24 = planAutomationSteps({ trigger: trig24Fixed, nowUtc: nowRef, appointmentStartUtc: aptStart });
+  assert.equal(res24.steps.length, 1);
+  assert.equal(formatLocalDateBr(res24.steps[0].scheduledFor, 'America/Sao_Paulo'), '05/01/2027');
+  assert.equal(formatLocalTimeBr(res24.steps[0].scheduledFor, 'America/Sao_Paulo'), '09:00');
+
+  const res48 = planAutomationSteps({ trigger: trig48Fixed, nowUtc: nowRef, appointmentStartUtc: aptStart });
+  assert.equal(res48.steps.length, 1);
+  assert.equal(formatLocalDateBr(res48.steps[0].scheduledFor, 'America/Sao_Paulo'), '04/01/2027');
+  assert.equal(formatLocalTimeBr(res48.steps[0].scheduledFor, 'America/Sao_Paulo'), '10:30');
+});
+
+test('Emojis UTF-8, acentos, negrito e quebras de linha são preservados de ponta a ponta', () => {
+  const rawTemplate =
+    'Olá, {{nome_paciente}}! 👋\n\n✅ *Consulta confirmada!*\n🩺 {{servico}} com {{nome_profissional}}\n📅 {{data_consulta}} às ⏰ {{horario_consulta}}\n📍 {{endereco_filial}}\n\nCuidando de você com carinho! 💚✨🎉';
+
+  const rendered = renderWhatsAppTemplate(rawTemplate, {
+    nome_paciente: 'João da Conceição',
+    servico: 'Avaliação Clínica',
+    nome_profissional: 'Dra. Ana Paula',
+    data_consulta: '06/01/2027',
+    horario_consulta: '14:30',
+    endereco_filial: 'Unidade Centro — São Paulo/SP',
+  });
+
+  for (const token of ['👋', '✅', '🩺', '📅', '⏰', '📍', '💚', '✨', '🎉', '*Consulta confirmada!*', '\n\n', 'João da Conceição']) {
+    assert.ok(rendered.includes(token), `Template renderizado perdeu o trecho: ${token}`);
+  }
+
+  const candidates = buildMegaApiSendCandidatesServer(
+    'https://apibusiness1.megaapi.com.br',
+    '5522999089122',
+    rendered,
+    'inst-key-test'
+  );
+  const serialized = JSON.stringify(candidates[0].body);
+  const parsed = JSON.parse(serialized) as { messageData?: { text?: string } };
+  assert.equal(parsed.messageData?.text, rendered);
+});
+
+test('Regressões de eventos, status MegaAPI, categorias de modelo e regras de cancelamento estão corrigidas', () => {
+  const edgeFn = read('supabase/functions/whatsapp-automation-scheduler/index.ts');
+  assert.match(edgeFn, /eventType === 'appointment_no_show' && aptStatus !== 'no_show'/);
+  assert.match(edgeFn, /eventType === 'appointment_cancelled' && aptStatus !== 'cancelled'/);
+
+  const storageSrc = read('src/services/storage.ts');
+  assert.match(storageSrc, /next_attempt_at:\s*null/);
+  assert.match(storageSrc, /export function renderWhatsAppTemplateLocal/);
+  assert.match(storageSrc, /\.eq\('trigger_code',\s*'immediate_confirmation'\)/);
+  assert.match(storageSrc, /rendered_message:\s*confirmationText/);
+  assert.match(storageSrc, /keepSourceRef/);
+  assert.match(storageSrc, /'appointment_no_show'/);
+  assert.match(storageSrc, /'appointment_cancelled'/);
+  assert.doesNotMatch(
+    storageSrc,
+    /Confirmamos seu agendamento \(\$\{appointmentObj\.serviceName\}\)/,
+    'Confirmação imediata não deve usar texto fixo sem emojis'
+  );
+
+  const megaSrc = read('src/services/megaApiService.ts');
+  assert.match(megaSrc, /providerFlaggedError/);
+  assert.match(megaSrc, /msgData\?\.key\?\.id/);
+  assert.match(megaSrc, /respData\?\.key\?\.id/);
+  assert.doesNotMatch(megaSrc, /status:\s*'delivered'/);
+
+  const commSrc = read('src/modules/communication/CommunicationModule.tsx');
+  assert.match(commSrc, /<option value="immediate_confirmation">/);
+  assert.match(commSrc, /<option value="soon_reminder">/);
+  assert.match(commSrc, /<option value="follow_up">/);
+  assert.match(commSrc, /fetchMessagesFromCloud\(activeTenantOrgId\)/);
+  assert.match(commSrc, /falhou ao sincronizar no banco remoto/);
+
+  const formSrc = read('src/modules/communication/AutomationTriggerForm.tsx');
+  assert.match(formSrc, /skipCancelledAppointments:\s*false/);
+  assert.match(formSrc, /stopOnAppointmentCancel:\s*false/);
+
+  const aptsSrc = read('src/modules/appointments/AppointmentsModule.tsx');
+  assert.match(aptsSrc, /renderWhatsAppTemplateLocal/);
+  assert.match(aptsSrc, /megaCreds\.isConfigured && megaCreds\.hasInstanceKey/);
+});
+

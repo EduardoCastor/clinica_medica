@@ -769,11 +769,14 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
       return;
     }
 
-    const finalWarning =
-      res.googleSyncWarning ||
-      (requiresConfirmation
+    const warnings = [
+      res.googleSyncWarning,
+      res.whatsappWarning,
+      requiresConfirmation
         ? 'Agendamento registrado, mas a agenda deverá aguardar confirmação (Google Agenda não validado).'
-        : undefined);
+        : undefined,
+    ].filter(Boolean) as string[];
+    const finalWarning = warnings.length > 0 ? warnings.join(' ') : undefined;
     onSaveSuccess(finalWarning);
     onClose();
   };

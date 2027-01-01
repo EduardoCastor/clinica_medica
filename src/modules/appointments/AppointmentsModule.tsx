@@ -32,7 +32,11 @@ import {
   Service,
   Specialty,
 } from '../../types';
-import { StorageService } from '../../services/storage';
+import {
+  DEFAULT_IMMEDIATE_CONFIRMATION_TEMPLATE,
+  StorageService,
+  renderWhatsAppTemplateLocal,
+} from '../../services/storage';
 import { ClinicalCloudService } from '../../services/clinicalCloudService';
 import { FinancialCloudService } from '../../services/financialCloudService';
 import { ServicesCloudService } from '../../services/servicesCloudService';
@@ -86,10 +90,32 @@ function formatLongDatePtBr(ymd: string): string {
 }
 
 function buildWhatsappConfirmationText(apt: Appointment, branchAddress?: string): string {
+  const tz = StorageService.getOrganization().timezone || 'America/Sao_Paulo';
   const dt = new Date(apt.startTime);
-  const dateStr = dt.toLocaleDateString('pt-BR');
-  const timeStr = dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-  return `Olá, ${apt.patientName}! Confirmamos sua consulta (${apt.serviceName || 'Atendimento Médico'}) com ${apt.professionalName} no dia ${dateStr} às ${timeStr}${branchAddress ? ` na ${branchAddress}` : ''}. Caso precise remarcar, nos avise por aqui.`;
+  const dateStr = dt.toLocaleDateString('pt-BR', { timeZone: tz });
+  const timeStr = dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: tz });
+  const clinic = StorageService.getClinic();
+  const targetOrgId = apt.organizationId || clinic.organizationId;
+  const cachedTpl = StorageService.getTemplates().find(
+    (t) =>
+      t.category === 'immediate_confirmation' &&
+      t.isActive !== false &&
+      Boolean(t.content) &&
+      (!targetOrgId || !t.organizationId || t.organizationId === targetOrgId)
+  );
+  return renderWhatsAppTemplateLocal(cachedTpl?.content || DEFAULT_IMMEDIATE_CONFIRMATION_TEMPLATE, {
+    nome_paciente: apt.patientName,
+    nome_clinica: (clinic.tradeName || StorageService.getOrganization().name || 'Nossa Clínica')
+      .split('-')[0]
+      .trim(),
+    nome_filial: apt.branchName || branchAddress || 'nossa clínica',
+    nome_profissional: apt.professionalName,
+    data_consulta: dateStr,
+    horario_consulta: timeStr,
+    endereco_filial: branchAddress || apt.branchName || 'nossa clínica',
+    telefone_clinica: clinic.phone || '',
+    servico: apt.serviceName || 'Atendimento Médico',
+  });
 }
 
 function buildWhatsappUrl(phone: string, apt: Appointment, branchAddress?: string): string {
@@ -552,7 +578,7 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({
     const text = buildWhatsappConfirmationText(apt, branchAddr);
     const megaCreds = resolveMegaapiCredentials(clinic);
 
-    if (megaCreds.isConfigured) {
+    if (megaCreds.isConfigured && megaCreds.hasInstanceKey) {
       setSendingWhatsappId(apt.id);
       setWhatsappFeedback(null);
       const res = await sendWhatsAppMessage(apt.patientPhone, text, clinic, {
@@ -577,17 +603,11 @@ export const AppointmentsModule: React.FC<AppointmentsModuleProps> = ({
         });
       }
     } else {
-      await StorageService.sendMessageToCloud({
-        organizationId: apt.organizationId || clinic.organizationId,
-        branchId: apt.branchId,
-        patientId: apt.patientId,
-        appointmentId: apt.id,
-        patientName: apt.patientName,
-        recipientPhone: apt.patientPhone,
-        channel: 'whatsapp',
-        direction: 'outbound',
-        content: text,
-        status: 'sent',
+      setWhatsappFeedback({
+        type: 'warning',
+        text: !megaCreds.isConfigured
+          ? 'API de WhatsApp não configurada para esta clínica. Configure URL, Instance Key e Token na Central de WhatsApp.'
+          : 'Instance Key da MegaAPI não informada nas configurações da clínica.',
       });
     }
   };

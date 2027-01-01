@@ -758,6 +758,34 @@ export async function updatePlanInSupabase(plan: Plan): Promise<boolean> {
   }
 }
 
+export const DEFAULT_IMMEDIATE_CONFIRMATION_TEMPLATE =
+  'Olá, {{nome_paciente}}! 👋\n\n✅ *Consulta confirmada!*\n\n🩺 *Atendimento:* {{servico}}\n👨‍⚕️ *Profissional:* {{nome_profissional}}\n📅 *Data:* {{data_consulta}}\n⏰ *Horário:* {{horario_consulta}}\n📍 *Local:* {{endereco_filial}}\n\nQualquer dúvida ou necessidade de remarcar, é só nos chamar por aqui! 💚';
+
+export function renderWhatsAppTemplateLocal(
+  templateContent: string,
+  variables: Record<string, string | null | undefined>
+): string {
+  const normalizedVars: Record<string, string> = {};
+  for (const [k, v] of Object.entries(variables)) {
+    normalizedVars[k.trim().toLowerCase()] = String(v ?? '').trim();
+  }
+  const fullName = normalizedVars.nome_paciente || 'Paciente';
+  if (!normalizedVars.primeiro_nome) {
+    normalizedVars.primeiro_nome = fullName.split(/\s+/)[0] || fullName;
+  }
+
+  return String(templateContent || '').replace(
+    /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}|\{\s*([a-zA-Z0-9_]+)\s*\}/g,
+    (match, doubleKey?: string, singleKey?: string) => {
+      const key = String(doubleKey || singleKey || '').toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(normalizedVars, key)) {
+        return normalizedVars[key];
+      }
+      return match;
+    }
+  );
+}
+
 // Storage Service API
 export const StorageService = {
   // Reset all data to factory demo state
@@ -3993,6 +4021,7 @@ export const StorageService = {
         .update({
           status: 'pending',
           scheduled_for: nowIso,
+          next_attempt_at: null,
           error_message: null,
           updated_at: nowIso,
         })
@@ -5345,7 +5374,36 @@ export const StorageService = {
           } catch {
             // best-effort: o agendador também revalida o status antes de disparar
           }
-        } else if (newStatus === 'completed' && updatedRow?.id) {
+        }
+
+        const lifecycleEventType:
+          | 'appointment_completed'
+          | 'appointment_no_show'
+          | 'appointment_cancelled'
+          | null =
+          newStatus === 'completed'
+            ? 'appointment_completed'
+            : newStatus === 'no_show'
+              ? 'appointment_no_show'
+              : newStatus === 'cancelled'
+                ? 'appointment_cancelled'
+                : null;
+
+        const eventLabel =
+          newStatus === 'completed'
+            ? 'Atendimento concluído'
+            : newStatus === 'no_show'
+              ? 'Falta registrada'
+              : 'Consulta cancelada';
+
+        const eventNoun =
+          newStatus === 'completed'
+            ? 'orientação pós-atendimento'
+            : newStatus === 'no_show'
+              ? 'mensagem de falta'
+              : 'aviso de cancelamento';
+
+        if (lifecycleEventType && updatedRow?.id) {
           try {
             const { data: waData, error: waErr } = await supabase.functions.invoke(
               'whatsapp-automation-scheduler',
@@ -5354,12 +5412,14 @@ export const StorageService = {
                   action: 'enqueue_appointment_event',
                   organizationId: orgId,
                   appointmentId,
-                  eventType: 'appointment_completed',
+                  eventType: lifecycleEventType,
                 },
               }
             );
             if (waErr) {
-              whatsappWarning = `Atendimento concluído, mas não foi possível acionar a automação pós-atendimento no WhatsApp (${waErr.message}).`;
+              if (newStatus === 'completed') {
+                whatsappWarning = `${eventLabel}, mas não foi possível acionar a automação pós-atendimento no WhatsApp (${waErr.message}).`;
+              }
             } else if (waData && typeof waData === 'object') {
               const payload = waData as {
                 success?: boolean;
@@ -5381,11 +5441,11 @@ export const StorageService = {
               );
               const firstQueued = payload.triggerResults?.find((r) => r.outcome === 'queued');
               if ((payload.failed || 0) > 0) {
-                whatsappWarning = `Atendimento concluído, mas houve falha ao processar o envio pós-atendimento${
-                  firstProblem?.reason ? ` (${firstProblem.reason})` : ''
+                whatsappWarning = `${eventLabel}, mas houve falha ao processar o envio (${eventNoun})${
+                  firstProblem?.reason ? `: ${firstProblem.reason}` : ''
                 }. Verifique o histórico na Central de WhatsApp.`;
               } else if ((payload.sent || 0) > 0) {
-                whatsappNotice = `Atendimento concluído e orientação pós-atendimento enviada pelo WhatsApp.`;
+                whatsappNotice = `${eventLabel} e ${eventNoun} enviada pelo WhatsApp.`;
               } else if ((payload.queued || 0) > 0) {
                 const whenText = firstQueued?.scheduledFor
                   ? new Date(firstQueued.scheduledFor).toLocaleString('pt-BR', {
@@ -5396,29 +5456,31 @@ export const StorageService = {
                       minute: '2-digit',
                     })
                   : '';
-                whatsappNotice = `Atendimento concluído. Mensagem pós-atendimento programada na fila do WhatsApp${
+                whatsappNotice = `${eventLabel}. Mensagem (${eventNoun}) programada na fila do WhatsApp${
                   whenText ? ` para ${whenText}` : ''
                 }.`;
               } else if (payload.skippedReason === 'INVALID_PHONE') {
                 whatsappWarning =
-                  'Atendimento concluído, mas a orientação pós-atendimento não foi enviada: paciente sem número de WhatsApp válido.';
+                  `${eventLabel}, mas a ${eventNoun} não foi enviada: paciente sem número de WhatsApp válido.`;
               } else if (
                 firstProblem?.errorCode === 'TEMPLATE_INACTIVE_OR_MISSING'
               ) {
                 whatsappWarning =
-                  'Atendimento concluído, mas o modelo de mensagem pós-atendimento está inativo ou não vinculado ao gatilho.';
+                  `${eventLabel}, mas o modelo de mensagem (${eventNoun}) está inativo ou não vinculado ao gatilho.`;
               } else if (
                 payload.skippedReason === 'WHATSAPP_NOT_CONFIGURED' ||
                 payload.skippedReason === 'NO_ACTIVE_TRIGGERS'
               ) {
                 // Clínicas sem WhatsApp configurado ou sem gatilho ativo não exibem erro alarmante
               } else if (payload.success === false && payload.skippedReason) {
-                whatsappWarning = `Atendimento concluído, mas a automação pós-atendimento não pôde ser enfileirada (${payload.skippedReason}).`;
+                whatsappWarning = `${eventLabel}, mas a automação (${eventNoun}) não pôde ser enfileirada (${payload.skippedReason}).`;
               }
             }
           } catch {
-            whatsappWarning =
-              'Atendimento concluído, mas o serviço de automação WhatsApp não respondeu. Verifique a publicação da Edge Function.';
+            if (newStatus === 'completed') {
+              whatsappWarning =
+                'Atendimento concluído, mas o serviço de automação WhatsApp não respondeu. Verifique a publicação da Edge Function.';
+            }
           }
         }
       }
@@ -5467,6 +5529,7 @@ export const StorageService = {
     appointment?: Appointment;
     message?: string;
     googleSyncWarning?: string;
+    whatsappWarning?: string;
   }> => {
     const isUuid = (val?: string) =>
       Boolean(
@@ -5941,7 +6004,32 @@ export const StorageService = {
 
       StorageService.saveAppointment(appointmentObj);
 
+      // Ao editar/reagendar uma consulta existente, cancelar lembretes pendentes de horários antigos
+      if (isUuid(input.existingAppointmentId)) {
+        try {
+          const newStartMs = new Date(input.startTime).getTime();
+          const keepSourceRef = Number.isNaN(newStartMs)
+            ? undefined
+            : `apt:${Math.floor(newStartMs / 1000)}`;
+          await supabase.functions.invoke('whatsapp-automation-scheduler', {
+            body: {
+              action: 'cancel_superseded',
+              organizationId: supaOrgId,
+              appointmentId: savedAptId,
+              ...(input.status !== 'cancelled' && keepSourceRef ? { keepSourceRef } : {}),
+              reason:
+                input.status === 'cancelled'
+                  ? input.notes || 'Consulta cancelada na agenda.'
+                  : 'Consulta reagendada; lembretes do horário anterior cancelados.',
+            },
+          });
+        } catch {
+          // best-effort: o agendador também revalida horários na execução
+        }
+      }
+
       // Disparo opcional para n8n / WhatsApp apenas após confirmação no Supabase + Google Agenda
+      let whatsappWarning: string | undefined;
       if (input.sendToN8n && !input.existingAppointmentId) {
         const webhookUrl = (
           clinic.n8nWebhookAgendamento ||
@@ -5964,6 +6052,7 @@ export const StorageService = {
             month: '2-digit',
             day: '2-digit',
           }).format(startDtForFmt);
+        const formattedDateBr = startDtForFmt.toLocaleDateString('pt-BR', { timeZone: orgTz });
         const horaFmt =
           input.horaFormatada ||
           startDtForFmt.toLocaleTimeString('pt-BR', {
@@ -5971,15 +6060,106 @@ export const StorageService = {
             minute: '2-digit',
             timeZone: orgTz,
           });
+        const branchLabel = targetBranch
+          ? `${targetBranch.name}${targetBranch.city ? ` (${targetBranch.city}${targetBranch.state ? `/${targetBranch.state}` : ''})` : ''}`
+          : 'nossa clínica';
+        const branchAddress = targetBranch
+          ? [
+              [targetBranch.street, targetBranch.number].filter(Boolean).join(', '),
+              targetBranch.neighborhood,
+              targetBranch.city && targetBranch.state
+                ? `${targetBranch.city}/${targetBranch.state}`
+                : targetBranch.city || targetBranch.state,
+            ]
+              .filter(Boolean)
+              .join(' - ') || branchLabel
+          : branchLabel;
+
+        // Carrega gatilho e modelo ativo de confirmação imediata da própria clínica (preservando emojis)
+        let immediateConfirmationEnabled =
+          clinic.automationTriggers?.immediateConfirmation !== false;
+        let selectedTemplateId: string | null = null;
+        let selectedTemplateContent: string | null = null;
+
+        try {
+          const { data: trigRow } = await supabase
+            .from('whatsapp_automation_triggers')
+            .select('id, status, template_id')
+            .eq('organization_id', supaOrgId)
+            .eq('trigger_code', 'immediate_confirmation')
+            .limit(1)
+            .maybeSingle();
+
+          if (trigRow) {
+            immediateConfirmationEnabled = String(trigRow.status || '') === 'active';
+            if (trigRow.template_id) {
+              const { data: linkedTpl } = await supabase
+                .from('message_templates')
+                .select('id, content, is_active')
+                .eq('organization_id', supaOrgId)
+                .eq('id', String(trigRow.template_id))
+                .maybeSingle();
+              if (linkedTpl && linkedTpl.is_active !== false && linkedTpl.content) {
+                selectedTemplateId = String(linkedTpl.id);
+                selectedTemplateContent = String(linkedTpl.content);
+              }
+            }
+          }
+
+          if (!selectedTemplateContent) {
+            const { data: catTpl } = await supabase
+              .from('message_templates')
+              .select('id, content')
+              .eq('organization_id', supaOrgId)
+              .eq('category', 'immediate_confirmation')
+              .eq('is_active', true)
+              .order('updated_at', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (catTpl?.content) {
+              selectedTemplateId = String(catTpl.id);
+              selectedTemplateContent = String(catTpl.content);
+            }
+          }
+        } catch {
+          // fallback para cache local isolado da própria clínica abaixo
+        }
+
+        if (!selectedTemplateContent) {
+          const cachedOrgTemplates = filterByOrganizationScope(
+            StorageService.getTemplates(),
+            supaOrgId
+          );
+          const localImmediateTpl = cachedOrgTemplates.find(
+            (t) => t.category === 'immediate_confirmation' && t.isActive !== false && t.content
+          );
+          if (localImmediateTpl) {
+            selectedTemplateId = localImmediateTpl.id;
+            selectedTemplateContent = localImmediateTpl.content;
+          }
+        }
+
+        const confirmationText = renderWhatsAppTemplateLocal(
+          selectedTemplateContent || DEFAULT_IMMEDIATE_CONFIRMATION_TEMPLATE,
+          {
+            nome_paciente: appointmentObj.patientName,
+            nome_clinica: (clinic.tradeName || org.name || 'Nossa Clínica').split('-')[0].trim(),
+            nome_filial: targetBranch?.name || branchLabel,
+            nome_profissional: appointmentObj.professionalName,
+            data_consulta: formattedDateBr,
+            horario_consulta: horaFmt,
+            endereco_filial: branchAddress,
+            telefone_clinica: clinic.phone || targetBranch?.phone || '',
+            servico: appointmentObj.serviceName || 'Consulta',
+          }
+        );
 
         try {
           await fetch(webhookUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              unidade: targetBranch
-                ? `${targetBranch.name} (${targetBranch.city}/${targetBranch.state})`
-                : 'Unidade',
+              unidade: branchLabel,
               branch_id: supaBranchId,
               especialista: targetProf?.fullName || 'Profissional Responsável',
               professional_id: supaProfId,
@@ -6000,6 +6180,8 @@ export const StorageService = {
               appointment_id: savedAptId,
               google_calendar_id: appointmentObj.googleCalendarId || null,
               google_event_id: appointmentObj.googleEventId || null,
+              template_id: selectedTemplateId,
+              rendered_message: confirmationText,
               already_persisted_in_supabase: true,
               already_synced_google: Boolean(appointmentObj.googleEventId),
             }),
@@ -6008,41 +6190,37 @@ export const StorageService = {
           console.warn('Aviso ao enviar confirmação para webhook n8n:', n8nErr);
         }
 
-        if (appointmentObj.patientPhone) {
-          const startDt = new Date(input.startTime);
-          const formattedDate = startDt.toLocaleDateString('pt-BR', { timeZone: orgTz });
-          const branchLabel = targetBranch
-            ? `${targetBranch.name} (${targetBranch.city}/${targetBranch.state})`
-            : 'nossa clínica';
-          const confirmationText = `Olá, ${appointmentObj.patientName}! Confirmamos seu agendamento (${appointmentObj.serviceName}) com ${appointmentObj.professionalName} para o dia ${formattedDate} às ${horaFmt} em ${branchLabel}.`;
+        if (appointmentObj.patientPhone && immediateConfirmationEnabled) {
+          const hasAllMegaCreds = Boolean(
+            clinic.megaapiInstanceUrl?.trim() &&
+              clinic.megaapiInstanceKey?.trim() &&
+              clinic.megaapiToken?.trim()
+          );
 
-          if (clinic.megaapiInstanceUrl?.trim() && clinic.megaapiToken?.trim()) {
+          if (hasAllMegaCreds) {
             try {
               const { sendWhatsAppMessage } = await import('./megaApiService');
-              await sendWhatsAppMessage(appointmentObj.patientPhone, confirmationText, clinic, {
-                organizationId: appointmentObj.organizationId,
-                branchId: appointmentObj.branchId,
-                patientId: appointmentObj.patientId,
-                patientName: appointmentObj.patientName,
-                appointmentId: appointmentObj.id,
-                recordAttemptOnFailure: true,
-              });
+              const sendRes = await sendWhatsAppMessage(
+                appointmentObj.patientPhone,
+                confirmationText,
+                clinic,
+                {
+                  organizationId: supaOrgId,
+                  branchId: appointmentObj.branchId,
+                  patientId: appointmentObj.patientId,
+                  patientName: appointmentObj.patientName,
+                  appointmentId: appointmentObj.id,
+                  recordAttemptOnFailure: true,
+                }
+              );
+              if (!sendRes.success) {
+                whatsappWarning = `Agendamento salvo, mas houve falha ao enviar a confirmação no WhatsApp (${sendRes.error || 'erro na API'}).`;
+              }
             } catch (megaErr) {
+              const errMsg = megaErr instanceof Error ? megaErr.message : String(megaErr);
               console.warn('Aviso ao disparar WhatsApp de confirmação:', megaErr);
+              whatsappWarning = `Agendamento salvo, mas houve falha ao enviar a confirmação no WhatsApp (${errMsg}).`;
             }
-          } else {
-            await StorageService.sendMessageToCloud({
-              organizationId: appointmentObj.organizationId,
-              branchId: appointmentObj.branchId,
-              patientId: appointmentObj.patientId,
-              appointmentId: appointmentObj.id,
-              patientName: appointmentObj.patientName,
-              recipientPhone: appointmentObj.patientPhone,
-              channel: 'whatsapp',
-              direction: 'outbound',
-              content: confirmationText,
-              status: 'delivered',
-            });
           }
         }
       }
@@ -6051,6 +6229,7 @@ export const StorageService = {
         success: true,
         appointment: appointmentObj,
         ...(googleSyncWarning ? { googleSyncWarning } : {}),
+        ...(whatsappWarning ? { whatsappWarning } : {}),
       };
     } catch (supaErr) {
       return {
