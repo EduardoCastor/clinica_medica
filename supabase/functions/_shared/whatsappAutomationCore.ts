@@ -536,13 +536,37 @@ export function planAutomationSteps(params: {
     const sourceEventRef = trigger.eventType;
 
     const steps: PlannedTriggerStep[] = [];
+    const usesSingleRelativeIntervalFallback =
+      totalSends === 1 &&
+      trigger.scheduleMode === 'relative' &&
+      leadMins === 0 &&
+      intervalMins > 0;
+    const usesPostCareFollowUpIntervalFallback =
+      trigger.eventType === 'post_care' &&
+      totalSends > 1 &&
+      leadMins === 0 &&
+      intervalMins > 0;
+
     for (let stepNum = 1; stepNum <= totalSends; stepNum++) {
       const explicitStep = trigger.stepSchedule?.find((s) => Number(s.stepNumber) === stepNum);
       let offsetMins: number;
       if (explicitStep && Number.isFinite(Number(explicitStep.offsetMinutes))) {
-        offsetMins = Number(explicitStep.offsetMinutes);
+        const explicitOffset = Number(explicitStep.offsetMinutes);
+        // Protect against contradictory single-send relative configs where interval_value > 0
+        // (e.g. post_care = 2h) but stale UI/seed persisted stepSchedule[0].offsetMinutes = 0.
+        if (stepNum === 1 && explicitOffset === 0 && usesSingleRelativeIntervalFallback) {
+          offsetMins = intervalMins;
+        } else {
+          offsetMins = explicitOffset;
+        }
       } else if (stepNum === 1) {
-        offsetMins = leadMins;
+        if (usesSingleRelativeIntervalFallback || usesPostCareFollowUpIntervalFallback) {
+          offsetMins = intervalMins;
+        } else {
+          offsetMins = leadMins;
+        }
+      } else if (usesPostCareFollowUpIntervalFallback) {
+        offsetMins = stepNum * intervalMins;
       } else {
         offsetMins = leadMins + (stepNum - 1) * intervalMins;
       }
@@ -551,18 +575,39 @@ export function planAutomationSteps(params: {
         break;
       }
 
-      let rawTarget = new Date(eventUtc.getTime() + offsetMins * 60 * 1000);
+      let rawTarget: Date;
       if (trigger.scheduleMode === 'fixed_time') {
-        const localTarget = getLocalDateParts(rawTarget, tz);
+        const eventLocal = getLocalDateParts(eventUtc, tz);
         const prefMin = parseTimeToMinutes(trigger.preferredSendTime, 10 * 60);
-        rawTarget = zonedLocalToUtc(
-          localTarget.year,
-          localTarget.month,
-          localTarget.day,
-          Math.floor(prefMin / 60),
-          prefMin % 60,
-          tz
-        );
+        if (offsetMins >= 0 && offsetMins % 1440 === 0) {
+          const calTarget = addLocalCalendarDays(
+            eventLocal.year,
+            eventLocal.month,
+            eventLocal.day,
+            offsetMins / 1440
+          );
+          rawTarget = zonedLocalToUtc(
+            calTarget.year,
+            calTarget.month,
+            calTarget.day,
+            Math.floor(prefMin / 60),
+            prefMin % 60,
+            tz
+          );
+        } else {
+          const shifted = new Date(eventUtc.getTime() + offsetMins * 60 * 1000);
+          const localTarget = getLocalDateParts(shifted, tz);
+          rawTarget = zonedLocalToUtc(
+            localTarget.year,
+            localTarget.month,
+            localTarget.day,
+            Math.floor(prefMin / 60),
+            prefMin % 60,
+            tz
+          );
+        }
+      } else {
+        rawTarget = new Date(eventUtc.getTime() + offsetMins * 60 * 1000);
       }
 
       const adj = adjustToAllowedWindow(rawTarget, windowRule);
@@ -775,6 +820,163 @@ export function buildMegaApiSendCandidatesServer(
     );
   }
   return candidates;
+}
+
+export type MegaApiConnectionState =
+  | 'connected'
+  | 'qrcode_required'
+  | 'disconnected'
+  | 'auth_failed'
+  | 'unconfigured'
+  | 'error';
+
+/**
+ * Official MegaAPI instance status endpoint candidates matching src/services/megaApiService.ts.
+ * Zero invented endpoints.
+ */
+export function buildMegaApiStatusCandidatesServer(
+  instanceUrl: string,
+  instanceKey: string
+): string[] {
+  const parsed = new URL(instanceUrl);
+  const origin = parsed.origin;
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  const cleanKey = instanceKey.trim();
+  const encodedKey = cleanKey ? encodeURIComponent(cleanKey) : '';
+  const dedupe = (urls: string[]) => Array.from(new Set(urls.filter(Boolean)));
+
+  const keyBased = encodedKey
+    ? [
+        `${origin}/rest/instance/${encodedKey}`,
+        `${origin}/rest/instance/connectionState/${encodedKey}`,
+        `${origin}/rest/v1/instance/connectionState/${encodedKey}`,
+        `${origin}/rest/v1/instance/${encodedKey}`,
+        `${origin}/rest/v1/instance/status?instanceKey=${encodedKey}`,
+        `${origin}/api/v1/instance/status?instanceKey=${encodedKey}`,
+        `${origin}/v2/instances/${encodedKey}/status`,
+      ]
+    : [];
+
+  if (!pathname) {
+    return dedupe([
+      ...keyBased,
+      `${origin}/rest/instance/status`,
+      `${origin}/rest/v1/instance/status`,
+      `${origin}/api/v1/instance/status`,
+      `${origin}/v2/instances/status`,
+    ]);
+  }
+  if (/\/(status|connectionState)(\/|$)/i.test(pathname)) {
+    return dedupe([instanceUrl, ...keyBased]);
+  }
+  if (/^\/(rest|api)(\/v\d+)?$/i.test(pathname)) {
+    return dedupe([...keyBased, `${instanceUrl}/instance/status`, `${instanceUrl}/status`]);
+  }
+  const restSendMatch = pathname.match(/\/rest\/(?:v\d+\/)?sendMessage\/([^/]+)\/text$/i);
+  if (restSendMatch) {
+    const prefix = pathname.includes('/rest/v1') ? '/rest/v1' : '/rest';
+    const keyFromPath = encodedKey || encodeURIComponent(restSendMatch[1]);
+    return dedupe([
+      `${origin}${prefix}/instance/${keyFromPath}`,
+      `${origin}${prefix}/instance/connectionState/${keyFromPath}`,
+      ...keyBased,
+    ]);
+  }
+  if (/\/messages\/text$/i.test(pathname)) {
+    return dedupe([instanceUrl.replace(/\/messages\/text$/i, '/status'), ...keyBased]);
+  }
+  return dedupe([
+    ...keyBased,
+    `${instanceUrl}/status`,
+    `${origin}/rest/v1/instance/status`,
+    `${origin}/api/v1/instance/status`,
+  ]);
+}
+
+export function evaluateMegaApiConnectionPayload(
+  httpStatus: number,
+  data: Record<string, unknown>
+): { connected: boolean; state: MegaApiConnectionState; reason: string; tryNextCandidate?: boolean } {
+  if (httpStatus === 401 || httpStatus === 403) {
+    return {
+      connected: false,
+      state: 'auth_failed',
+      reason: `Autenticação recusada pela MegaAPI (HTTP ${httpStatus}).`,
+    };
+  }
+  if (httpStatus < 200 || httpStatus >= 300) {
+    return {
+      connected: false,
+      state: 'error',
+      reason: `Servidor MegaAPI retornou HTTP ${httpStatus} ao validar conexão.`,
+    };
+  }
+
+  const instanceObj = (data.instance as Record<string, unknown> | undefined) || data;
+  const rawState = String(
+    instanceObj.connection_status ||
+      instanceObj.connectionStatus ||
+      instanceObj.status ||
+      instanceObj.state ||
+      data.connection_status ||
+      data.connectionStatus ||
+      data.status ||
+      data.state ||
+      ''
+  )
+    .trim()
+    .toUpperCase();
+
+  const qrCode =
+    (instanceObj.qrcode as string | undefined) ||
+    (instanceObj.qrCode as string | undefined) ||
+    (data.qrcode as string | undefined) ||
+    (data.base64 as string | undefined);
+
+  const rawPhoneJid =
+    (instanceObj.user as { id?: string } | undefined)?.id ||
+    (data.user as { id?: string } | undefined)?.id ||
+    (instanceObj.phone as string | undefined) ||
+    (instanceObj.owner as string | undefined) ||
+    (instanceObj.number as string | undefined) ||
+    (instanceObj.wid as string | undefined) ||
+    (data.phone as string | undefined);
+
+  const hasPhone = Boolean(String(rawPhoneJid || '').replace(/\D/g, ''));
+
+  const isExplicitlyDisconnected =
+    ['DISCONNECTED', 'CLOSE', 'CLOSED', 'LOGOUT', 'OFFLINE'].includes(rawState) ||
+    data.error === true ||
+    data.success === false ||
+    rawState === 'ERROR';
+
+  const isConnected =
+    !isExplicitlyDisconnected &&
+    (instanceObj.connected === true ||
+      instanceObj.phone_connected === true ||
+      data.connected === true ||
+      data.phone_connected === true ||
+      ['CONNECTED', 'OPEN', 'ONLINE', 'AUTHENTICATED'].includes(rawState) ||
+      (hasPhone && !['QRCODE', 'PAIRING', 'CONNECTING'].includes(rawState)));
+
+  if (isConnected) {
+    return { connected: true, state: 'connected', reason: 'Instância conectada ao WhatsApp.' };
+  }
+  if (qrCode || rawState.includes('QR') || rawState === 'CONNECTING' || rawState === 'PAIRING') {
+    return {
+      connected: false,
+      state: 'qrcode_required',
+      reason: 'Instância aguardando leitura do QR Code do WhatsApp.',
+    };
+  }
+  return {
+    connected: false,
+    state: 'disconnected',
+    reason: String(
+      data.message || 'Instância MegaAPI desconectada. Reconecte o WhatsApp no painel da MegaAPI.'
+    ),
+    tryNextCandidate: data.error === true,
+  };
 }
 
 export function computeRetryBackoffMinutes(attemptCount: number): number {

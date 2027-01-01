@@ -7,7 +7,9 @@ import {
   adjustToAllowedWindow,
   buildExecutionIdempotencyKey,
   buildMegaApiSendCandidatesServer,
+  buildMegaApiStatusCandidatesServer,
   computeRetryBackoffMinutes,
+  evaluateMegaApiConnectionPayload,
   formatLocalDateBr,
   formatLocalTimeBr,
   getLocalDateParts,
@@ -570,4 +572,144 @@ test('Regressões de eventos, status MegaAPI, categorias de modelo e regras de c
   assert.match(aptsSrc, /renderWhatsAppTemplateLocal/);
   assert.match(aptsSrc, /megaCreds\.isConfigured && megaCreds\.hasInstanceKey/);
 });
+
+test('post_care (2h) corrige contradição com stepSchedule offset 0 e permanece independente de post_follow_up (7/14/21d)', () => {
+  const completedAt = zonedLocalToUtc(2027, 1, 5, 14, 0, 'America/Sao_Paulo');
+
+  // Cenário real da Clínica Alternativa: interval_value=2h, total_sends=1, lead_time_value=0 e step_schedule legado com offsetMinutes=0
+  const postCareContradictory = makeTrigger({
+    id: 'trig-post-care-1',
+    triggerCode: 'post_care',
+    category: 'post_care',
+    eventType: 'appointment_completed',
+    scheduleMode: 'relative',
+    totalSends: 1,
+    intervalValue: 2,
+    intervalUnit: 'hours',
+    maxDurationDays: 1,
+    leadTimeValue: 0,
+    leadTimeUnit: 'hours',
+    allowedDays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    windowStart: '08:00',
+    windowEnd: '20:00',
+    stepSchedule: [{ stepNumber: 1, offsetMinutes: 0, label: '1º envio imediato' }],
+  });
+
+  const plannedPostCare = planAutomationSteps({
+    trigger: postCareContradictory,
+    nowUtc: completedAt,
+    appointmentEventUtc: completedAt,
+  });
+  assert.equal(plannedPostCare.steps.length, 1);
+  assert.equal(plannedPostCare.steps[0].sourceEventRef, 'appointment_completed');
+  assert.equal(formatLocalDateBr(plannedPostCare.steps[0].scheduledFor, 'America/Sao_Paulo'), '05/01/2027');
+  assert.equal(formatLocalTimeBr(plannedPostCare.steps[0].scheduledFor, 'America/Sao_Paulo'), '16:00');
+
+  // post_follow_up (7, 14 e 21 dias) com stepSchedule vazio e leadTimeValue=0 -> 10080, 20160, 30240 min
+  const postFollowUpNoLead = makeTrigger({
+    id: 'trig-post-followup-1',
+    triggerCode: 'post_follow_up',
+    category: 'post_care',
+    eventType: 'post_care',
+    scheduleMode: 'fixed_time',
+    totalSends: 3,
+    intervalValue: 7,
+    intervalUnit: 'days',
+    maxDurationDays: 21,
+    leadTimeValue: 0,
+    leadTimeUnit: 'days',
+    preferredSendTime: '10:00',
+    allowedDays: ['mon', 'tue', 'wed', 'thu', 'fri'],
+    windowStart: '09:00',
+    windowEnd: '18:00',
+    stepSchedule: [],
+  });
+
+  const plannedFollowUp = planAutomationSteps({
+    trigger: postFollowUpNoLead,
+    nowUtc: completedAt,
+    appointmentEventUtc: completedAt,
+  });
+  assert.equal(plannedFollowUp.steps.length, 3);
+  assert.equal(plannedFollowUp.steps[0].sourceEventRef, 'post_care');
+  assert.equal(formatLocalDateBr(plannedFollowUp.steps[0].scheduledFor, 'America/Sao_Paulo'), '12/01/2027');
+  assert.equal(formatLocalDateBr(plannedFollowUp.steps[1].scheduledFor, 'America/Sao_Paulo'), '19/01/2027');
+  assert.equal(formatLocalDateBr(plannedFollowUp.steps[2].scheduledFor, 'America/Sao_Paulo'), '26/01/2027');
+  assert.equal(formatLocalTimeBr(plannedFollowUp.steps[0].scheduledFor, 'America/Sao_Paulo'), '10:00');
+
+  // Chaves de idempotência independentes entre post_care e post_follow_up, e entre atendimentos diferentes do mesmo paciente
+  const keyPostCareApt1 = buildExecutionIdempotencyKey({
+    organizationId: 'org-a',
+    triggerId: postCareContradictory.id,
+    appointmentId: 'apt-1',
+    patientId: 'pat-1',
+    patientPhone: '5522999089122',
+    stepNumber: 1,
+    sourceEventRef: plannedPostCare.steps[0].sourceEventRef,
+  });
+  const keyFollowUpApt1Step1 = buildExecutionIdempotencyKey({
+    organizationId: 'org-a',
+    triggerId: postFollowUpNoLead.id,
+    appointmentId: 'apt-1',
+    patientId: 'pat-1',
+    patientPhone: '5522999089122',
+    stepNumber: 1,
+    sourceEventRef: plannedFollowUp.steps[0].sourceEventRef,
+  });
+  const keyPostCareApt2 = buildExecutionIdempotencyKey({
+    organizationId: 'org-a',
+    triggerId: postCareContradictory.id,
+    appointmentId: 'apt-2',
+    patientId: 'pat-1',
+    patientPhone: '5522999089122',
+    stepNumber: 1,
+    sourceEventRef: plannedPostCare.steps[0].sourceEventRef,
+  });
+  assert.notEqual(keyPostCareApt1, keyFollowUpApt1Step1);
+  assert.notEqual(keyPostCareApt1, keyPostCareApt2);
+});
+
+test('Validação real da conexão MegaAPI, isolamento de despacho por organização e separação do prontuário', () => {
+  // Endpoints oficiais de status (espelham src/services/megaApiService.ts)
+  const statusCandidates = buildMegaApiStatusCandidatesServer(
+    'https://apibusiness1.megaapi.com.br',
+    'megabusiness-TESTKEY'
+  );
+  assert.equal(statusCandidates[0], 'https://apibusiness1.megaapi.com.br/rest/instance/megabusiness-TESTKEY');
+  assert.ok(statusCandidates.some((u) => u.includes('/rest/instance/connectionState/megabusiness-TESTKEY')));
+
+  // Classificação de estados reais (nunca assume conectado por campos preenchidos)
+  assert.equal(evaluateMegaApiConnectionPayload(200, { instance: { status: 'connected', user: { id: '5522999089122@s.whatsapp.net' } } }).connected, true);
+  assert.equal(evaluateMegaApiConnectionPayload(200, { instance: { status: 'disconnected' } }).state, 'disconnected');
+  assert.equal(evaluateMegaApiConnectionPayload(200, { instance: { status: 'close' } }).connected, false);
+  assert.equal(evaluateMegaApiConnectionPayload(200, { instance: { status: 'qrcode', qrcode: 'data:image/png;base64,abc' } }).state, 'qrcode_required');
+  assert.equal(evaluateMegaApiConnectionPayload(200, { error: true, message: 'Instance offline' }).connected, false);
+  assert.equal(evaluateMegaApiConnectionPayload(401, { message: 'Unauthorized' }).state, 'auth_failed');
+
+  // Scheduler isola despacho por organização, suspende desconectada e expõe claimErrors
+  const edgeFn = read('supabase/functions/whatsapp-automation-scheduler/index.ts');
+  assert.match(edgeFn, /checkMegaApiConnectionServer/);
+  assert.match(edgeFn, /suspendedOrganizations/);
+  assert.match(edgeFn, /claimErrors/);
+  assert.match(edgeFn, /p_organization_id:\s*orgId/);
+  assert.match(edgeFn, /outcome:\s*'suspended'/);
+  assert.match(edgeFn, /\.neq\('id',\s*execId\)/);
+  assert.match(edgeFn, /isCriticalLifecycleEvent/);
+
+  // AutomationTriggerForm não grava mais offsetMinutes=0 contraditório para 1 envio relativo com intervalValue > 0
+  const formSrc = read('src/modules/communication/AutomationTriggerForm.tsx');
+  assert.match(formSrc, /usesSingleRelativeInterval/);
+  assert.match(formSrc, /usesPostCareFollowUpInterval/);
+
+  // Assinatura do prontuário NÃO conclui agendamento na agenda nem dispara enqueue_appointment_event
+  const medDir = path.join(ROOT, 'src/modules/medical-records');
+  if (fs.existsSync(medDir)) {
+    const medFiles = fs.readdirSync(medDir).filter((f) => f.endsWith('.ts') || f.endsWith('.tsx'));
+    for (const file of medFiles) {
+      const src = fs.readFileSync(path.join(medDir, file), 'utf8');
+      assert.doesNotMatch(src, /updateAppointmentStatusInCloud|enqueue_appointment_event/);
+    }
+  }
+});
+
 

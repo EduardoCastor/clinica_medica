@@ -560,13 +560,37 @@ export function planAutomationSteps(params: {
     const sourceEventRef = trigger.eventType;
 
     const steps: PlannedTriggerStep[] = [];
+    const usesSingleRelativeIntervalFallback =
+      totalSends === 1 &&
+      trigger.scheduleMode === 'relative' &&
+      leadMins === 0 &&
+      intervalMins > 0;
+    const usesPostCareFollowUpIntervalFallback =
+      trigger.eventType === 'post_care' &&
+      totalSends > 1 &&
+      leadMins === 0 &&
+      intervalMins > 0;
+
     for (let stepNum = 1; stepNum <= totalSends; stepNum++) {
       const explicitStep = trigger.stepSchedule?.find((s) => Number(s.stepNumber) === stepNum);
       let offsetMins: number;
       if (explicitStep && Number.isFinite(Number(explicitStep.offsetMinutes))) {
-        offsetMins = Number(explicitStep.offsetMinutes);
+        const explicitOffset = Number(explicitStep.offsetMinutes);
+        // Protect against contradictory single-send relative configs where interval_value > 0
+        // (e.g. post_care = 2h) but stale UI/seed persisted stepSchedule[0].offsetMinutes = 0.
+        if (stepNum === 1 && explicitOffset === 0 && usesSingleRelativeIntervalFallback) {
+          offsetMins = intervalMins;
+        } else {
+          offsetMins = explicitOffset;
+        }
       } else if (stepNum === 1) {
-        offsetMins = leadMins;
+        if (usesSingleRelativeIntervalFallback || usesPostCareFollowUpIntervalFallback) {
+          offsetMins = intervalMins;
+        } else {
+          offsetMins = leadMins;
+        }
+      } else if (usesPostCareFollowUpIntervalFallback) {
+        offsetMins = stepNum * intervalMins;
       } else {
         offsetMins = leadMins + (stepNum - 1) * intervalMins;
       }
@@ -575,18 +599,39 @@ export function planAutomationSteps(params: {
         break;
       }
 
-      let rawTarget = new Date(eventUtc.getTime() + offsetMins * 60 * 1000);
+      let rawTarget: Date;
       if (trigger.scheduleMode === 'fixed_time') {
-        const localTarget = getLocalDateParts(rawTarget, tz);
+        const eventLocal = getLocalDateParts(eventUtc, tz);
         const prefMin = parseTimeToMinutes(trigger.preferredSendTime, 10 * 60);
-        rawTarget = zonedLocalToUtc(
-          localTarget.year,
-          localTarget.month,
-          localTarget.day,
-          Math.floor(prefMin / 60),
-          prefMin % 60,
-          tz
-        );
+        if (offsetMins >= 0 && offsetMins % 1440 === 0) {
+          const calTarget = addLocalCalendarDays(
+            eventLocal.year,
+            eventLocal.month,
+            eventLocal.day,
+            offsetMins / 1440
+          );
+          rawTarget = zonedLocalToUtc(
+            calTarget.year,
+            calTarget.month,
+            calTarget.day,
+            Math.floor(prefMin / 60),
+            prefMin % 60,
+            tz
+          );
+        } else {
+          const shifted = new Date(eventUtc.getTime() + offsetMins * 60 * 1000);
+          const localTarget = getLocalDateParts(shifted, tz);
+          rawTarget = zonedLocalToUtc(
+            localTarget.year,
+            localTarget.month,
+            localTarget.day,
+            Math.floor(prefMin / 60),
+            prefMin % 60,
+            tz
+          );
+        }
+      } else {
+        rawTarget = new Date(eventUtc.getTime() + offsetMins * 60 * 1000);
       }
 
       const adj = adjustToAllowedWindow(rawTarget, windowRule);
@@ -801,6 +846,163 @@ export function buildMegaApiSendCandidatesServer(
   return candidates;
 }
 
+export type MegaApiConnectionState =
+  | 'connected'
+  | 'qrcode_required'
+  | 'disconnected'
+  | 'auth_failed'
+  | 'unconfigured'
+  | 'error';
+
+/**
+ * Official MegaAPI instance status endpoint candidates matching src/services/megaApiService.ts.
+ * Zero invented endpoints.
+ */
+export function buildMegaApiStatusCandidatesServer(
+  instanceUrl: string,
+  instanceKey: string
+): string[] {
+  const parsed = new URL(instanceUrl);
+  const origin = parsed.origin;
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  const cleanKey = instanceKey.trim();
+  const encodedKey = cleanKey ? encodeURIComponent(cleanKey) : '';
+  const dedupe = (urls: string[]) => Array.from(new Set(urls.filter(Boolean)));
+
+  const keyBased = encodedKey
+    ? [
+        `${origin}/rest/instance/${encodedKey}`,
+        `${origin}/rest/instance/connectionState/${encodedKey}`,
+        `${origin}/rest/v1/instance/connectionState/${encodedKey}`,
+        `${origin}/rest/v1/instance/${encodedKey}`,
+        `${origin}/rest/v1/instance/status?instanceKey=${encodedKey}`,
+        `${origin}/api/v1/instance/status?instanceKey=${encodedKey}`,
+        `${origin}/v2/instances/${encodedKey}/status`,
+      ]
+    : [];
+
+  if (!pathname) {
+    return dedupe([
+      ...keyBased,
+      `${origin}/rest/instance/status`,
+      `${origin}/rest/v1/instance/status`,
+      `${origin}/api/v1/instance/status`,
+      `${origin}/v2/instances/status`,
+    ]);
+  }
+  if (/\/(status|connectionState)(\/|$)/i.test(pathname)) {
+    return dedupe([instanceUrl, ...keyBased]);
+  }
+  if (/^\/(rest|api)(\/v\d+)?$/i.test(pathname)) {
+    return dedupe([...keyBased, `${instanceUrl}/instance/status`, `${instanceUrl}/status`]);
+  }
+  const restSendMatch = pathname.match(/\/rest\/(?:v\d+\/)?sendMessage\/([^/]+)\/text$/i);
+  if (restSendMatch) {
+    const prefix = pathname.includes('/rest/v1') ? '/rest/v1' : '/rest';
+    const keyFromPath = encodedKey || encodeURIComponent(restSendMatch[1]);
+    return dedupe([
+      `${origin}${prefix}/instance/${keyFromPath}`,
+      `${origin}${prefix}/instance/connectionState/${keyFromPath}`,
+      ...keyBased,
+    ]);
+  }
+  if (/\/messages\/text$/i.test(pathname)) {
+    return dedupe([instanceUrl.replace(/\/messages\/text$/i, '/status'), ...keyBased]);
+  }
+  return dedupe([
+    ...keyBased,
+    `${instanceUrl}/status`,
+    `${origin}/rest/v1/instance/status`,
+    `${origin}/api/v1/instance/status`,
+  ]);
+}
+
+export function evaluateMegaApiConnectionPayload(
+  httpStatus: number,
+  data: Record<string, unknown>
+): { connected: boolean; state: MegaApiConnectionState; reason: string; tryNextCandidate?: boolean } {
+  if (httpStatus === 401 || httpStatus === 403) {
+    return {
+      connected: false,
+      state: 'auth_failed',
+      reason: `Autenticação recusada pela MegaAPI (HTTP ${httpStatus}).`,
+    };
+  }
+  if (httpStatus < 200 || httpStatus >= 300) {
+    return {
+      connected: false,
+      state: 'error',
+      reason: `Servidor MegaAPI retornou HTTP ${httpStatus} ao validar conexão.`,
+    };
+  }
+
+  const instanceObj = (data.instance as Record<string, unknown> | undefined) || data;
+  const rawState = String(
+    instanceObj.connection_status ||
+      instanceObj.connectionStatus ||
+      instanceObj.status ||
+      instanceObj.state ||
+      data.connection_status ||
+      data.connectionStatus ||
+      data.status ||
+      data.state ||
+      ''
+  )
+    .trim()
+    .toUpperCase();
+
+  const qrCode =
+    (instanceObj.qrcode as string | undefined) ||
+    (instanceObj.qrCode as string | undefined) ||
+    (data.qrcode as string | undefined) ||
+    (data.base64 as string | undefined);
+
+  const rawPhoneJid =
+    (instanceObj.user as { id?: string } | undefined)?.id ||
+    (data.user as { id?: string } | undefined)?.id ||
+    (instanceObj.phone as string | undefined) ||
+    (instanceObj.owner as string | undefined) ||
+    (instanceObj.number as string | undefined) ||
+    (instanceObj.wid as string | undefined) ||
+    (data.phone as string | undefined);
+
+  const hasPhone = Boolean(String(rawPhoneJid || '').replace(/\D/g, ''));
+
+  const isExplicitlyDisconnected =
+    ['DISCONNECTED', 'CLOSE', 'CLOSED', 'LOGOUT', 'OFFLINE'].includes(rawState) ||
+    data.error === true ||
+    data.success === false ||
+    rawState === 'ERROR';
+
+  const isConnected =
+    !isExplicitlyDisconnected &&
+    (instanceObj.connected === true ||
+      instanceObj.phone_connected === true ||
+      data.connected === true ||
+      data.phone_connected === true ||
+      ['CONNECTED', 'OPEN', 'ONLINE', 'AUTHENTICATED'].includes(rawState) ||
+      (hasPhone && !['QRCODE', 'PAIRING', 'CONNECTING'].includes(rawState)));
+
+  if (isConnected) {
+    return { connected: true, state: 'connected', reason: 'Instância conectada ao WhatsApp.' };
+  }
+  if (qrCode || rawState.includes('QR') || rawState === 'CONNECTING' || rawState === 'PAIRING') {
+    return {
+      connected: false,
+      state: 'qrcode_required',
+      reason: 'Instância aguardando leitura do QR Code do WhatsApp.',
+    };
+  }
+  return {
+    connected: false,
+    state: 'disconnected',
+    reason: String(
+      data.message || 'Instância MegaAPI desconectada. Reconecte o WhatsApp no painel da MegaAPI.'
+    ),
+    tryNextCandidate: data.error === true,
+  };
+}
+
 export function computeRetryBackoffMinutes(attemptCount: number): number {
   const schedule = [5, 15, 45, 120, 240];
   const idx = Math.min(Math.max(Number(attemptCount) - 1, 0), schedule.length - 1);
@@ -978,8 +1180,121 @@ function buildBranchAddress(branch: Record<string, unknown> | null): string {
   return [streetPart, branch.neighborhood, cityPart].filter(Boolean).join(' - ');
 }
 
+interface MegaApiConnectionCheck {
+  connected: boolean;
+  status: MegaApiConnectionState;
+  httpStatus?: number;
+  errorCode: string;
+  message: string;
+}
+
+function connectionStateToErrorCode(state: MegaApiConnectionState): string {
+  switch (state) {
+    case 'connected':
+      return '';
+    case 'unconfigured':
+      return 'WHATSAPP_NOT_CONFIGURED';
+    case 'qrcode_required':
+      return 'WHATSAPP_QRCODE_REQUIRED';
+    case 'auth_failed':
+      return 'WHATSAPP_AUTH_FAILED';
+    case 'disconnected':
+      return 'WHATSAPP_DISCONNECTED';
+    default:
+      return 'WHATSAPP_CONNECTION_ERROR';
+  }
+}
+
+async function checkMegaApiConnectionServer(
+  clinic: ClinicCreds,
+  organizationId: string,
+  connectionCache: Map<string, MegaApiConnectionCheck>
+): Promise<MegaApiConnectionCheck> {
+  const cached = connectionCache.get(organizationId);
+  if (cached) return cached;
+
+  if (!clinic.configured) {
+    const res: MegaApiConnectionCheck = {
+      connected: false,
+      status: 'unconfigured',
+      errorCode: 'WHATSAPP_NOT_CONFIGURED',
+      message: 'Credenciais MegaAPI não configuradas para esta clínica.',
+    };
+    connectionCache.set(organizationId, res);
+    return res;
+  }
+
+  const candidates = buildMegaApiStatusCandidatesServer(clinic.instanceUrl, clinic.instanceKey);
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${clinic.token}`,
+    instancekey: clinic.instanceKey,
+    key: clinic.instanceKey,
+  };
+
+  let lastStatus: number | undefined;
+  let fallback: MegaApiConnectionCheck | null = null;
+
+  for (const endpoint of candidates) {
+    try {
+      const response = await fetch(endpoint, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(10000),
+      });
+      lastStatus = response.status;
+      if (response.status === 404) {
+        continue;
+      }
+
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      const evaluated = evaluateMegaApiConnectionPayload(response.status, data);
+      const check: MegaApiConnectionCheck = {
+        connected: evaluated.connected,
+        status: evaluated.state,
+        httpStatus: response.status,
+        errorCode: connectionStateToErrorCode(evaluated.state),
+        message: redactSensitiveText(evaluated.reason, [clinic.token, clinic.instanceKey]),
+      };
+
+      if (evaluated.tryNextCandidate) {
+        fallback = check;
+        continue;
+      }
+
+      connectionCache.set(organizationId, check);
+      return check;
+    } catch (err) {
+      const safeErr = redactSensitiveText(
+        err instanceof Error ? err.message : String(err),
+        [clinic.token, clinic.instanceKey]
+      );
+      const check: MegaApiConnectionCheck = {
+        connected: false,
+        status: 'error',
+        errorCode: 'WHATSAPP_CONNECTION_ERROR',
+        message: `Falha ao validar conexão MegaAPI da clínica: ${safeErr}`,
+      };
+      connectionCache.set(organizationId, check);
+      return check;
+    }
+  }
+
+  const finalCheck: MegaApiConnectionCheck = fallback || {
+    connected: false,
+    status: 'error',
+    httpStatus: lastStatus || 404,
+    errorCode: 'WHATSAPP_CONNECTION_ERROR',
+    message: 'Nenhum endpoint de status da MegaAPI respondeu para esta instância.',
+  };
+  connectionCache.set(organizationId, finalCheck);
+  return finalCheck;
+}
+
 interface EnqueueSummary {
   organizationId: string;
+  connectionStatus?: MegaApiConnectionState;
+  connectionError?: string;
   skippedReason?: string;
   enqueued: number;
   duplicatesIgnored: number;
@@ -993,13 +1308,14 @@ async function enqueueForOrganization(params: {
   organizationId: string;
   orgTimezone: string;
   clinic: ClinicCreds;
+  connectionCache: Map<string, MegaApiConnectionCheck>;
   nowUtc: Date;
   dryRun: boolean;
   maxOverdueMinutes: number;
   maxEventAgeHours: number;
   upcomingHorizonHours: number;
 }): Promise<EnqueueSummary> {
-  const { admin, organizationId, orgTimezone, clinic, nowUtc, dryRun } = params;
+  const { admin, organizationId, orgTimezone, clinic, connectionCache, nowUtc, dryRun } = params;
   const summary: EnqueueSummary = {
     organizationId,
     enqueued: 0,
@@ -1010,7 +1326,16 @@ async function enqueueForOrganization(params: {
   };
 
   if (!clinic.configured) {
+    summary.connectionStatus = 'unconfigured';
     summary.skippedReason = 'WHATSAPP_NOT_CONFIGURED';
+    return summary;
+  }
+
+  const conn = await checkMegaApiConnectionServer(clinic, organizationId, connectionCache);
+  summary.connectionStatus = conn.status;
+  if (!conn.connected) {
+    summary.connectionError = conn.message;
+    summary.skippedReason = conn.errorCode;
     return summary;
   }
 
@@ -1320,6 +1645,14 @@ interface DispatchSummary {
   skipped: number;
   cancelled: number;
   deferred: number;
+  suspended: number;
+  suspendedOrganizations: Array<{
+    organizationId: string;
+    status: MegaApiConnectionState;
+    errorCode: string;
+    error: string;
+  }>;
+  claimErrors: string[];
 }
 
 async function sendViaMegaApiServer(params: {
@@ -1432,7 +1765,8 @@ type SingleExecutionOutcome =
   | 'retried'
   | 'skipped'
   | 'cancelled'
-  | 'deferred';
+  | 'deferred'
+  | 'suspended';
 
 interface SingleExecutionResult {
   outcome: SingleExecutionOutcome;
@@ -1446,9 +1780,10 @@ async function processClaimedExecution(params: {
   admin: SupabaseClient;
   row: Record<string, unknown>;
   clinicCache: Map<string, ClinicCreds>;
+  connectionCache: Map<string, MegaApiConnectionCheck>;
   nowUtc: Date;
 }): Promise<SingleExecutionResult> {
-  const { admin, row, clinicCache, nowUtc } = params;
+  const { admin, row, clinicCache, connectionCache, nowUtc } = params;
 
   const finalizeRow = async (
     executionId: string,
@@ -1501,6 +1836,27 @@ async function processClaimedExecution(params: {
       error_message: errorMessage,
     });
     return { outcome: 'skipped', errorCode: 'WHATSAPP_NOT_CONFIGURED', errorMessage };
+  }
+
+  // Verify REAL MegaAPI connection status for this organization (never assume connected from non-null fields)
+  const conn = await checkMegaApiConnectionServer(clinic, orgId, connectionCache);
+  if (!conn.connected) {
+    const deferMins = conn.status === 'auth_failed' ? 60 : 15;
+    const deferUntil = new Date(Date.now() + deferMins * 60 * 1000).toISOString();
+    await finalizeRow(execId, {
+      status: 'pending',
+      attempt_count: Math.max(0, attemptCount - 1),
+      next_attempt_at: deferUntil,
+      provider_status_code: conn.httpStatus || null,
+      provider_error_code: conn.errorCode,
+      error_message: conn.message,
+    });
+    return {
+      outcome: 'suspended',
+      statusCode: conn.httpStatus,
+      errorCode: conn.errorCode,
+      errorMessage: conn.message,
+    };
   }
 
   // Re-verify patient is still active and belongs to the exact same tenant
@@ -1614,20 +1970,45 @@ async function processClaimedExecution(params: {
 
   const dailyLimit = Number(smartRules.dailyLimitPerPatient ?? 0);
   const minIntervalMins = Number(smartRules.minIntervalMinutesPerPatient ?? 0);
+  const execEventType = String(row.event_type || row.trigger_event_type || '');
+  const isCriticalLifecycleEvent =
+    execEventType === 'appointment_completed' ||
+    execEventType === 'post_care' ||
+    execEventType === 'appointment_cancelled';
   if (patientId && (dailyLimit > 0 || minIntervalMins > 0)) {
     const lookback24h = new Date(nowUtc.getTime() - 24 * 60 * 60 * 1000).toISOString();
     const { data: recentSent } = await admin
       .from('whatsapp_automation_executions')
-      .select('executed_at')
+      .select('appointment_id, executed_at')
       .eq('organization_id', orgId)
       .eq('patient_id', patientId)
+      .neq('id', execId)
       .in('status', ['sent', 'delivered'])
       .gte('executed_at', lookback24h)
       .order('executed_at', { ascending: false })
-      .limit(10);
+      .limit(20);
 
-    const sentList = (recentSent || []) as Array<{ executed_at?: string }>;
+    const sentList = (recentSent || []) as Array<{ appointment_id?: string | null; executed_at?: string }>;
     if (dailyLimit > 0 && sentList.length >= dailyLimit) {
+      const hasOnlyOtherAppointments =
+        Boolean(appointmentId) &&
+        sentList.every((s) => !s.appointment_id || String(s.appointment_id) !== appointmentId);
+      if (isCriticalLifecycleEvent && hasOnlyOtherAppointments) {
+        const oldestMs = Date.parse(sentList[sentList.length - 1]?.executed_at || '');
+        const deferUntil = new Date(
+          (!Number.isNaN(oldestMs) ? oldestMs : nowUtc.getTime()) + 24 * 60 * 60 * 1000 + 60_000
+        ).toISOString();
+        const errorMessage =
+          'Adiado por limite diário do paciente (outros atendimentos); será reavaliado sem descartar.';
+        await finalizeRow(execId, {
+          status: 'pending',
+          attempt_count: Math.max(0, attemptCount - 1),
+          next_attempt_at: deferUntil,
+          provider_error_code: 'THROTTLED_DEFERRED',
+          error_message: errorMessage,
+        });
+        return { outcome: 'deferred', errorCode: 'THROTTLED_DEFERRED', errorMessage };
+      }
       const errorMessage = `Limite diário de ${dailyLimit} envio(s) automáticos atingido para este paciente.`;
       await finalizeRow(execId, {
         status: 'skipped',
@@ -1809,11 +2190,13 @@ async function dispatchClaimedQueue(params: {
   admin: SupabaseClient;
   workerId: string;
   batchLimit: number;
-  organizationId?: string | null;
+  organizationIds: string[];
   clinicCache: Map<string, ClinicCreds>;
+  connectionCache: Map<string, MegaApiConnectionCheck>;
   nowUtc: Date;
 }): Promise<DispatchSummary> {
-  const { admin, workerId, batchLimit, organizationId, clinicCache, nowUtc } = params;
+  const { admin, workerId, batchLimit, organizationIds, clinicCache, connectionCache, nowUtc } =
+    params;
   const summary: DispatchSummary = {
     claimed: 0,
     sent: 0,
@@ -1822,27 +2205,83 @@ async function dispatchClaimedQueue(params: {
     skipped: 0,
     cancelled: 0,
     deferred: 0,
+    suspended: 0,
+    suspendedOrganizations: [],
+    claimErrors: [],
   };
 
-  const { data: claimedRows, error: claimErr } = await admin.rpc(
-    'nexclin_claim_whatsapp_executions',
-    {
-      p_worker_id: workerId,
-      p_limit: batchLimit,
-      p_organization_id: organizationId || null,
-      p_stale_lock_minutes: 10,
+  let remainingBudget = batchLimit;
+
+  for (const orgId of organizationIds) {
+    if (remainingBudget <= 0) break;
+    const clinic = clinicCache.get(orgId);
+    if (!clinic || !clinic.configured) {
+      summary.suspendedOrganizations.push({
+        organizationId: orgId,
+        status: 'unconfigured',
+        errorCode: 'WHATSAPP_NOT_CONFIGURED',
+        error: 'Credenciais MegaAPI não configuradas para esta clínica.',
+      });
+      continue;
     }
-  );
 
-  if (claimErr || !Array.isArray(claimedRows) || claimedRows.length === 0) {
-    return summary;
-  }
+    const conn = await checkMegaApiConnectionServer(clinic, orgId, connectionCache);
+    if (!conn.connected) {
+      summary.suspendedOrganizations.push({
+        organizationId: orgId,
+        status: conn.status,
+        errorCode: conn.errorCode,
+        error: conn.message,
+      });
+      continue;
+    }
 
-  summary.claimed = claimedRows.length;
+    try {
+      const { data: claimedRows, error: claimErr } = await admin.rpc(
+        'nexclin_claim_whatsapp_executions',
+        {
+          p_worker_id: workerId,
+          p_limit: remainingBudget,
+          p_organization_id: orgId,
+          p_stale_lock_minutes: 10,
+        }
+      );
 
-  for (const row of claimedRows as Array<Record<string, unknown>>) {
-    const res = await processClaimedExecution({ admin, row, clinicCache, nowUtc });
-    summary[res.outcome] += 1;
+      if (claimErr) {
+        summary.claimErrors.push(
+          `${orgId}: ${redactSensitiveText(claimErr.message || 'Erro ao reivindicar fila.', [clinic.token, clinic.instanceKey])}`
+        );
+        continue;
+      }
+      if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+        continue;
+      }
+
+      summary.claimed += claimedRows.length;
+      remainingBudget = Math.max(0, remainingBudget - claimedRows.length);
+
+      for (const row of claimedRows as Array<Record<string, unknown>>) {
+        try {
+          const res = await processClaimedExecution({
+            admin,
+            row,
+            clinicCache,
+            connectionCache,
+            nowUtc,
+          });
+          summary[res.outcome] += 1;
+        } catch (execErr) {
+          summary.failed += 1;
+          summary.claimErrors.push(
+            `${orgId}: ${redactSensitiveText(execErr instanceof Error ? execErr.message : String(execErr), [clinic.token, clinic.instanceKey])}`
+          );
+        }
+      }
+    } catch (orgErr) {
+      summary.claimErrors.push(
+        `${orgId}: ${redactSensitiveText(orgErr instanceof Error ? orgErr.message : String(orgErr), [clinic.token, clinic.instanceKey])}`
+      );
+    }
   }
 
   return summary;
@@ -2021,6 +2460,8 @@ async function enqueueAppointmentEvent(params: {
   };
 
   const clinicCache = new Map<string, ClinicCreds>([[organizationId, clinic]]);
+  const connectionCache = new Map<string, MegaApiConnectionCheck>();
+  const connCheck = await checkMegaApiConnectionServer(clinic, organizationId, connectionCache);
 
   for (const trigRow of triggerRows as Array<Record<string, unknown>>) {
     const trig = mapTriggerRow(trigRow);
@@ -2150,6 +2591,32 @@ async function enqueueAppointmentEvent(params: {
       }
 
       baseResult.enqueued += 1;
+      if (!connCheck.connected) {
+        const deferMins = connCheck.status === 'auth_failed' ? 60 : 15;
+        await admin
+          .from('whatsapp_automation_executions')
+          .update({
+            next_attempt_at: new Date(Date.now() + deferMins * 60 * 1000).toISOString(),
+            provider_status_code: connCheck.httpStatus || null,
+            provider_error_code: connCheck.errorCode,
+            error_message: connCheck.message,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', String(inserted.id))
+          .eq('organization_id', organizationId);
+        baseResult.queued += 1;
+        baseResult.triggerResults.push({
+          triggerId: trig.id,
+          triggerName: trig.name,
+          eventType: trig.eventType,
+          outcome: 'queued',
+          scheduledFor: step.scheduledFor.toISOString(),
+          errorCode: connCheck.errorCode,
+          reason: connCheck.message,
+        });
+        continue;
+      }
+
       const isDueNow = step.scheduledFor.getTime() <= nowUtc.getTime() + 60_000;
       if (!isDueNow) {
         baseResult.queued += 1;
@@ -2220,6 +2687,7 @@ async function enqueueAppointmentEvent(params: {
           trigger_event_type: trig.eventType,
         },
         clinicCache,
+        connectionCache,
         nowUtc,
       });
 
@@ -2448,6 +2916,8 @@ Deno.serve(async (req: Request) => {
   }
 
   const clinicCache = new Map<string, ClinicCreds>();
+  const connectionCache = new Map<string, MegaApiConnectionCheck>();
+  const eligibleOrgIds: string[] = [];
   const enqueueResults: EnqueueSummary[] = [];
 
   for (const org of (orgRows || []) as Array<Record<string, unknown>>) {
@@ -2465,6 +2935,7 @@ Deno.serve(async (req: Request) => {
     if (!parsedClinic) {
       enqueueResults.push({
         organizationId: orgId,
+        connectionStatus: 'unconfigured',
         skippedReason: 'CLINIC_NOT_FOUND',
         enqueued: 0,
         duplicatesIgnored: 0,
@@ -2476,11 +2947,13 @@ Deno.serve(async (req: Request) => {
     }
 
     clinicCache.set(orgId, parsedClinic);
+    eligibleOrgIds.push(orgId);
     const res = await enqueueForOrganization({
       admin,
       organizationId: orgId,
       orgTimezone: orgTz,
       clinic: parsedClinic,
+      connectionCache,
       nowUtc,
       dryRun,
       maxOverdueMinutes,
@@ -2499,13 +2972,17 @@ Deno.serve(async (req: Request) => {
         skipped: 0,
         cancelled: 0,
         deferred: 0,
+        suspended: 0,
+        suspendedOrganizations: [],
+        claimErrors: [],
       }
     : await dispatchClaimedQueue({
         admin,
         workerId,
         batchLimit,
-        organizationId: targetOrgId,
+        organizationIds: eligibleOrgIds,
         clinicCache,
+        connectionCache,
         nowUtc,
       });
 

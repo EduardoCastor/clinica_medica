@@ -66,7 +66,8 @@ function buildStepSchedule(
   scheduleMode: AutomationScheduleMode,
   leadTimeValue: number,
   leadTimeUnit: AutomationLeadTimeUnit,
-  preferredSendTime: string
+  preferredSendTime: string,
+  eventType?: AutomationEventType
 ): AutomationStepDefinition[] {
   const baseLeadMinutes =
     leadTimeUnit === 'minutes'
@@ -75,26 +76,46 @@ function buildStepSchedule(
         ? leadTimeValue * 60
         : leadTimeValue * 24 * 60;
   const intervalMinutes = intervalToMinutes(intervalValue, intervalUnit);
+  const unitLabel =
+    intervalUnit === 'minutes'
+      ? 'min'
+      : intervalUnit === 'hours'
+        ? 'h'
+        : intervalUnit === 'days'
+          ? 'dia(s)'
+          : 'sem.';
+  const usesSingleRelativeInterval =
+    totalSends === 1 &&
+    scheduleMode === 'relative' &&
+    baseLeadMinutes === 0 &&
+    intervalMinutes > 0;
+  const usesPostCareFollowUpInterval =
+    eventType === 'post_care' &&
+    totalSends > 1 &&
+    baseLeadMinutes === 0 &&
+    intervalMinutes > 0;
 
   return Array.from({ length: Math.max(1, totalSends) }, (_, idx) => {
     const stepNumber = idx + 1;
-    const offsetMinutes = baseLeadMinutes + idx * intervalMinutes;
+    const offsetMinutes = usesSingleRelativeInterval
+      ? intervalMinutes
+      : usesPostCareFollowUpInterval
+        ? stepNumber * intervalMinutes
+        : baseLeadMinutes + idx * intervalMinutes;
     const label =
       idx === 0
         ? scheduleMode === 'fixed_time'
-          ? `1º envio às ${preferredSendTime}`
-          : baseLeadMinutes === 0
-            ? '1º envio imediato'
-            : `1º envio (${leadTimeValue} ${leadTimeUnit === 'minutes' ? 'min' : leadTimeUnit === 'hours' ? 'h' : 'dia(s)'})`
-        : `${stepNumber}º envio (+${idx * intervalValue} ${
-            intervalUnit === 'minutes'
-              ? 'min'
-              : intervalUnit === 'hours'
-                ? 'h'
-                : intervalUnit === 'days'
-                  ? 'dia(s)'
-                  : 'sem.'
-          })`;
+          ? usesPostCareFollowUpInterval
+            ? `1º envio (+${intervalValue} ${unitLabel} às ${preferredSendTime})`
+            : `1º envio às ${preferredSendTime}`
+          : usesSingleRelativeInterval
+            ? `1º envio (${intervalValue} ${unitLabel} após o evento)`
+            : baseLeadMinutes === 0
+              ? '1º envio imediato'
+              : `1º envio (${leadTimeValue} ${leadTimeUnit === 'minutes' ? 'min' : leadTimeUnit === 'hours' ? 'h' : 'dia(s)'})`
+        : `${stepNumber}º envio (+${
+            (usesPostCareFollowUpInterval ? stepNumber : idx) * intervalValue
+          } ${unitLabel})`;
     return {
       stepNumber,
       offsetMinutes,
@@ -337,7 +358,8 @@ export const AutomationTriggerForm: React.FC<AutomationTriggerFormProps> = ({
         scheduleMode,
         leadTimeValue,
         leadTimeUnit,
-        preferredSendTime
+        preferredSendTime,
+        eventType
       ),
       createdAt: initialTrigger?.createdAt || nowIso,
       updatedAt: nowIso,
@@ -879,7 +901,12 @@ export const AutomationTriggerForm: React.FC<AutomationTriggerFormProps> = ({
                   ? `Em horário fixo, ${leadTimeValue} horas equivale a ${leadTimeValue / 24} dia(s) antes, enviado às ${preferredSendTime}.`
                   : scheduleMode === 'fixed_time' && leadTimeUnit === 'days' && leadTimeValue > 0
                     ? `Disparo programado para ${leadTimeValue} dia(s) antes, às ${preferredSendTime}.`
-                    : 'Use 0 para disparo imediato após a ocorrência do evento.'}
+                    : totalSends === 1 &&
+                        scheduleMode === 'relative' &&
+                        leadTimeValue === 0 &&
+                        intervalValue > 0
+                      ? `Com 1 envio relativo e antecedência 0, o sistema usa o intervalo de ${intervalValue} ${INTERVAL_UNIT_LABELS[intervalUnit].toLowerCase()} após o evento.`
+                      : 'Use 0 para disparo imediato após a ocorrência do evento.'}
               </p>
             </div>
           </div>
